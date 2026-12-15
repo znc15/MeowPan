@@ -1,0 +1,16 @@
+#!/usr/bin/env sh
+# Pre-commit hook: runs format & static checks on staged files only (Section 7.2)
+set -e
+STAGED_TS=$(git diff --cached --name-only --diff-filter=ACM | grep -E '^app/src/.*\.(ts|tsx)$' || true)
+if [ -n "$STAGED_TS" ]; then
+  npx --prefix app prettier --check $STAGED_TS
+  npx --prefix app eslint $STAGED_TS
+fi
+STAGED_GO=$(git diff --cached --name-only --diff-filter=ACM | grep -E '^server/.*\.go$' || true)
+if [ -n "$STAGED_GO" ]; then
+  UNFMT=$(gofmt -l $STAGED_GO)
+  if [ -n "$UNFMT" ]; then
+    echo "Unformatted Go files: $UNFMT"
+    exit 1
+  fi
+fi

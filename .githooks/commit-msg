@@ -1,0 +1,9 @@
+#!/usr/bin/env sh
+# Conventional Commits check per MeowPan-Design-Plan Section 7.2
+MSG_FILE="$1"
+FIRST_LINE=$(head -n 1 "$MSG_FILE")
+echo "$FIRST_LINE" | grep -Eq '^(feat|fix|refactor|test|docs|ci|chore)(\([a-z0-9-]+\))?!?: .+' || {
+  echo "Commit message must follow Conventional Commits: <type>(<scope>): <subject>"
+  echo "Allowed types: feat, fix, refactor, test, docs, ci, chore"
+  exit 1
+}

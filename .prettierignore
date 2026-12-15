@@ -1,0 +1,8 @@
+node_modules/
+app/dist/
+app/src/styles/tokens.css
+server/
+app-shots/
+reference-shots/
+diff/
+MeowPan-Design-Plan.md

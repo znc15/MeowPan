@@ -1,0 +1,30 @@
+# Dependencies & build outputs
+node_modules/
+app/dist/
+dist/
+server/bin/
+server/data/
+server/web/dist/*
+!server/web/dist/.gitkeep
+*.exe
+*.out
+*.test
+coverage.out
+
+# Local data & secrets
+.env
+.env.local
+.env.*.local
+data/
+*.db
+*.db-shm
+*.db-wal
+
+# Artifacts & test shots
+app-shots/
+diff/
+reference-shots/
+.omp/
+*.log
+.DS_Store
+Thumbs.db

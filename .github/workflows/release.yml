@@ -1,0 +1,39 @@
+name: MeowPan Multi-Arch Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+jobs:
+  build-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: app/package-lock.json
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: Install & build standalone frontend bundle
+        run: |
+          npm --prefix app ci
+          npm --prefix app run build
+          tar -czf meowpan-web-standalone.tar.gz -C app/dist .
+      - name: Build Cloudreve-style single binaries (Linux ARM64 OCI, Linux AMD64, Windows AMD64)
+        run: |
+          node scripts/build-release.mjs --skip-web-build --goos=linux --goarch=arm64
+          node scripts/build-release.mjs --skip-web-build --goos=linux --goarch=amd64
+          node scripts/build-release.mjs --skip-web-build --goos=windows --goarch=amd64
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: meowpan-release-binaries
+          path: |
+            dist/release/*
+            meowpan-web-standalone.tar.gz

@@ -1,0 +1,25 @@
+{
+  "name": "meowpan-monorepo",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev:server": "cd server && go run ./cmd/meowpan --role=all",
+    "dev:web": "npm --prefix app run dev",
+    "build:server": "cd server && go build -o bin/meowpan ./cmd/meowpan",
+    "build:web": "npm --prefix app run build",
+    "build:all": "node scripts/build-release.mjs",
+    "build:oci:arm64": "node scripts/build-release.mjs --goos=linux --goarch=arm64",
+    "build:oci:amd64": "node scripts/build-release.mjs --goos=linux --goarch=amd64",
+    "build:api-only": "node scripts/build-release.mjs --api-only",
+    "lint:web": "npm --prefix app run lint",
+    "typecheck:web": "npm --prefix app run typecheck",
+    "test:server": "node scripts/test-go.mjs",
+    "check:openapi": "node scripts/check-openapi.mjs",
+    "check:go": "node scripts/check-go.mjs",
+    "check:format": "npx --prefix app prettier --check \"app/src/**/*.{ts,tsx,css}\" \"api/**/*.yaml\" \"scripts/**/*.mjs\"",
+    "format:fix": "npx --prefix app prettier --write \"app/src/**/*.{ts,tsx,css}\" \"api/**/*.yaml\" \"scripts/**/*.mjs\" && node scripts/check-go.mjs --fix",
+    "check": "npm run check:format && npm run lint:web && npm run typecheck:web && npm run check:go && npm run check:openapi && npm run test:server",
+    "check:fix": "npm run format:fix && npm --prefix app run lint:fix && npm run typecheck:web && npm run check:go && npm run check:openapi && npm run test:server"
+  }
+}

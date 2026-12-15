@@ -1,0 +1,29 @@
+name: MeowPan CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: app/package-lock.json
+      - name: Install frontend dependencies
+        run: npm --prefix app ci
+      - name: Unified read-only check (format, lint, typecheck, gofmt, go vet, openapi, go test -race)
+        run: npm run check
+      - name: Build production web bundle
+        run: npm run build:web
+      - name: Build unified Go binary (API + worker)
+        run: npm run build:server
