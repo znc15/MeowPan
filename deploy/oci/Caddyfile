@@ -1,0 +1,21 @@
+# Caddy 2 reverse proxy for Oracle Cloud US-West (Auto Let's Encrypt HTTPS + HTTP/3 QUIC)
+{$MEOWPAN_DOMAIN} {
+    encode zstd gzip
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        -Server
+    }
+
+    # Streaming uploads & downloads (disable buffering so resumable chunks & Range stream smoothly)
+    reverse_proxy meowpan:8080 {
+        flush_interval -1
+        transport http {
+            read_timeout 10m
+            write_timeout 10m
+            dial_timeout 10s
+        }
+    }
+}

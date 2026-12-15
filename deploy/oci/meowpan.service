@@ -1,0 +1,22 @@
+[Unit]
+Description=MeowPan Private Cloud Storage Server (Single Binary + Embedded SPA)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=meowpan
+Group=meowpan
+WorkingDirectory=/opt/meowpan
+EnvironmentFile=/etc/meowpan/meowpan.env
+ExecStart=/usr/local/bin/meowpan --role=all
+Restart=always
+RestartSec=3
+LimitNOFILE=65536
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/meowpan
+
+[Install]
+WantedBy=multi-user.target
