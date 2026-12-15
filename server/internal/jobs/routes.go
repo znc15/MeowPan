@@ -1,0 +1,434 @@
+package jobs
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"time"
+
+	"github.com/meowpan/server/internal/db"
+	"github.com/meowpan/server/internal/domain"
+	"github.com/meowpan/server/internal/httpwrap"
+)
+
+func (r *Runner) requireAuth(authSvc domain.AuthService, h http.HandlerFunc) http.Handler {
+	if authSvc == nil {
+		return h
+	}
+	return authSvc.RequireAuth(h)
+}
+
+func (r *Runner) requireCSRF(authSvc domain.AuthService, h http.HandlerFunc) http.Handler {
+	if authSvc == nil {
+		return h
+	}
+	return authSvc.RequireAuth(authSvc.RequireCSRF(h))
+}
+
+// RegisterRoutes registers job list, retry, cancel, and SSE stream endpoints.
+func (r *Runner) RegisterRoutes(mux *http.ServeMux, authSvc domain.AuthService) {
+	mux.Handle("GET /api/v1/jobs", r.requireAuth(authSvc, r.handleListJobs))
+	mux.Handle("POST /api/v1/jobs/{id}/retry", r.requireCSRF(authSvc, r.handleRetryJob))
+	mux.Handle("POST /api/v1/jobs/{id}/cancel", r.requireCSRF(authSvc, r.handleCancelJob))
+	mux.Handle("GET /api/v1/jobs/stream", r.requireAuth(authSvc, r.handleStreamJobs))
+}
+
+func (r *Runner) listJobDTOs(ctx context.Context, principal *domain.Principal, all bool) ([]domain.JobDTO, error) {
+	var rows *sql.Rows
+	var err error
+	if all {
+		rows, err = r.db.Query(ctx, `SELECT `+jobColumns+` FROM jobs ORDER BY created_at DESC, id DESC LIMIT 200`)
+	} else {
+		rows, err = r.db.Query(ctx, `SELECT `+jobColumns+` FROM jobs WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT 200`, principal.UserID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]domain.JobDTO, 0)
+	for rows.Next() {
+		j, scanErr := scanJob(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		out = append(out, j.toDTO())
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (r *Runner) handleListJobs(w http.ResponseWriter, req *http.Request) {
+	principal := domain.PrincipalFromContext(req.Context())
+	if principal == nil {
+		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusUnauthorized, domain.CodeSessionExpired, "请先登录", false))
+		return
+	}
+	all := req.URL.Query().Get("all") == "true" &&
+		(principal.Role == domain.RoleAdmin || principal.Role == domain.RoleOperator)
+	list, err := r.listJobDTOs(req.Context(), principal, all)
+	if err != nil {
+		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "读取任务列表失败", true))
+		return
+	}
+	httpwrap.WriteJSON(w, req, http.StatusOK, list)
+}
+
+func (r *Runner) canAccessJob(principal *domain.Principal, job *jobRow) bool {
+	if principal == nil || job == nil {
+		return false
+	}
+	if job.UserID == principal.UserID {
+		return true
+	}
+	return principal.Role == domain.RoleAdmin
+}
+
+func (r *Runner) handleRetryJob(w http.ResponseWriter, req *http.Request) {
+	principal := domain.PrincipalFromContext(req.Context())
+	if principal == nil {
+		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusUnauthorized, domain.CodeSessionExpired, "请先登录", false))
+		return
+	}
+	if principal.Role == domain.RoleOperator {
+		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusForbidden, domain.CodePermissionDenied, "无权限执行此操作", false))
+		return
+	}
+	jobID := req.PathValue("id")
+	job, err := r.loadJobRow(req.Context(), jobID)
+	if err == sql.ErrNoRows {
+		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusNotFound, domain.CodeResourceNotFound, "任务不存在", false))
+		return
+	}
+	if err != nil {
+		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "读取任务失败", true))
+		return
+	}
+	if !r.canAccessJob(principal, job) {
+		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusNotFound, domain.CodeResourceNotFound, "任务不存在", false))
+		return
+	}
+	switch job.Status {
+	case domain.JobFailed, domain.JobCanceled, domain.JobPaused:
+	default:
+		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusConflict, domain.CodeVersionConflict, "当前任务状态不可重试", false))
+		return
+	}
+	nowStr := domain.NowUTC()
+	res, err := r.db.Exec(req.Context(), `
+		UPDATE jobs SET status = 'queued', stage = 'queued', attempt = 0, progress = 0,
+			lease_until = NULL, error_code = '', error_message = '', updated_at = ?
+		WHERE id = ? AND status = ?
+	`, nowStr, job.ID, job.Status)
+	if err != nil {
+		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "重试任务失败", true))
+		return
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusConflict, domain.CodeVersionConflict, "任务状态已变更，请刷新后重试", false))
+		return
+	}
+	updated, err := r.loadJobRow(req.Context(), job.ID)
+	if err != nil {
+		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "读取任务失败", true))
+		return
+	}
+	r.broadcastJob(req.Context(), job.ID)
+	r.signal()
+	httpwrap.WriteJSON(w, req, http.StatusOK, updated.toDTO())
+}
+
+func (r *Runner) handleCancelJob(w http.ResponseWriter, req *http.Request) {
+	principal := domain.PrincipalFromContext(req.Context())
+	if principal == nil {
+		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusUnauthorized, domain.CodeSessionExpired, "请先登录", false))
+		return
+	}
+	if principal.Role == domain.RoleOperator {
+		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusForbidden, domain.CodePermissionDenied, "无权限执行此操作", false))
+		return
+	}
+	jobID := req.PathValue("id")
+	job, err := r.loadJobRow(req.Context(), jobID)
+	if err == sql.ErrNoRows {
+		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusNotFound, domain.CodeResourceNotFound, "任务不存在", false))
+		return
+	}
+	if err != nil {
+		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "读取任务失败", true))
+		return
+	}
+	if !r.canAccessJob(principal, job) {
+		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusNotFound, domain.CodeResourceNotFound, "任务不存在", false))
+		return
+	}
+	switch job.Status {
+	case domain.JobQueued, domain.JobRunning, domain.JobPaused:
+	default:
+		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusConflict, domain.CodeVersionConflict, "当前任务状态不可取消", false))
+		return
+	}
+	nowStr := domain.NowUTC()
+	res, err := r.db.Exec(req.Context(), `
+		UPDATE jobs SET status = 'canceled', stage = 'canceled', lease_until = NULL, updated_at = ?
+		WHERE id = ? AND status IN ('queued', 'running', 'paused')
+	`, nowStr, job.ID)
+	if err != nil {
+		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "取消任务失败", true))
+		return
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusConflict, domain.CodeVersionConflict, "任务状态已变更，请刷新后重试", false))
+		return
+	}
+	// Cancel any in-flight handler context; late results are discarded by the status guard.
+	r.cancelRunning(job.ID)
+	updated, err := r.loadJobRow(req.Context(), job.ID)
+	if err != nil {
+		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "读取任务失败", true))
+		return
+	}
+	r.broadcastJob(req.Context(), job.ID)
+	httpwrap.WriteJSON(w, req, http.StatusOK, updated.toDTO())
+}
+
+func (r *Runner) handleStreamJobs(w http.ResponseWriter, req *http.Request) {
+	principal := domain.PrincipalFromContext(req.Context())
+	if principal == nil {
+		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusUnauthorized, domain.CodeSessionExpired, "请先登录", false))
+		return
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "流式响应不受支持", false))
+		return
+	}
+	all := req.URL.Query().Get("all") == "true" &&
+		(principal.Role == domain.RoleAdmin || principal.Role == domain.RoleOperator)
+
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	if _, err := io.WriteString(w, ": connected\n\n"); err != nil {
+		return
+	}
+	list, err := r.listJobDTOs(req.Context(), principal, all)
+	if err != nil {
+		list = []domain.JobDTO{}
+	}
+	raw, _ := json.Marshal(list)
+	if _, err := fmt.Fprintf(w, "event: snapshot\ndata: %s\n\n", raw); err != nil {
+		return
+	}
+	flusher.Flush()
+
+	sub := &subscriber{userID: principal.UserID, all: all, ch: make(chan []byte, 32)}
+	r.subscribe(sub)
+	defer r.unsubscribe(sub)
+
+	heartbeat := r.SSEHeartbeat
+	if heartbeat <= 0 {
+		heartbeat = 15 * time.Second
+	}
+	ticker := time.NewTicker(heartbeat)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-req.Context().Done():
+			return
+		case msg := <-sub.ch:
+			if _, err := w.Write(msg); err != nil {
+				return
+			}
+			flusher.Flush()
+		case <-ticker.C:
+			if _, err := io.WriteString(w, ": heartbeat\n\n"); err != nil {
+				return
+			}
+			flusher.Flush()
+		}
+	}
+}
+
+// handlePurgeObjects deletes objects whose ref_count has dropped to zero.
+func (r *Runner) handlePurgeObjects(ctx context.Context, payload map[string]any) error {
+	type objRef struct {
+		ID         string
+		PolicyID   string
+		StorageKey string
+	}
+	var refs []objRef
+	objectIDs := make([]string, 0)
+	for _, key := range []string{"object_ids", "objects"} {
+		switch raw := payload[key].(type) {
+		case []any:
+			for _, item := range raw {
+				if id, ok := item.(string); ok && id != "" {
+					objectIDs = append(objectIDs, id)
+				}
+			}
+		case []string:
+			for _, id := range raw {
+				if id != "" {
+					objectIDs = append(objectIDs, id)
+				}
+			}
+		}
+		if len(objectIDs) > 0 {
+			break
+		}
+	}
+	if len(objectIDs) > 0 {
+		for _, id := range objectIDs {
+			var o objRef
+			err := r.db.QueryRow(ctx, `SELECT id, policy_id, storage_key FROM objects WHERE id = ? AND ref_count <= 0`, id).Scan(&o.ID, &o.PolicyID, &o.StorageKey)
+			if err == sql.ErrNoRows {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			refs = append(refs, o)
+		}
+	} else {
+		rows, err := r.db.Query(ctx, `SELECT id, policy_id, storage_key FROM objects WHERE ref_count <= 0 ORDER BY created_at ASC LIMIT 500`)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var o objRef
+			if err := rows.Scan(&o.ID, &o.PolicyID, &o.StorageKey); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			refs = append(refs, o)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		_ = rows.Close()
+	}
+	if len(refs) == 0 {
+		return nil
+	}
+	if r.storageReg == nil {
+		return errors.New("storage registry unavailable")
+	}
+	for _, ref := range refs {
+		driver, _, apiErr := r.storageReg.DriverForPolicy(ctx, ref.PolicyID)
+		if apiErr != nil {
+			return fmt.Errorf("resolve policy %s: %s", ref.PolicyID, apiErr.Code)
+		}
+		if driver == nil {
+			return fmt.Errorf("storage driver unavailable for policy %s", ref.PolicyID)
+		}
+		if err := driver.DeleteObject(ctx, ref.StorageKey); err != nil {
+			return err
+		}
+		if _, err := r.db.Exec(ctx, `DELETE FROM objects WHERE id = ? AND ref_count <= 0`, ref.ID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// handleCleanupExpiredUploads marks expired open uploads, aborts multipart
+// sessions, and releases reserved quota.
+func (r *Runner) handleCleanupExpiredUploads(ctx context.Context, payload map[string]any) error {
+	type uploadRow struct {
+		ID             string
+		UserID         string
+		PolicyID       string
+		StorageKey     string
+		DriverUploadID string
+		OperationID    string
+		ExpiresAt      string
+	}
+	rows, err := r.db.Query(ctx, `
+		SELECT id, user_id, policy_id, storage_key, driver_upload_id, operation_id, expires_at
+		FROM upload_sessions WHERE status = 'open'
+	`)
+	if err != nil {
+		return err
+	}
+	var uploads []uploadRow
+	for rows.Next() {
+		var u uploadRow
+		if err := rows.Scan(&u.ID, &u.UserID, &u.PolicyID, &u.StorageKey, &u.DriverUploadID, &u.OperationID, &u.ExpiresAt); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		uploads = append(uploads, u)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
+
+	now := time.Now().UTC()
+	nowStr := now.Format(time.RFC3339Nano)
+	for _, u := range uploads {
+		exp, ok := parseTimeStr(u.ExpiresAt)
+		if !ok || exp.After(now) {
+			continue
+		}
+		if u.DriverUploadID != "" && r.storageReg != nil {
+			if driver, _, apiErr := r.storageReg.DriverForPolicy(ctx, u.PolicyID); apiErr == nil && driver != nil {
+				if err := driver.AbortMultipart(ctx, u.StorageKey, u.DriverUploadID); err != nil {
+					r.logger.Warn("abort multipart failed", "upload_id", u.ID, "error", err)
+				}
+			}
+		}
+		err := r.db.WithTx(ctx, func(tx *db.Tx) error {
+			res, err := tx.Exec(ctx, `
+				UPDATE upload_sessions SET status = 'expired', updated_at = ?
+				WHERE id = ? AND status = 'open'
+			`, nowStr, u.ID)
+			if err != nil {
+				return err
+			}
+			if n, _ := res.RowsAffected(); n == 0 {
+				return nil
+			}
+			if _, err := tx.Exec(ctx, `DELETE FROM upload_parts WHERE upload_id = ?`, u.ID); err != nil {
+				return err
+			}
+			var reservedUserID string
+			var bytes int64
+			err = tx.QueryRow(ctx, `
+				SELECT user_id, bytes FROM quota_reservations WHERE operation_id = ? AND status = 'reserved'
+			`, u.OperationID).Scan(&reservedUserID, &bytes)
+			if err == sql.ErrNoRows {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `
+				UPDATE quota_reservations SET status = 'released', updated_at = ?
+				WHERE operation_id = ? AND status = 'reserved'
+			`, nowStr, u.OperationID); err != nil {
+				return err
+			}
+			_, err = tx.Exec(ctx, `
+				UPDATE users SET quota_reserved_bytes = CASE WHEN quota_reserved_bytes >= ? THEN quota_reserved_bytes - ? ELSE 0 END,
+					updated_at = ?
+				WHERE id = ?
+			`, bytes, bytes, nowStr, reservedUserID)
+			return err
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}

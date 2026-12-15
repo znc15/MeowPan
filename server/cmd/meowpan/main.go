@@ -1,0 +1,348 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"mime"
+	"net/http"
+	"os"
+	"os/signal"
+	"path"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/meowpan/server/internal/admin"
+	"github.com/meowpan/server/internal/auth"
+	"github.com/meowpan/server/internal/config"
+	"github.com/meowpan/server/internal/db"
+	"github.com/meowpan/server/internal/domain"
+	"github.com/meowpan/server/internal/drive"
+	"github.com/meowpan/server/internal/files"
+	"github.com/meowpan/server/internal/httpwrap"
+	"github.com/meowpan/server/internal/jobs"
+	"github.com/meowpan/server/internal/oauth"
+	"github.com/meowpan/server/internal/shares"
+	"github.com/meowpan/server/internal/storage"
+	"github.com/meowpan/server/internal/trash"
+	"github.com/meowpan/server/web"
+)
+
+type ServerApp struct {
+	Config    *config.Config
+	DB        *db.DB
+	Handler   http.Handler
+	JobRunner *jobs.Runner
+	Metrics   *httpwrap.Metrics
+}
+
+// BuildApp wires all MeowPan services, middleware, embedded/external SPA serving, and background worker handlers.
+func BuildApp(ctx context.Context, cfg *config.Config, openapiPath string) (*ServerApp, error) {
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("validate config: %w", err)
+	}
+	database, err := db.Open(cfg.DatabaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("open db: %w", err)
+	}
+	if err := database.Migrate(ctx); err != nil {
+		_ = database.Close()
+		return nil, fmt.Errorf("migrate db: %w", err)
+	}
+	if err := database.SeedDefaults(ctx, cfg); err != nil {
+		_ = database.Close()
+		return nil, fmt.Errorf("seed db: %w", err)
+	}
+
+	logger := httpwrap.NewLogger()
+	metrics := httpwrap.NewMetrics()
+
+	authSvc := auth.NewService(database, cfg)
+	storageReg := storage.NewRegistry(database, cfg)
+	jobRunner := jobs.NewRunner(database, storageReg, logger)
+
+	vault, err := oauth.NewVault(cfg.MasterKeys, cfg.ActiveKeyVer)
+	if err != nil {
+		_ = database.Close()
+		return nil, fmt.Errorf("init token vault: %w", err)
+	}
+	oauthSvc := oauth.NewService(database, cfg, authSvc, vault, nil)
+	driveSvc := drive.NewService(database, cfg, authSvc, vault, jobRunner, nil)
+	filesSvc := files.NewService(database, cfg, authSvc, storageReg, jobRunner)
+	sharesSvc := shares.NewService(database, cfg, authSvc, storageReg)
+	trashSvc := trash.NewService(database, cfg, authSvc, storageReg, jobRunner)
+	adminSvc := admin.NewService(database, cfg, authSvc, storageReg, metrics)
+
+	jobRunner.RegisterHandler("revoke_drive_token", driveSvc.HandleRevokeJob)
+
+	mux := http.NewServeMux()
+
+	// Health & observability endpoints
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		pingCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		if err := database.SQL.PingContext(pingCtx); err != nil {
+			httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusServiceUnavailable, domain.CodeStorageUnavailable, "数据库连接异常", true))
+			return
+		}
+		httpwrap.WriteJSON(w, r, http.StatusOK, map[string]any{
+			"status":   "ok",
+			"role":     cfg.Role,
+			"web_mode": cfg.WebMode,
+			"embedded": web.HasEmbedded(),
+			"dialect":  string(database.Dialect),
+			"time":     domain.NowUTC(),
+		})
+	})
+	mux.HandleFunc("GET /metrics", metrics.RenderPrometheus)
+
+	// OpenAPI 3.1 spec endpoint (reads disk override first, falls back to compiled-in single-binary spec)
+	mux.HandleFunc("GET /api/v1/openapi.yaml", func(w http.ResponseWriter, r *http.Request) {
+		raw, readErr := readOpenAPISpec(openapiPath)
+		if readErr != nil {
+			httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusNotFound, domain.CodeResourceNotFound, "OpenAPI 契约文件未找到", false))
+			return
+		}
+		w.Header().Set("Content-Type", "application/yaml; charset=utf-8")
+		w.Header().Set("X-Request-Id", httpwrap.RequestID(r.Context()))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(raw)
+	})
+
+	// Bootstrap endpoint (site feature flags, needs_setup first-admin signal, OAuth providers, optional session)
+	mux.Handle("GET /api/v1/bootstrap", authSvc.OptionalAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		providers := loadOAuthProviders(r.Context(), database)
+		var userCount int
+		_ = database.QueryRow(r.Context(), `SELECT COUNT(*) FROM users`).Scan(&userCount)
+		resp := map[string]any{
+			"brand":           "MeowPan",
+			"needs_setup":     userCount == 0,
+			"web_mode":        cfg.WebMode,
+			"features":        cfg.Features,
+			"oauth_providers": providers,
+			"authenticated":   false,
+		}
+		if p := domain.PrincipalFromContext(r.Context()); p != nil {
+			if user, apiErr := authSvc.GetUserByID(r.Context(), p.UserID); apiErr == nil {
+				policies, _ := storageReg.ListPolicies(r.Context())
+				resp["authenticated"] = true
+				resp["user"] = user
+				resp["csrf_token"] = p.CSRFToken
+				resp["policies"] = policies
+			}
+		}
+		httpwrap.WriteJSON(w, r, http.StatusOK, resp)
+	})))
+
+	// Register all domain routes
+	authSvc.RegisterRoutes(mux)
+	storageReg.RegisterRoutes(mux, authSvc)
+	filesSvc.RegisterRoutes(mux)
+	sharesSvc.RegisterRoutes(mux)
+	trashSvc.RegisterRoutes(mux)
+	oauthSvc.RegisterRoutes(mux)
+	driveSvc.RegisterRoutes(mux)
+	jobRunner.RegisterRoutes(mux, authSvc)
+	adminSvc.RegisterRoutes(mux)
+
+	// Cloudreve-style SPA serving: external directory override, compiled-in embed.FS, or api-only
+	switch cfg.WebMode {
+	case "api-only":
+		// Standalone frontend mode: only API/OAuth/metrics routes are served.
+	case "external":
+		if cfg.WebDistDir != "" {
+			registerSPAFS(mux, os.DirFS(cfg.WebDistDir))
+		}
+	default: // "embedded"
+		if cfg.WebDistDir != "" {
+			registerSPAFS(mux, os.DirFS(cfg.WebDistDir))
+		} else if embeddedFS, fsErr := web.DistFS(); fsErr == nil {
+			registerSPAFS(mux, embeddedFS)
+		}
+	}
+
+	handler := httpwrap.Middleware(logger, metrics, cfg.AllowedOrigins)(mux)
+	return &ServerApp{
+		Config:    cfg,
+		DB:        database,
+		Handler:   handler,
+		JobRunner: jobRunner,
+		Metrics:   metrics,
+	}, nil
+}
+
+func loadOAuthProviders(ctx context.Context, database *db.DB) []map[string]any {
+	rows, err := database.Query(ctx, `
+		SELECT provider_key, display_name, purpose, protocol, enabled
+		FROM oauth_providers
+		ORDER BY provider_key ASC
+	`)
+	if err != nil {
+		return []map[string]any{}
+	}
+	defer func() { _ = rows.Close() }()
+	out := make([]map[string]any, 0, 8)
+	for rows.Next() {
+		var key, name, purpose, protocol string
+		var enabled int
+		if scanErr := rows.Scan(&key, &name, &purpose, &protocol, &enabled); scanErr == nil {
+			out = append(out, map[string]any{
+				"provider_key": key,
+				"display_name": name,
+				"purpose":      purpose,
+				"protocol":     protocol,
+				"enabled":      enabled == 1,
+			})
+		}
+	}
+	return out
+}
+
+func readOpenAPISpec(explicitPath string) ([]byte, error) {
+	candidates := []string{}
+	if explicitPath != "" {
+		candidates = append(candidates, explicitPath)
+	}
+	candidates = append(candidates,
+		filepath.Join("api", "openapi.yaml"),
+		filepath.Join("..", "api", "openapi.yaml"),
+	)
+	for _, p := range candidates {
+		if data, err := os.ReadFile(p); err == nil && len(data) > 0 {
+			return data, nil
+		}
+	}
+	if spec := web.OpenAPISpec(); len(spec) > 0 {
+		return spec, nil
+	}
+	return nil, os.ErrNotExist
+}
+
+// registerSPAFS serves either embedded or external Vite dist assets with SPA history fallback.
+func registerSPAFS(mux *http.ServeMux, staticFS fs.FS) {
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/oauth/") || r.URL.Path == "/metrics" {
+			httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusNotFound, domain.CodeResourceNotFound, "接口不存在", false))
+			return
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusMethodNotAllowed, domain.CodeInvalidArgument, "不支持的请求方法", false))
+			return
+		}
+
+		clean := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
+		if clean == "" || clean == "." {
+			clean = "index.html"
+		}
+
+		// Try exact static asset first
+		if f, err := staticFS.Open(clean); err == nil {
+			defer func() { _ = f.Close() }()
+			if info, statErr := f.Stat(); statErr == nil && !info.IsDir() {
+				if strings.HasPrefix(clean, "assets/") {
+					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+				} else if clean == "index.html" {
+					w.Header().Set("Cache-Control", "no-cache")
+				}
+				if ct := mime.TypeByExtension(path.Ext(clean)); ct != "" {
+					w.Header().Set("Content-Type", ct)
+				}
+				if rs, ok := f.(io.ReadSeeker); ok {
+					http.ServeContent(w, r, info.Name(), info.ModTime(), rs)
+					return
+				}
+				data, _ := io.ReadAll(f)
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(data)
+				return
+			}
+		}
+
+		// SPA history fallback -> serve index.html
+		idx, err := staticFS.Open("index.html")
+		if err != nil {
+			httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusNotFound, domain.CodeResourceNotFound, "前端静态资源未就绪", false))
+			return
+		}
+		defer func() { _ = idx.Close() }()
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		data, _ := io.ReadAll(idx)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(data)
+	})
+}
+
+func main() {
+	cfg := config.Load()
+	roleFlag := flag.String("role", cfg.Role, "runtime role: all | api | worker")
+	addrFlag := flag.String("addr", cfg.Addr, "HTTP listen address")
+	webModeFlag := flag.String("web-mode", cfg.WebMode, "frontend serving mode: embedded | external | api-only")
+	webDistFlag := flag.String("web-dist", cfg.WebDistDir, "external frontend dist directory (used in external mode)")
+	openapiFlag := flag.String("openapi", "", "path to openapi.yaml")
+	flag.Parse()
+
+	cfg.Role = strings.ToLower(strings.TrimSpace(*roleFlag))
+	cfg.Addr = strings.TrimSpace(*addrFlag)
+	cfg.WebMode = strings.ToLower(strings.TrimSpace(*webModeFlag))
+	cfg.WebDistDir = strings.TrimSpace(*webDistFlag)
+
+	if cfg.Role != "all" && cfg.Role != "api" && cfg.Role != "worker" {
+		fmt.Fprintf(os.Stderr, "invalid --role %q: expected all, api, or worker\n", cfg.Role)
+		os.Exit(2)
+	}
+	if cfg.WebMode != "embedded" && cfg.WebMode != "external" && cfg.WebMode != "api-only" {
+		fmt.Fprintf(os.Stderr, "invalid --web-mode %q: expected embedded, external, or api-only\n", cfg.WebMode)
+		os.Exit(2)
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	app, err := BuildApp(ctx, cfg, *openapiFlag)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "startup failed: %v\n", err)
+		os.Exit(1)
+	}
+	defer func() { _ = app.DB.Close() }()
+
+	if cfg.Role == "all" || cfg.Role == "worker" {
+		go app.JobRunner.Start(ctx)
+	}
+
+	if cfg.Role == "worker" {
+		fmt.Fprintf(os.Stdout, "MeowPan worker started (dialect=%s)\n", app.DB.Dialect)
+		<-ctx.Done()
+		return
+	}
+
+	srv := &http.Server{
+		Addr:              cfg.Addr,
+		Handler:           app.Handler,
+		ReadHeaderTimeout: 15 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		fmt.Fprintf(os.Stdout, "MeowPan server listening on http://%s (role=%s, web_mode=%s, embedded=%v, dialect=%s)\n",
+			cfg.Addr, cfg.Role, cfg.WebMode, web.HasEmbedded(), app.DB.Dialect)
+		if serveErr := srv.ListenAndServe(); serveErr != nil && serveErr != http.ErrServerClosed {
+			errCh <- serveErr
+		}
+	}()
+
+	select {
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutdownCtx)
+	case serveErr := <-errCh:
+		fmt.Fprintf(os.Stderr, "server error: %v\n", serveErr)
+		os.Exit(1)
+	}
+}

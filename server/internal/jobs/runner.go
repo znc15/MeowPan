@@ -1,0 +1,523 @@
+package jobs
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/meowpan/server/internal/db"
+	"github.com/meowpan/server/internal/domain"
+)
+
+type ctxKey string
+
+const ctxKeyJobID ctxKey = "job_id"
+
+// HandlerFunc executes a job payload. Returning an error requeues the job
+// until max_attempts is reached, then marks it failed.
+type HandlerFunc func(ctx context.Context, payload map[string]any) error
+
+// Runner implements domain.JobEnqueuer plus a polling worker loop with short
+// transaction claiming, leases, outbox publishing, and SSE notifications.
+type Runner struct {
+	db         *db.DB
+	storageReg domain.StorageRegistry
+	logger     *slog.Logger
+
+	PollInterval  time.Duration
+	LeaseDuration time.Duration
+	SSEHeartbeat  time.Duration
+	SweepInterval time.Duration
+
+	mu       sync.RWMutex
+	handlers map[string]HandlerFunc
+	running  map[string]context.CancelFunc
+
+	subMu sync.Mutex
+	subs  map[*subscriber]struct{}
+
+	notify chan struct{}
+}
+
+var _ domain.JobEnqueuer = (*Runner)(nil)
+
+type subscriber struct {
+	userID string
+	all    bool
+	ch     chan []byte
+}
+
+// NewRunner creates a job runner with built-in purge_objects and
+// cleanup_expired_uploads handlers registered.
+func NewRunner(database *db.DB, storageReg domain.StorageRegistry, logger *slog.Logger) *Runner {
+	if logger == nil {
+		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
+	r := &Runner{
+		db:            database,
+		storageReg:    storageReg,
+		logger:        logger,
+		PollInterval:  100 * time.Millisecond,
+		LeaseDuration: 60 * time.Second,
+		SSEHeartbeat:  15 * time.Second,
+		SweepInterval: 5 * time.Minute,
+		handlers:      make(map[string]HandlerFunc),
+		running:       make(map[string]context.CancelFunc),
+		subs:          make(map[*subscriber]struct{}),
+		notify:        make(chan struct{}, 1),
+	}
+	r.RegisterHandler("purge_objects", r.handlePurgeObjects)
+	r.RegisterHandler("cleanup_expired_uploads", r.handleCleanupExpiredUploads)
+	return r
+}
+
+// RegisterHandler binds a job kind to a handler function.
+func (r *Runner) RegisterHandler(kind string, fn func(ctx context.Context, payload map[string]any) error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.handlers[kind] = fn
+}
+
+func (r *Runner) lookupHandler(kind string) HandlerFunc {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.handlers[kind]
+}
+
+func (r *Runner) signal() {
+	select {
+	case r.notify <- struct{}{}:
+	default:
+	}
+}
+
+// Enqueue inserts a queued job (and its outbox event) and wakes workers.
+func (r *Runner) Enqueue(ctx context.Context, userID, kind string, payload map[string]any, requestID string) (string, error) {
+	if payload == nil {
+		payload = map[string]any{}
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+	jobID := "job-" + uuid.NewString()
+	now := domain.NowUTC()
+	err = r.db.WithTx(ctx, func(tx *db.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO jobs (id, user_id, kind, status, stage, attempt, max_attempts, lease_until, progress, payload_json, result_json, error_code, error_message, request_id, created_at, updated_at)
+			VALUES (?, ?, ?, 'queued', 'queued', 0, 5, NULL, 0, ?, '{}', '', '', ?, ?, ?)
+		`, jobID, userID, kind, string(raw), requestID, now, now); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			INSERT INTO outbox_events (id, event_type, aggregate_id, payload_json, published_at, created_at)
+			VALUES (?, 'job.enqueued', ?, ?, NULL, ?)
+		`, "evt-"+uuid.NewString(), jobID, string(raw), now)
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	r.signal()
+	return jobID, nil
+}
+
+type jobRow struct {
+	ID           string
+	UserID       string
+	Kind         string
+	Status       string
+	Stage        string
+	Attempt      int
+	MaxAttempts  int
+	Progress     int
+	LeaseUntil   string
+	PayloadJSON  string
+	ResultJSON   string
+	ErrorCode    string
+	ErrorMessage string
+	RequestID    string
+	CreatedAt    string
+	UpdatedAt    string
+}
+
+const jobColumns = `id, user_id, kind, status, stage, attempt, max_attempts, progress,
+	COALESCE(lease_until, ''), payload_json, result_json, error_code, error_message, request_id, created_at, updated_at`
+
+func scanJob(scanner interface{ Scan(dest ...any) error }) (*jobRow, error) {
+	var j jobRow
+	err := scanner.Scan(&j.ID, &j.UserID, &j.Kind, &j.Status, &j.Stage, &j.Attempt, &j.MaxAttempts, &j.Progress,
+		&j.LeaseUntil, &j.PayloadJSON, &j.ResultJSON, &j.ErrorCode, &j.ErrorMessage, &j.RequestID, &j.CreatedAt, &j.UpdatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return &j, nil
+}
+
+func (j *jobRow) toDTO() domain.JobDTO {
+	dto := domain.JobDTO{
+		ID:           j.ID,
+		UserID:       j.UserID,
+		Kind:         j.Kind,
+		Status:       j.Status,
+		Stage:        j.Stage,
+		Attempt:      j.Attempt,
+		MaxAttempts:  j.MaxAttempts,
+		Progress:     j.Progress,
+		ErrorCode:    j.ErrorCode,
+		ErrorMessage: j.ErrorMessage,
+		RequestID:    j.RequestID,
+		CreatedAt:    j.CreatedAt,
+		UpdatedAt:    j.UpdatedAt,
+	}
+	if strings.TrimSpace(j.PayloadJSON) != "" {
+		var p map[string]any
+		if json.Unmarshal([]byte(j.PayloadJSON), &p) == nil {
+			dto.Payload = p
+		}
+	}
+	if strings.TrimSpace(j.ResultJSON) != "" {
+		var res map[string]any
+		if json.Unmarshal([]byte(j.ResultJSON), &res) == nil && len(res) > 0 {
+			dto.Result = res
+		}
+	}
+	return dto
+}
+
+func (r *Runner) loadJobRow(ctx context.Context, id string) (*jobRow, error) {
+	row := r.db.QueryRow(ctx, `SELECT `+jobColumns+` FROM jobs WHERE id = ?`, id)
+	return scanJob(row)
+}
+
+func parseTimeStr(s string) (time.Time, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return t, true
+}
+
+// Start runs the worker loop until ctx is canceled.
+func (r *Runner) Start(ctx context.Context) {
+	poll := r.PollInterval
+	if poll <= 0 {
+		poll = 100 * time.Millisecond
+	}
+	sweepEvery := r.SweepInterval
+	if sweepEvery <= 0 {
+		sweepEvery = 5 * time.Minute
+	}
+	ticker := time.NewTicker(poll)
+	defer ticker.Stop()
+	sweepTicker := time.NewTicker(sweepEvery)
+	defer sweepTicker.Stop()
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		r.markOutboxPublished(ctx)
+		for {
+			if ctx.Err() != nil {
+				return
+			}
+			job, err := r.claimNext(ctx)
+			if err != nil {
+				r.logger.Error("claim job failed", "error", err)
+				break
+			}
+			if job == nil {
+				break
+			}
+			r.executeJob(ctx, job)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		case <-sweepTicker.C:
+			r.runSweep(ctx)
+		case <-r.notify:
+		}
+	}
+}
+
+// runSweep periodically reclaims expired upload sessions and zero-ref objects.
+func (r *Runner) runSweep(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	if err := r.handleCleanupExpiredUploads(ctx, map[string]any{}); err != nil {
+		r.logger.Warn("periodic upload cleanup failed", "error", err)
+	}
+	if err := r.handlePurgeObjects(ctx, map[string]any{}); err != nil {
+		r.logger.Warn("periodic object purge failed", "error", err)
+	}
+}
+
+func (r *Runner) markOutboxPublished(ctx context.Context) {
+	now := domain.NowUTC()
+	_, _ = r.db.Exec(ctx, `UPDATE outbox_events SET published_at = ? WHERE published_at IS NULL`, now)
+}
+
+func (r *Runner) leaseDuration() time.Duration {
+	if r.LeaseDuration <= 0 {
+		return 60 * time.Second
+	}
+	return r.LeaseDuration
+}
+
+func (r *Runner) claimNext(ctx context.Context) (*jobRow, error) {
+	var claimed *jobRow
+	err := r.db.WithTx(ctx, func(tx *db.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT `+jobColumns+` FROM jobs WHERE status IN ('queued', 'running') ORDER BY created_at ASC, id ASC LIMIT 50`)
+		if err != nil {
+			return err
+		}
+		var candidates []*jobRow
+		for rows.Next() {
+			j, scanErr := scanJob(rows)
+			if scanErr != nil {
+				_ = rows.Close()
+				return scanErr
+			}
+			candidates = append(candidates, j)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		_ = rows.Close()
+
+		now := time.Now().UTC()
+		nowStr := now.Format(time.RFC3339Nano)
+		for _, c := range candidates {
+			eligible := false
+			if c.Status == domain.JobQueued {
+				eligible = true
+			} else if c.Status == domain.JobRunning {
+				if strings.TrimSpace(c.LeaseUntil) == "" {
+					eligible = true
+				} else if exp, ok := parseTimeStr(c.LeaseUntil); !ok || !exp.After(now) {
+					eligible = true
+				}
+				if eligible && c.Attempt >= c.MaxAttempts {
+					_, _ = tx.Exec(ctx, `
+						UPDATE jobs SET status = 'failed', stage = 'failed', lease_until = NULL,
+							error_code = 'LEASE_EXPIRED', error_message = '任务执行租约已过期', updated_at = ?
+						WHERE id = ? AND status = 'running' AND attempt = ? AND updated_at = ?
+					`, nowStr, c.ID, c.Attempt, c.UpdatedAt)
+					continue
+				}
+			}
+			if !eligible {
+				continue
+			}
+			lease := now.Add(r.leaseDuration()).Format(time.RFC3339Nano)
+			res, err := tx.Exec(ctx, `
+				UPDATE jobs SET status = 'running', stage = 'running', attempt = attempt + 1,
+					lease_until = ?, updated_at = ?, error_code = '', error_message = ''
+				WHERE id = ? AND status = ? AND updated_at = ?
+			`, lease, nowStr, c.ID, c.Status, c.UpdatedAt)
+			if err != nil {
+				return err
+			}
+			if n, _ := res.RowsAffected(); n == 1 {
+				c.Status = domain.JobRunning
+				c.Stage = "running"
+				c.Attempt++
+				c.LeaseUntil = lease
+				c.UpdatedAt = nowStr
+				c.ErrorCode = ""
+				c.ErrorMessage = ""
+				claimed = c
+				return nil
+			}
+		}
+		return nil
+	})
+	return claimed, err
+}
+
+func (r *Runner) executeJob(parent context.Context, job *jobRow) {
+	ctx, cancel := context.WithCancel(parent)
+	r.mu.Lock()
+	r.running[job.ID] = cancel
+	r.mu.Unlock()
+	defer func() {
+		cancel()
+		r.mu.Lock()
+		delete(r.running, job.ID)
+		r.mu.Unlock()
+	}()
+	ctx = context.WithValue(ctx, ctxKeyJobID, job.ID)
+	ctx = context.WithValue(ctx, runnerCtxKey{}, r)
+
+	payload := map[string]any{}
+	if strings.TrimSpace(job.PayloadJSON) != "" {
+		_ = json.Unmarshal([]byte(job.PayloadJSON), &payload)
+	}
+	handler := r.lookupHandler(job.Kind)
+	var err error
+	if handler == nil {
+		err = fmt.Errorf("未知任务类型: %s", job.Kind)
+	} else {
+		func() {
+			defer func() {
+				if rec := recover(); rec != nil {
+					err = fmt.Errorf("任务执行异常: %v", rec)
+				}
+			}()
+			err = handler(ctx, payload)
+		}()
+	}
+
+	nowStr := domain.NowUTC()
+	if err == nil {
+		res, uerr := r.db.Exec(ctx, `
+			UPDATE jobs SET status = 'succeeded', stage = 'completed', progress = 100,
+				lease_until = NULL, error_code = '', error_message = '', updated_at = ?
+			WHERE id = ? AND status = 'running' AND attempt = ?
+		`, nowStr, job.ID, job.Attempt)
+		if uerr != nil {
+			r.logger.Error("update job succeeded failed", "job_id", job.ID, "error", uerr)
+		} else if n, _ := res.RowsAffected(); n == 1 {
+			r.broadcastJob(ctx, job.ID)
+		}
+		r.markOutboxPublished(context.WithoutCancel(ctx))
+		return
+	}
+
+	// Canceled/reclaimed jobs must not be overwritten by a late error/result.
+	msg := sanitizeJobErrorMessage(err.Error())
+	if job.Attempt < job.MaxAttempts {
+		res, uerr := r.db.Exec(context.WithoutCancel(ctx), `
+			UPDATE jobs SET status = 'queued', stage = 'failed', lease_until = NULL,
+				error_code = 'JOB_FAILED', error_message = ?, updated_at = ?
+			WHERE id = ? AND status = 'running' AND attempt = ?
+		`, msg, domain.NowUTC(), job.ID, job.Attempt)
+		if uerr == nil {
+			if n, _ := res.RowsAffected(); n == 1 {
+				r.broadcastJob(context.WithoutCancel(ctx), job.ID)
+				r.signal()
+			}
+		}
+		return
+	}
+	res, uerr := r.db.Exec(context.WithoutCancel(ctx), `
+		UPDATE jobs SET status = 'failed', stage = 'failed', lease_until = NULL,
+			error_code = 'JOB_FAILED', error_message = ?, updated_at = ?
+		WHERE id = ? AND status = 'running' AND attempt = ?
+	`, msg, domain.NowUTC(), job.ID, job.Attempt)
+	if uerr == nil {
+		if n, _ := res.RowsAffected(); n == 1 {
+			r.broadcastJob(context.WithoutCancel(ctx), job.ID)
+		}
+	}
+}
+
+var (
+	jobErrBearerRe  = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+`)
+	jobErrSecretRe  = regexp.MustCompile(`(?i)\b(access_token|refresh_token|id_token|client_secret|token|code|state|verifier|signature|sig)=([^&\s"'<>]+)`)
+	jobErrWinPathRe = regexp.MustCompile(`[A-Za-z]:\\[^\s"'<>]+`)
+	jobErrUnixPath  = regexp.MustCompile(`(^|[\s("'])/[^\s"'<>]+`)
+)
+
+// sanitizeJobErrorMessage keeps a bounded, operator-safe error summary without
+// raw filesystem paths or upstream credential material.
+func sanitizeJobErrorMessage(raw string) string {
+	msg := strings.TrimSpace(raw)
+	msg = jobErrBearerRe.ReplaceAllString(msg, "Bearer [redacted]")
+	msg = jobErrSecretRe.ReplaceAllString(msg, "$1=[redacted]")
+	msg = jobErrWinPathRe.ReplaceAllString(msg, "[path]")
+	msg = jobErrUnixPath.ReplaceAllString(msg, "$1[path]")
+	runes := []rune(msg)
+	if len(runes) > 500 {
+		msg = string(runes[:500])
+	}
+	return msg
+}
+
+// UpdateProgress updates stage/progress for the currently executing job.
+func UpdateProgress(ctx context.Context, stage string, progress int) error {
+	r, ok := ctx.Value(runnerCtxKey{}).(*Runner)
+	if !ok || r == nil {
+		return nil
+	}
+	jobID, _ := ctx.Value(ctxKeyJobID).(string)
+	if jobID == "" {
+		return nil
+	}
+	if progress < 0 {
+		progress = 0
+	}
+	if progress > 100 {
+		progress = 100
+	}
+	_, err := r.db.Exec(ctx, `
+		UPDATE jobs SET stage = ?, progress = ?, updated_at = ?
+		WHERE id = ? AND status = 'running'
+	`, stage, progress, domain.NowUTC(), jobID)
+	if err == nil {
+		r.broadcastJob(ctx, jobID)
+	}
+	return err
+}
+
+type runnerCtxKey struct{}
+
+func (r *Runner) cancelRunning(jobID string) {
+	r.mu.RLock()
+	cancel := r.running[jobID]
+	r.mu.RUnlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (r *Runner) broadcastJob(ctx context.Context, jobID string) {
+	job, err := r.loadJobRow(ctx, jobID)
+	if err != nil {
+		return
+	}
+	raw, err := json.Marshal(job.toDTO())
+	if err != nil {
+		return
+	}
+	msg := append([]byte("event: job\ndata: "), raw...)
+	msg = append(msg, '\n', '\n')
+	r.subMu.Lock()
+	defer r.subMu.Unlock()
+	for sub := range r.subs {
+		if sub.all || sub.userID == job.UserID {
+			select {
+			case sub.ch <- msg:
+			default:
+			}
+		}
+	}
+}
+
+func (r *Runner) subscribe(sub *subscriber) {
+	r.subMu.Lock()
+	r.subs[sub] = struct{}{}
+	r.subMu.Unlock()
+}
+
+func (r *Runner) unsubscribe(sub *subscriber) {
+	r.subMu.Lock()
+	delete(r.subs, sub)
+	r.subMu.Unlock()
+}
