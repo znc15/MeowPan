@@ -1,0 +1,1149 @@
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
+import { Icon } from '../components/ui/Icon';
+import { storageDriverLabel } from './connectors';
+import {
+  api,
+  formatApiErrorMessage,
+  type CloudConnectionDTO,
+  type FeatureFlags,
+  type IdentityDTO,
+  type JobDTO,
+  type NodeDTO,
+  type OAuthProviderDTO,
+  type PolicyDTO,
+  type SessionDTO,
+  type ShareDTO,
+  type TrashItemDTO,
+  type UserDTO,
+} from './api';
+import type {
+  FileItem,
+  MenuItem,
+  NavKey,
+  OfflineTask,
+  Order,
+  OverlayKey,
+  Plan,
+  PurchasedPack,
+  SessionRecord,
+  Share,
+  StoragePack,
+  StoragePolicy,
+  Transfer,
+  TrashItem,
+  UserProfile,
+  WebdavAccount,
+} from './types';
+
+export interface AppState {
+  // Real backend auth & bootstrap state
+  authChecked: boolean;
+  authenticated: boolean;
+  needsSetup: boolean;
+  features: FeatureFlags;
+  oauthProviders: OAuthProviderDTO[];
+  policies: StoragePolicy[];
+  identities: IdentityDTO[];
+  driveConnections: CloudConnectionDTO[];
+  activeDriveConnectionId: string | null;
+  backendJobs: JobDTO[];
+  guestShareToken: string | null;
+  loadingFiles: boolean;
+  filesError: string | null;
+  quotaLimitBytes: number;
+  quotaUsedBytes: number;
+  quotaReservedBytes: number;
+
+  files: FileItem[];
+  shares: Share[];
+  tasks: OfflineTask[];
+  trash: TrashItem[];
+  webdavAccounts: WebdavAccount[];
+  user: UserProfile;
+  sessions: SessionRecord[];
+
+  nav: NavKey;
+  overlay: OverlayKey | null;
+  activePopover: string | null;
+
+  currentFolderId: string;
+  viewMode: 'grid' | 'list';
+  sortBy: 'name' | 'updatedAt' | 'size';
+  sortDir: 'asc' | 'desc';
+  search: string;
+  activeTag: string;
+  advType: 'all' | 'image' | 'doc' | 'video' | 'archive' | 'code';
+  advPolicy: 'all' | string;
+  advSize: 'all' | 'small' | 'medium' | 'large';
+  listCols: { policy: boolean; size: boolean; updated: boolean; hash: boolean; meta: boolean };
+
+  selectedIds: Set<string>;
+  inspectedId: string | null;
+  inspectorOpen: boolean;
+  inspectorTab: 'details' | 'versions' | 'activity';
+
+  docFilter: 'all' | 'pdf' | 'doc' | 'code';
+  mediaFilter: 'all' | 'video' | 'audio';
+  shareFilter: 'all' | 'private' | 'public';
+  taskFilter: 'all' | 'active' | 'completed' | 'failed';
+  settingsTab: 'account' | 'notifications' | 'policies' | 'appearance';
+  authMode: 'login' | 'register';
+
+  transfers: Transfer[];
+  transferMinimized: boolean;
+  transferForceVisible: boolean;
+
+  theme: 'light' | 'dark';
+  seed: 'blue' | 'sage' | 'terracotta' | 'violet' | 'amber' | 'rose';
+  shape: 'crisp' | 'standard' | 'expressive';
+  density: 'comfortable' | 'compact';
+  animateEntrance: boolean;
+  locale: 'zh-CN' | 'en-US';
+  railMode: boolean;
+  defaultPolicy: string;
+  defaultPolicyId: string;
+
+  quotaUsedGB: number;
+  quotaTotalGB: number;
+  membership: { tierId: string; expiresAt: string; daysLeft: number; autoRenew: boolean };
+  plans: Plan[];
+  storagePacks: StoragePack[];
+  purchasedPacks: PurchasedPack[];
+  orders: Order[];
+  billingCycle: 'monthly' | 'yearly';
+  notifications: {
+    uploadDone: boolean;
+    taskStatus: boolean;
+    membershipExpiry: boolean;
+    securityLogin: boolean;
+  };
+  settings: {
+    notifyUpload: boolean;
+    publicPreview: boolean;
+    signDirectLink: boolean;
+    autoPurgeTrash: boolean;
+  };
+
+  activeShareOverlayId: string | null;
+  shareUnlockedIds: Set<string>;
+}
+
+const PREF_KEY = 'meowpan_ui_prefs_v1';
+
+interface SavedPrefs {
+  theme?: 'light' | 'dark';
+  seed?: AppState['seed'];
+  shape?: AppState['shape'];
+  density?: AppState['density'];
+  railMode?: boolean;
+}
+
+function loadPrefs(): SavedPrefs {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(PREF_KEY);
+    if (!raw) return {};
+    return JSON.parse(raw) as SavedPrefs;
+  } catch {
+    return {};
+  }
+}
+
+function parseInitialLocation(): {
+  overlay: OverlayKey | null;
+  nav: NavKey;
+  guestShareToken: string | null;
+} {
+  if (typeof window === 'undefined') {
+    return { overlay: 'home', nav: 'files', guestShareToken: null };
+  }
+  const path = window.location.pathname;
+  const shareMatch = path.match(/^\/s\/([^/]+)/);
+  if (shareMatch) {
+    return { overlay: 'share', nav: 'files', guestShareToken: decodeURIComponent(shareMatch[1]) };
+  }
+  if (path === '/login' || path === '/register') {
+    return { overlay: 'auth', nav: 'files', guestShareToken: null };
+  }
+  if (path === '/docs') {
+    return { overlay: 'docs', nav: 'files', guestShareToken: null };
+  }
+  if (path === '/download') {
+    return { overlay: 'download', nav: 'files', guestShareToken: null };
+  }
+  if (path === '/admin') {
+    return { overlay: null, nav: 'admin', guestShareToken: null };
+  }
+  if (path === '/drive') {
+    return { overlay: null, nav: 'drive', guestShareToken: null };
+  }
+  return { overlay: 'home', nav: 'files', guestShareToken: null };
+}
+
+function formatShortTime(iso?: string | null): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+export function mapNodeDTO(n: NodeDTO, policies: StoragePolicy[]): FileItem {
+  const pol = policies.find((p) => p.id === n.policy_id);
+  return {
+    id: n.id,
+    parentId: n.parent_id || 'root',
+    type: n.kind === 'folder' ? 'folder' : n.file_type || 'doc',
+    name: n.display_name,
+    size: Number(n.size_bytes) || 0,
+    updatedAt: formatShortTime(n.updated_at),
+    createdAt: formatShortTime(n.created_at),
+    policy: n.policy_name || pol?.value || '本地 SSD',
+    policyId: n.policy_id,
+    version: n.version,
+    etag: n.etag,
+    mimeType: n.mime_type,
+    tags: Array.isArray(n.tags) ? n.tags : [],
+    hash: n.sha256 || (n.kind === 'folder' ? '—' : ''),
+    starred: n.starred,
+    locked: n.locked,
+    customMeta: n.custom_meta || {},
+    mediaKind: n.media_kind === 'audio' ? 'audio' : n.media_kind === 'video' ? 'video' : undefined,
+    folderColor: n.folder_color || undefined,
+    folderEmoji: n.folder_emoji || undefined,
+  };
+}
+
+export function mapPolicyDTO(p: PolicyDTO): StoragePolicy {
+  const usedGB = (Number(p.quota_used_bytes) || 0) / 1e9;
+  const totalGB = Math.max(1, (Number(p.quota_total_bytes) || 1e11) / 1e9);
+  const driver = (p.driver || 'local').toLowerCase();
+  const isLocal = driver === 'local';
+  return {
+    id: p.id,
+    value: p.name,
+    label: p.label,
+    driver: p.driver,
+    region: p.region,
+    meta: isLocal
+      ? '本地存储 卷内直读'
+      : `${storageDriverLabel(p.driver)}${p.region ? ` ${p.region}` : ''}`,
+    dot: !p.enabled ? 'bg-zinc-400' : isLocal ? 'bg-blue-500' : 'bg-amber-500',
+    usedGB,
+    totalGB,
+    endpoint: p.endpoint,
+    direct: !isLocal,
+    enabled: p.enabled,
+    isDefault: p.is_default,
+  };
+}
+
+export function mapUserDTO(u: UserDTO): UserProfile {
+  return {
+    id: u.id,
+    name: u.name,
+    email: u.email,
+    bio: u.bio || '',
+    group:
+      u.group_name ||
+      (u.role === 'admin' ? '管理员' : u.role === 'operator' ? '运维审计' : '标准用户'),
+    role: u.role,
+    avatarText: u.avatar_text || u.name.slice(0, 2).toUpperCase() || 'MP',
+    avatarBg: u.avatar_bg || '#0B57D0',
+    twoFA: u.two_fa_enabled,
+    joinedAt: formatShortTime(u.created_at),
+    lastIp: u.last_ip || '127.0.0.*',
+  };
+}
+
+export function mapShareDTO(s: ShareDTO): Share {
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const fullUrl = s.url.startsWith('http') ? s.url : `${origin}${s.url}`;
+  return {
+    id: s.id,
+    fileId: s.node_id,
+    fileName: s.node_name,
+    fileType: s.file_type,
+    nodeKind: s.node_kind,
+    sizeBytes: Number(s.size_bytes) || 0,
+    policyName: s.policy_name,
+    token: s.token,
+    url: fullUrl,
+    password: s.extract_code || '',
+    hasPassword: s.has_password,
+    allowPreview: s.allow_preview,
+    allowDownload: s.allow_download,
+    expires: s.expires_at ? `${formatShortTime(s.expires_at)} 到期` : '长期有效',
+    expiresAt: s.expires_at,
+    revokedAt: s.revoked_at,
+    views: s.views,
+    downloads: s.downloads,
+    createdAt: formatShortTime(s.created_at),
+  };
+}
+
+export function mapTrashDTO(t: TrashItemDTO): TrashItem {
+  return {
+    id: t.id,
+    name: t.display_name,
+    type: t.kind === 'folder' ? 'folder' : t.file_type,
+    size: Number(t.subtree_bytes) || Number(t.size_bytes) || 0,
+    deletedAt: formatShortTime(t.deleted_at),
+    purgeAt: t.purge_at,
+    retentionDays: t.retention_days,
+    subtreeCount: t.subtree_count,
+    policy: t.policy_name || '本地 SSD',
+    originalParent: t.original_parent_id || 'root',
+  };
+}
+
+export function mapSessionDTO(s: SessionDTO): SessionRecord {
+  return {
+    id: s.id,
+    device: s.device || 'Web 浏览器',
+    location: s.ip_masked || '未知位置',
+    time: formatShortTime(s.last_seen_at),
+    current: s.current,
+  };
+}
+
+const savedPrefs = loadPrefs();
+const initLoc = parseInitialLocation();
+
+const EMPTY_USER: UserProfile = {
+  id: '',
+  name: '访客',
+  email: '',
+  bio: '',
+  group: '未登录',
+  role: 'user',
+  avatarText: 'MP',
+  avatarBg: '#0B57D0',
+  twoFA: false,
+  joinedAt: '',
+  lastIp: '',
+};
+
+const initialState: AppState = {
+  authChecked: false,
+  authenticated: false,
+  needsSetup: false,
+  features: {
+    registration_enabled: true,
+    offline_enabled: false,
+    billing_enabled: false,
+    download_enabled: false,
+    drive_enabled: true,
+  },
+  oauthProviders: [],
+  policies: [
+    {
+      id: 'pol-local',
+      value: '本地 SSD',
+      label: '本地存储 NVMe SSD',
+      driver: 'local',
+      region: 'local',
+      meta: '本地存储 卷内直读',
+      dot: 'bg-blue-500',
+      usedGB: 0,
+      totalGB: 500,
+      endpoint: './data/objects',
+      direct: false,
+      enabled: true,
+      isDefault: true,
+    },
+  ],
+  identities: [],
+  driveConnections: [],
+  activeDriveConnectionId: null,
+  backendJobs: [],
+  guestShareToken: initLoc.guestShareToken,
+  loadingFiles: false,
+  filesError: null,
+  quotaLimitBytes: 50 * 1e9,
+  quotaUsedBytes: 0,
+  quotaReservedBytes: 0,
+
+  files: [],
+  shares: [],
+  tasks: [],
+  trash: [],
+  webdavAccounts: [],
+  user: EMPTY_USER,
+  sessions: [],
+
+  nav: initLoc.nav,
+  overlay: initLoc.overlay,
+  activePopover: null,
+
+  currentFolderId: 'root',
+  viewMode: 'grid',
+  sortBy: 'updatedAt',
+  sortDir: 'desc',
+  search: '',
+  activeTag: '全部',
+  advType: 'all',
+  advPolicy: 'all',
+  advSize: 'all',
+  listCols: { policy: true, size: true, updated: true, hash: false, meta: false },
+
+  selectedIds: new Set(),
+  inspectedId: null,
+  inspectorOpen: typeof window !== 'undefined' ? window.innerWidth >= 1280 : true,
+  inspectorTab: 'details',
+
+  docFilter: 'all',
+  mediaFilter: 'all',
+  shareFilter: 'all',
+  taskFilter: 'all',
+  settingsTab: 'policies',
+  authMode: 'login',
+
+  transfers: [],
+  transferMinimized: false,
+  transferForceVisible: false,
+
+  theme:
+    savedPrefs.theme ??
+    (typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches
+      ? 'dark'
+      : 'light'),
+  seed: savedPrefs.seed ?? 'blue',
+  shape: savedPrefs.shape ?? 'standard',
+  density: savedPrefs.density ?? 'comfortable',
+  animateEntrance: true,
+  locale: 'zh-CN',
+  railMode: savedPrefs.railMode ?? false,
+  defaultPolicy: '本地 SSD',
+  defaultPolicyId: 'pol-local',
+
+  quotaUsedGB: 0,
+  quotaTotalGB: 50,
+  membership: { tierId: 'free', expiresAt: '', daysLeft: 0, autoRenew: false },
+  plans: [],
+  storagePacks: [],
+  purchasedPacks: [],
+  orders: [],
+  billingCycle: 'monthly',
+  notifications: {
+    uploadDone: true,
+    taskStatus: true,
+    membershipExpiry: true,
+    securityLogin: true,
+  },
+  settings: { notifyUpload: true, publicPreview: true, signDirectLink: true, autoPurgeTrash: true },
+
+  activeShareOverlayId: null,
+  shareUnlockedIds: new Set(),
+};
+
+export type SetState = <K extends keyof AppState>(
+  key: K,
+  value: AppState[K] | ((prev: AppState[K]) => AppState[K]),
+) => void;
+
+interface ToastRecord {
+  id: number;
+  message: string;
+  variant: 'info' | 'error' | 'success';
+}
+
+interface AppContextValue {
+  state: AppState;
+  set: SetState;
+  patch: (partial: Partial<AppState>) => void;
+  toggleTheme: (targetTheme?: 'light' | 'dark') => void;
+  toast: (message: string, variant?: ToastRecord['variant']) => void;
+  openModal: (node: ReactNode) => void;
+  closeModal: () => void;
+  openMenu: (x: number, y: number, items: MenuItem[]) => void;
+  closeMenu: () => void;
+  openOverlay: (key: OverlayKey) => void;
+  closeOverlay: () => void;
+  goNav: (key: NavKey) => void;
+  navigatePath: (path: string) => void;
+  refreshFiles: () => Promise<void>;
+  refreshShares: () => Promise<void>;
+  refreshTrash: () => Promise<void>;
+  refreshJobs: () => Promise<void>;
+  refreshDrive: () => Promise<void>;
+  refreshUser: () => Promise<void>;
+  refreshAll: () => Promise<void>;
+  logout: () => Promise<void>;
+}
+
+const AppContext = createContext<AppContextValue | null>(null);
+
+export function AppProvider({ children }: { children: ReactNode }) {
+  const [state, setState] = useState<AppState>(initialState);
+  const [toasts, setToasts] = useState<ToastRecord[]>([]);
+  const [modal, setModal] = useState<ReactNode | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
+  const toastSeq = useRef(0);
+  const timers = useRef<Set<number>>(new Set());
+  const policiesRef = useRef<StoragePolicy[]>(initialState.policies);
+  const lastFocusRef = useRef<HTMLElement | null>(null);
+  const themeRef = useRef<AppState['theme']>(initialState.theme);
+  const themeSweepingRef = useRef(false);
+  const themeSweepTimersRef = useRef<{ mid?: number; end?: number }>({});
+
+  useEffect(() => {
+    themeRef.current = state.theme;
+  }, [state.theme]);
+
+  useEffect(() => {
+    policiesRef.current = state.policies;
+  }, [state.policies]);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.toggle('dark', state.theme === 'dark');
+    root.dataset.seed = state.seed;
+    root.dataset.shape = state.shape;
+    root.dataset.density = state.density;
+    root.lang = state.locale;
+    try {
+      const prefs: SavedPrefs = {
+        theme: state.theme,
+        seed: state.seed,
+        shape: state.shape,
+        density: state.density,
+        railMode: state.railMode,
+      };
+      window.localStorage.setItem(PREF_KEY, JSON.stringify(prefs));
+    } catch {
+      // Ignore storage quota errors in restricted browsers
+    }
+  }, [state.theme, state.seed, state.shape, state.density, state.locale, state.railMode]);
+
+  // R7: Esc closes ONLY topmost layer (menu -> modal -> popover -> overlay) and restores focus
+  useEffect(() => {
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      if (menu) {
+        setMenu(null);
+        return;
+      }
+      if (modal) {
+        setModal(null);
+        lastFocusRef.current?.focus();
+        return;
+      }
+      setState((prev) => {
+        if (prev.activePopover) return { ...prev, activePopover: null };
+        if (prev.overlay && prev.overlay !== 'share' && prev.authenticated) {
+          return { ...prev, overlay: null };
+        }
+        return prev;
+      });
+    };
+    window.addEventListener('keydown', closeOnEscape);
+    return () => window.removeEventListener('keydown', closeOnEscape);
+  }, [menu, modal]);
+
+  useEffect(() => {
+    if (!menu) return;
+    const closeOnPointerDown = (event: PointerEvent) => {
+      if ((event.target as HTMLElement | null)?.closest('#context-menu')) return;
+      setMenu(null);
+    };
+    const closeOnScroll = () => setMenu(null);
+    window.addEventListener('pointerdown', closeOnPointerDown);
+    window.addEventListener('scroll', closeOnScroll, true);
+    return () => {
+      window.removeEventListener('pointerdown', closeOnPointerDown);
+      window.removeEventListener('scroll', closeOnScroll, true);
+    };
+  }, [menu]);
+
+  useEffect(() => {
+    const active = timers.current;
+    return () => {
+      active.forEach((id) => window.clearTimeout(id));
+      themeSweepingRef.current = false;
+      const wipe = document.getElementById('theme-wipe-overlay');
+      if (wipe) {
+        wipe.classList.remove('is-sweeping');
+        wipe.classList.add('hidden');
+        wipe.style.background = '';
+      }
+    };
+  }, []);
+
+  const toggleTheme = useCallback((targetTheme?: 'light' | 'dark') => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const current = themeRef.current;
+    const next = targetTheme ?? (current === 'dark' ? 'light' : 'dark');
+    const wipe = document.getElementById('theme-wipe-overlay');
+    const reduced =
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    const clearSweep = () => {
+      const pending = themeSweepTimersRef.current;
+      if (pending.mid) {
+        window.clearTimeout(pending.mid);
+        timers.current.delete(pending.mid);
+      }
+      if (pending.end) {
+        window.clearTimeout(pending.end);
+        timers.current.delete(pending.end);
+      }
+      themeSweepTimersRef.current = {};
+      themeSweepingRef.current = false;
+      if (wipe) {
+        wipe.classList.remove('is-sweeping');
+        wipe.classList.add('hidden');
+        wipe.style.background = '';
+      }
+    };
+
+    const applyInstant = () => {
+      clearSweep();
+      themeRef.current = next;
+      setState((prev) => ({ ...prev, theme: next }));
+    };
+
+    if (next === current) {
+      if (themeSweepingRef.current) clearSweep();
+      return;
+    }
+
+    if (reduced || !wipe || themeSweepingRef.current) {
+      applyInstant();
+      return;
+    }
+
+    themeSweepingRef.current = true;
+    wipe.style.background =
+      next === 'dark'
+        ? 'linear-gradient(115deg, #0b101b 0%, #162238 55%, var(--md-primary) 100%)'
+        : 'linear-gradient(115deg, #f5f7fb 0%, #e4ecff 55%, var(--md-primary) 100%)';
+    wipe.classList.remove('hidden', 'is-sweeping');
+    wipe.getBoundingClientRect();
+    wipe.classList.add('is-sweeping');
+
+    const mid = window.setTimeout(() => {
+      timers.current.delete(mid);
+      themeRef.current = next;
+      setState((prev) => ({ ...prev, theme: next }));
+    }, 240);
+    const end = window.setTimeout(() => {
+      timers.current.delete(end);
+      wipe.classList.remove('is-sweeping');
+      wipe.classList.add('hidden');
+      wipe.style.background = '';
+      themeSweepingRef.current = false;
+      themeSweepTimersRef.current = {};
+    }, 600);
+    timers.current.add(mid);
+    timers.current.add(end);
+    themeSweepTimersRef.current = { mid, end };
+  }, []);
+
+  const set = useCallback<SetState>((key, value) => {
+    setState((prev) => ({
+      ...prev,
+      [key]:
+        typeof value === 'function'
+          ? (value as (p: AppState[typeof key]) => AppState[typeof key])(prev[key])
+          : value,
+    }));
+  }, []);
+
+  const patch = useCallback((partial: Partial<AppState>) => {
+    setState((prev) => ({ ...prev, ...partial }));
+  }, []);
+
+  const toast = useCallback((message: string, variant: ToastRecord['variant'] = 'info') => {
+    const id = ++toastSeq.current;
+    setToasts((prev) => [...prev, { id, message, variant }]);
+    const timer = window.setTimeout(() => {
+      timers.current.delete(timer);
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 3000);
+    timers.current.add(timer);
+  }, []);
+
+  const navigatePath = useCallback((path: string) => {
+    if (typeof window !== 'undefined' && window.location.pathname !== path) {
+      window.history.pushState({}, '', path);
+    }
+  }, []);
+
+  const applyUserQuota = useCallback((u: UserDTO) => {
+    const limit = Number(u.quota_limit_bytes) || 50 * 1e9;
+    const used = Number(u.quota_used_bytes) || 0;
+    const reserved = Number(u.quota_reserved_bytes) || 0;
+    return {
+      user: mapUserDTO(u),
+      quotaLimitBytes: limit,
+      quotaUsedBytes: used,
+      quotaReservedBytes: reserved,
+      quotaUsedGB: used / 1e9,
+      quotaTotalGB: Math.max(0.01, limit / 1e9),
+    };
+  }, []);
+
+  const refreshFiles = useCallback(async () => {
+    setState((prev) => ({ ...prev, loadingFiles: true, filesError: null }));
+    try {
+      const allNodes: NodeDTO[] = [];
+      let cursor: string | undefined;
+      for (let page = 0; page < 20; page++) {
+        const res = await api.files.list({ scope: 'all', limit: 100, cursor });
+        allNodes.push(...res.data);
+        if (!res.page?.has_more || !res.page.next_cursor) break;
+        cursor = res.page.next_cursor;
+      }
+      const mapped = allNodes.map((n) => mapNodeDTO(n, policiesRef.current));
+      setState((prev) => ({
+        ...prev,
+        files: mapped,
+        loadingFiles: false,
+        filesError: null,
+        inspectedId:
+          prev.inspectedId && mapped.some((m) => m.id === prev.inspectedId)
+            ? prev.inspectedId
+            : (mapped[0]?.id ?? null),
+      }));
+    } catch (err) {
+      setState((prev) => ({
+        ...prev,
+        loadingFiles: false,
+        filesError: formatApiErrorMessage(err),
+      }));
+    }
+  }, []);
+
+  const refreshShares = useCallback(async () => {
+    try {
+      const list = await api.shares.list();
+      setState((prev) => ({ ...prev, shares: list.map(mapShareDTO) }));
+    } catch {
+      // Ignore if unauthenticated
+    }
+  }, []);
+
+  const refreshTrash = useCallback(async () => {
+    try {
+      const list = await api.trash.list();
+      setState((prev) => ({ ...prev, trash: list.map(mapTrashDTO) }));
+    } catch {
+      // Ignore if unauthenticated
+    }
+  }, []);
+
+  const refreshJobs = useCallback(async () => {
+    try {
+      const list = await api.jobs.list(false);
+      setState((prev) => ({ ...prev, backendJobs: list }));
+    } catch {
+      // Ignore if unauthenticated
+    }
+  }, []);
+
+  const refreshDrive = useCallback(async () => {
+    try {
+      const conns = await api.drive.listConnections();
+      setState((prev) => ({
+        ...prev,
+        driveConnections: conns,
+        activeDriveConnectionId:
+          prev.activeDriveConnectionId && conns.some((c) => c.id === prev.activeDriveConnectionId)
+            ? prev.activeDriveConnectionId
+            : (conns.find((c) => c.status === 'connected')?.id ?? conns[0]?.id ?? null),
+      }));
+    } catch {
+      // Ignore if Drive disabled or unauthenticated
+    }
+  }, []);
+
+  const refreshUser = useCallback(async () => {
+    try {
+      const [me, sessions, policies] = await Promise.all([
+        api.auth.me(),
+        api.auth.listSessions().catch(() => [] as SessionDTO[]),
+        api.policies.list().catch(() => [] as PolicyDTO[]),
+      ]);
+      const mappedPolicies = policies.length > 0 ? policies.map(mapPolicyDTO) : policiesRef.current;
+      const defPol =
+        mappedPolicies.find((p) => p.isDefault && p.enabled) ??
+        mappedPolicies.find((p) => p.enabled) ??
+        mappedPolicies[0];
+      setState((prev) => ({
+        ...prev,
+        authenticated: true,
+        authChecked: true,
+        ...applyUserQuota(me.user),
+        identities: me.identities ?? [],
+        sessions: sessions.map(mapSessionDTO),
+        policies: mappedPolicies,
+        defaultPolicy: defPol?.value ?? prev.defaultPolicy,
+        defaultPolicyId: defPol?.id ?? prev.defaultPolicyId,
+      }));
+    } catch {
+      // Session expired or unauthenticated
+    }
+  }, [applyUserQuota]);
+
+  const refreshAll = useCallback(async () => {
+    await refreshUser();
+    await Promise.all([
+      refreshFiles(),
+      refreshShares(),
+      refreshTrash(),
+      refreshJobs(),
+      refreshDrive(),
+    ]);
+  }, [refreshUser, refreshFiles, refreshShares, refreshTrash, refreshJobs, refreshDrive]);
+
+  // Initial bootstrap on mount + OAuth callback feedback
+  useEffect(() => {
+    let active = true;
+    const params = new URLSearchParams(window.location.search);
+    const oauthErr = params.get('oauth_error');
+    const oauthOk = params.get('oauth');
+    if (oauthErr) {
+      const msgMap: Record<string, string> = {
+        access_denied: '已取消外部授权，原登录状态不受影响',
+        account_exists_bind_required: '该邮箱已存在本地账号，请先登录原账号后在个人中心绑定',
+        identity_in_use: '该外部身份已绑定到其他账号',
+      };
+      toast(msgMap[oauthErr] ?? `外部授权未完成 (${oauthErr})`, 'error');
+      window.history.replaceState({}, '', window.location.pathname);
+    } else if (oauthOk === 'connected') {
+      toast('云盘已连接', 'success');
+      window.history.replaceState({}, '', window.location.pathname);
+    } else if (oauthOk === 'bound') {
+      toast('外部登录方式已绑定', 'success');
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+
+    void (async () => {
+      try {
+        const boot = await api.bootstrap();
+        if (!active) return;
+        const mappedPolicies =
+          boot.policies && boot.policies.length > 0
+            ? boot.policies.map(mapPolicyDTO)
+            : initialState.policies;
+        policiesRef.current = mappedPolicies;
+        const defPol =
+          mappedPolicies.find((p) => p.isDefault && p.enabled) ??
+          mappedPolicies.find((p) => p.enabled) ??
+          mappedPolicies[0];
+
+        if (boot.authenticated && boot.user) {
+          const loc = parseInitialLocation();
+          setState((prev) => ({
+            ...prev,
+            authChecked: true,
+            authenticated: true,
+            needsSetup: false,
+            features: boot.features,
+            oauthProviders: boot.oauth_providers ?? [],
+            policies: mappedPolicies,
+            defaultPolicy: defPol?.value ?? prev.defaultPolicy,
+            defaultPolicyId: defPol?.id ?? prev.defaultPolicyId,
+            ...applyUserQuota(boot.user!),
+            overlay: loc.guestShareToken ? 'share' : loc.overlay === 'docs' ? 'docs' : null,
+          }));
+          await Promise.all([
+            refreshUser(),
+            refreshFiles(),
+            refreshShares(),
+            refreshTrash(),
+            refreshJobs(),
+            refreshDrive(),
+          ]);
+        } else {
+          const loc = parseInitialLocation();
+          const needsSetup = boot.needs_setup === true;
+          setState((prev) => ({
+            ...prev,
+            authChecked: true,
+            authenticated: false,
+            needsSetup,
+            authMode: needsSetup ? 'register' : prev.authMode,
+            features: boot.features,
+            oauthProviders: boot.oauth_providers ?? [],
+            policies: mappedPolicies,
+            defaultPolicy: defPol?.value ?? prev.defaultPolicy,
+            defaultPolicyId: defPol?.id ?? prev.defaultPolicyId,
+            files: [],
+            shares: [],
+            trash: [],
+            driveConnections: [],
+            overlay: loc.guestShareToken
+              ? 'share'
+              : needsSetup || loc.overlay === 'auth' || loc.overlay === 'docs'
+                ? loc.overlay === 'docs' && !needsSetup
+                  ? 'docs'
+                  : 'auth'
+                : 'home',
+          }));
+        }
+      } catch {
+        if (!active) return;
+        setState((prev) => ({ ...prev, authChecked: true }));
+      }
+    })();
+
+    const onPopState = () => {
+      const loc = parseInitialLocation();
+      setState((prev) => ({
+        ...prev,
+        guestShareToken: loc.guestShareToken,
+        nav: loc.nav,
+        overlay: loc.guestShareToken
+          ? 'share'
+          : loc.overlay === 'docs'
+            ? 'docs'
+            : prev.authenticated
+              ? null
+              : loc.overlay,
+      }));
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => {
+      active = false;
+      window.removeEventListener('popstate', onPopState);
+    };
+  }, [
+    applyUserQuota,
+    refreshDrive,
+    refreshFiles,
+    refreshJobs,
+    refreshShares,
+    refreshTrash,
+    refreshUser,
+    toast,
+  ]);
+
+  const logout = useCallback(async () => {
+    try {
+      await api.auth.logout();
+    } catch {
+      // Clear local state regardless
+    }
+    setState((prev) => ({
+      ...prev,
+      authenticated: false,
+      user: EMPTY_USER,
+      files: [],
+      shares: [],
+      trash: [],
+      sessions: [],
+      identities: [],
+      driveConnections: [],
+      backendJobs: [],
+      selectedIds: new Set(),
+      inspectedId: null,
+      overlay: 'auth',
+      activePopover: null,
+    }));
+    navigatePath('/login');
+    toast('已退出登录');
+  }, [navigatePath, toast]);
+
+  const openMenu = useCallback(
+    (x: number, y: number, items: MenuItem[]) => setMenu({ x, y, items }),
+    [],
+  );
+  const closeMenu = useCallback(() => setMenu(null), []);
+  const openModal = useCallback((node: ReactNode) => {
+    lastFocusRef.current = document.activeElement as HTMLElement | null;
+    setModal(node);
+  }, []);
+  const closeModal = useCallback(() => {
+    setModal(null);
+    lastFocusRef.current?.focus();
+  }, []);
+  const openOverlay = useCallback(
+    (key: OverlayKey) => {
+      setState((prev) => ({ ...prev, overlay: key, activePopover: null }));
+      if (key === 'auth') navigatePath('/login');
+      else if (key === 'docs') navigatePath('/docs');
+      else if (key === 'home') navigatePath('/');
+    },
+    [navigatePath],
+  );
+  const closeOverlay = useCallback(() => {
+    setState((prev) => ({ ...prev, overlay: null, guestShareToken: null }));
+    navigatePath('/');
+  }, [navigatePath]);
+  const goNav = useCallback(
+    (key: NavKey) => {
+      setState((prev) => ({
+        ...prev,
+        nav: key,
+        overlay: prev.authenticated ? null : prev.overlay,
+        activePopover: null,
+        selectedIds: new Set(),
+      }));
+      if (key === 'admin') navigatePath('/admin');
+      else if (key === 'drive') navigatePath('/drive');
+      else navigatePath('/');
+    },
+    [navigatePath],
+  );
+
+  const value = useMemo<AppContextValue>(
+    () => ({
+      state,
+      set,
+      patch,
+      toggleTheme,
+      toast,
+      openModal,
+      closeModal,
+      openMenu,
+      closeMenu,
+      openOverlay,
+      closeOverlay,
+      goNav,
+      navigatePath,
+      refreshFiles,
+      refreshShares,
+      refreshTrash,
+      refreshJobs,
+      refreshDrive,
+      refreshUser,
+      refreshAll,
+      logout,
+    }),
+    [
+      state,
+      set,
+      patch,
+      toggleTheme,
+      toast,
+      openModal,
+      closeModal,
+      openMenu,
+      closeMenu,
+      openOverlay,
+      closeOverlay,
+      goNav,
+      navigatePath,
+      refreshFiles,
+      refreshShares,
+      refreshTrash,
+      refreshJobs,
+      refreshDrive,
+      refreshUser,
+      refreshAll,
+      logout,
+    ],
+  );
+
+  return (
+    <AppContext.Provider value={value}>
+      {children}
+      <div
+        id="modal-root"
+        role="dialog"
+        aria-modal="true"
+        className={
+          modal
+            ? 'mp-backdrop-fade fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]'
+            : 'hidden'
+        }
+        onClick={(e) => {
+          if (e.target === e.currentTarget) closeModal();
+        }}
+      >
+        <div
+          id="modal-box"
+          className="md-dialog animate-dialog w-full max-w-[512px] overflow-hidden rounded-[20px]"
+        >
+          {modal}
+        </div>
+      </div>
+      <div
+        id="context-menu"
+        role="menu"
+        className={`md-dropdown-menu fixed z-50 w-52 rounded-2xl p-1.5${menu ? ' open' : ' hidden'}`}
+        style={
+          menu
+            ? {
+                left: Math.max(8, Math.min(menu.x, window.innerWidth - 208 - 8)),
+                top: Math.max(
+                  8,
+                  Math.min(menu.y, window.innerHeight - menu.items.length * 38 - 12),
+                ),
+              }
+            : undefined
+        }
+      >
+        {menu?.items.map((item) => (
+          <div key={item.label}>
+            {item.divider ? <div className="my-1 mp-hairline-t" /> : null}
+            <button
+              type="button"
+              role="menuitem"
+              className={`md-btn-text md-ripple flex w-full items-center gap-2.5 rounded-[10px] px-3 py-2 text-left text-[13px] ${
+                item.danger ? 'text-[var(--rx-red-11)]' : ''
+              }`}
+              onClick={() => {
+                setMenu(null);
+                item.onClick();
+              }}
+            >
+              <Icon name={item.icon} className="h-4 w-4" />
+              <span>{item.label}</span>
+            </button>
+          </div>
+        ))}
+      </div>
+      <div
+        id="toast-container"
+        aria-live="polite"
+        aria-atomic="false"
+        className="pointer-events-none fixed bottom-[88px] right-4 z-50 flex flex-col gap-2 lg:bottom-6 lg:right-6"
+      >
+        {toasts.map((t) => (
+          <div
+            key={t.id}
+            role="status"
+            className="mp-toast-enter pointer-events-auto flex items-center gap-2.5 rounded-2xl px-4 py-3 text-[13px] font-medium shadow-lg"
+            style={{
+              backgroundColor:
+                t.variant === 'error'
+                  ? 'var(--rx-red-9)'
+                  : t.variant === 'success'
+                    ? 'var(--rx-green-9)'
+                    : 'var(--md-on-surface)',
+              color:
+                t.variant === 'error' || t.variant === 'success'
+                  ? '#ffffff'
+                  : 'var(--md-surface-sheet)',
+            }}
+          >
+            <Icon
+              name={t.variant === 'error' ? 'alert-circle' : 'check-circle-2'}
+              className="h-4 w-4 shrink-0"
+            />
+            <span>{t.message}</span>
+          </div>
+        ))}
+      </div>
+    </AppContext.Provider>
+  );
+}
+
+export function useApp(): AppContextValue {
+  const ctx = useContext(AppContext);
+  if (!ctx) throw new Error('useApp must be used inside AppProvider');
+  return ctx;
+}

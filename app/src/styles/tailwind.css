@@ -1,0 +1,6 @@
+@import './tokens.css';
+@import './radix-semantic.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;

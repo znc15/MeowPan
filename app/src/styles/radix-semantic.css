@@ -1,0 +1,219 @@
+/* Radix UI Colors semantic status scales (Section 2.2) + R1-R10 responsive/a11y helpers.
+   Base MD3 palette tokens remain strictly untouched in tokens.css. */
+
+:root {
+  /* Radix Green (Light) */
+  --rx-green-2: #fbfefb;
+  --rx-green-3: #e9f9ee;
+  --rx-green-6: #b4dfc4;
+  --rx-green-8: #5bb98c;
+  --rx-green-9: #30a46c;
+  --rx-green-10: #2b9a66;
+  --rx-green-11: #218358;
+  --rx-green-12: #193b2d;
+
+  /* Radix Amber (Light) */
+  --rx-amber-2: #fefbe9;
+  --rx-amber-3: #fff7c2;
+  --rx-amber-6: #f3d673;
+  --rx-amber-8: #e2a336;
+  --rx-amber-9: #ffc53d;
+  --rx-amber-10: #ffba18;
+  --rx-amber-11: #ab6400;
+  --rx-amber-12: #4f3422;
+
+  /* Radix Red (Light) */
+  --rx-red-2: #fff7f7;
+  --rx-red-3: #feebec;
+  --rx-red-6: #f4a9aa;
+  --rx-red-8: #e5484d;
+  --rx-red-9: #e5484d;
+  --rx-red-10: #dc3e42;
+  --rx-red-11: #ce2c31;
+  --rx-red-12: #641723;
+
+  /* Radix Blue (Light) */
+  --rx-blue-2: #f4faff;
+  --rx-blue-3: #e6f4fe;
+  --rx-blue-6: #acd8fc;
+  --rx-blue-8: #5eb1ef;
+  --rx-blue-9: #0090ff;
+  --rx-blue-10: #0588f0;
+  --rx-blue-11: #0d74ce;
+  --rx-blue-12: #113264;
+}
+
+.dark {
+  /* Radix Green (Dark) */
+  --rx-green-2: #121b17;
+  --rx-green-3: #132d21;
+  --rx-green-6: #20573e;
+  --rx-green-8: #338c65;
+  --rx-green-9: #30a46c;
+  --rx-green-10: #33b074;
+  --rx-green-11: #3dd68c;
+  --rx-green-12: #b1f1cb;
+
+  /* Radix Amber (Dark) */
+  --rx-amber-2: #1f1500;
+  --rx-amber-3: #302008;
+  --rx-amber-6: #5c3d05;
+  --rx-amber-8: #8f6424;
+  --rx-amber-9: #ffc53d;
+  --rx-amber-10: #ffd60a;
+  --rx-amber-11: #ffca16;
+  --rx-amber-12: #ffe7b3;
+
+  /* Radix Red (Dark) */
+  --rx-red-2: #201314;
+  --rx-red-3: #3b1219;
+  --rx-red-6: #72232d;
+  --rx-red-8: #b54548;
+  --rx-red-9: #e5484d;
+  --rx-red-10: #ec5d5e;
+  --rx-red-11: #ff9592;
+  --rx-red-12: #ffd1d9;
+
+  /* Radix Blue (Dark) */
+  --rx-blue-2: #111927;
+  --rx-blue-3: #0d2847;
+  --rx-blue-6: #104d87;
+  --rx-blue-8: #2870bd;
+  --rx-blue-9: #0090ff;
+  --rx-blue-10: #3b9eff;
+  --rx-blue-11: #70b8ff;
+  --rx-blue-12: #c2e6ff;
+}
+
+/* Semantic status pills & banners backed by Radix UI Colors */
+.mp-status-success {
+  background-color: var(--rx-green-3);
+  color: var(--rx-green-11);
+  border: 0.5px solid var(--rx-green-6);
+}
+.mp-status-warn {
+  background-color: var(--rx-amber-3);
+  color: var(--rx-amber-11);
+  border: 0.5px solid var(--rx-amber-6);
+}
+.mp-status-error {
+  background-color: var(--rx-red-3);
+  color: var(--rx-red-11);
+  border: 0.5px solid var(--rx-red-6);
+}
+.mp-status-info {
+  background-color: var(--rx-blue-3);
+  color: var(--rx-blue-11);
+  border: 0.5px solid var(--rx-blue-6);
+}
+
+/* R10: 0.5px hairline dividers */
+.mp-hairline-b {
+  border-bottom: 0.5px solid var(--md-outline-variant);
+}
+.mp-hairline-t {
+  border-top: 0.5px solid var(--md-outline-variant);
+}
+.mp-hairline {
+  border: 0.5px solid var(--md-outline-variant);
+}
+
+/* R2: Single-line horizontally scrollable filter chip strip (no shrink/wrap) */
+.mp-chip-strip {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+.mp-chip-strip::-webkit-scrollbar {
+  display: none;
+}
+.mp-chip-strip > * {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+/* Standard 250ms ease-out transitions for newly added panels/drawers */
+.mp-transition {
+  transition:
+    opacity 250ms ease-out,
+    transform 250ms ease-out,
+    background-color 250ms ease-out;
+}
+
+/* Restored prototype motion: overlay entrance, page stagger, toast and backdrop */
+@keyframes cvOverlayEnter {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.992);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+.cv-overlay-enter {
+  animation: cvOverlayEnter 240ms ease-out backwards;
+}
+
+/* Wrapper carries both classes so children stagger while the page view enters. */
+.md-view-enter.md-stagger {
+  opacity: 1;
+  animation: md-view-enter 220ms cubic-bezier(0.2, 0, 0, 1) both;
+  animation-delay: 0ms;
+}
+
+@keyframes mpToastEnter {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+.mp-toast-enter {
+  animation: mpToastEnter 220ms ease-out both;
+}
+
+@keyframes mpBackdropFade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+.mp-backdrop-fade {
+  animation: mpBackdropFade 180ms ease-out both;
+}
+
+/* R9: Strictly respect reduced motion across all new and existing surfaces */
+@media (prefers-reduced-motion: reduce) {
+  .mp-transition,
+  .animate-dialog,
+  .md-dropdown-menu,
+  .md-card,
+  .md-block-card,
+  #mob-nav-slider {
+    animation: none !important;
+    transition: none !important;
+  }
+  .cv-overlay-enter,
+  .mp-toast-enter,
+  .mp-backdrop-fade,
+  .md-view-enter.md-stagger {
+    animation: none !important;
+  }
+  .md-view-enter.md-stagger {
+    opacity: 1 !important;
+  }
+  #inspector,
+  #inspector.inspector-collapsed {
+    transition: none !important;
+  }
+}
