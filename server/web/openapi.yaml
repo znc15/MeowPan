@@ -1,0 +1,941 @@
+openapi: 3.1.0
+info:
+  title: MeowPan API
+  version: 1.0.0
+  description: >
+    MeowPan 网盘开放与前端统一契约（Section 4.3）。
+    所有响应包含 request_id；字节大小使用十进制整数字符串；时间使用 RFC 3339 UTC；
+    分页使用签名游标（默认 50，上限 100）。
+servers:
+  - url: /api/v1
+    description: 同源 API 入口
+tags:
+  - name: Bootstrap
+  - name: Auth
+  - name: Files
+  - name: Uploads
+  - name: Shares
+  - name: Trash
+  - name: OAuth
+  - name: GoogleDrive
+  - name: Jobs
+  - name: Admin
+paths:
+  /openapi.yaml:
+    get:
+      operationId: getOpenAPISpec
+      tags: [Bootstrap]
+      summary: 获取 OpenAPI 3.1 YAML 契约原文
+      responses:
+        '200':
+          description: OpenAPI YAML 文档
+  /bootstrap:
+    get:
+      operationId: getBootstrap
+      tags: [Bootstrap]
+      summary: 获取站点能力开关、已启用身份源、默认策略和当前会话状态
+      responses:
+        '200':
+          description: 成功返回站点启动配置
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Envelope'
+  /auth/register:
+    post:
+      operationId: registerUser
+      tags: [Auth]
+      summary: 注册本地账号（受 registration_enabled 开关控制）
+      responses:
+        '201':
+          description: 注册并建立会话
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ErrorResponse'
+  /auth/login:
+    post:
+      operationId: loginUser
+      tags: [Auth]
+      summary: 邮箱密码登录（Argon2id 校验，登录轮换会话 ID）
+      responses:
+        '200':
+          description: 登录成功并下发 HttpOnly 会话 Cookie 与 CSRF 令牌
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/ErrorResponse'
+  /auth/logout:
+    post:
+      operationId: logoutUser
+      tags: [Auth]
+      summary: 退出当前会话
+      responses:
+        '204':
+          description: 会话已撤销
+  /auth/me:
+    get:
+      operationId: getCurrentUser
+      tags: [Auth]
+      summary: 获取当前登录用户、配额、已绑定身份与 CSRF 令牌
+      responses:
+        '200':
+          description: 当前用户详情
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+    patch:
+      operationId: updateProfile
+      tags: [Auth]
+      summary: 更新个人资料或偏好设置
+      responses:
+        '200':
+          description: 更新后的用户资料
+  /auth/sessions:
+    get:
+      operationId: listSessions
+      tags: [Auth]
+      summary: 列出当前用户活动会话（脱敏 IP）
+      responses:
+        '200':
+          description: 会话列表
+  /auth/sessions/{id}:
+    delete:
+      operationId: revokeSession
+      tags: [Auth]
+      summary: 下线指定会话
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '204':
+          description: 已撤销
+  /auth/identities/{id}:
+    delete:
+      operationId: unlinkIdentity
+      tags: [Auth]
+      summary: 解绑已关联的外部 OAuth 登录身份（禁止移除最后一个登录方式）
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '204':
+          description: 已解绑
+        '409':
+          $ref: '#/components/responses/ErrorResponse'
+  /files:
+    get:
+      operationId: listFiles
+      tags: [Files]
+      summary: 列出目录或按范围搜索/筛选文件（先权限过滤再分页）
+      parameters:
+        - name: parent_id
+          in: query
+          schema: { type: string, default: root }
+        - name: scope
+          in: query
+          schema: { type: string, enum: [folder, all], default: folder }
+        - name: q
+          in: query
+          schema: { type: string }
+        - name: type
+          in: query
+          schema: { type: string }
+        - name: tag
+          in: query
+          schema: { type: string }
+        - name: policy_id
+          in: query
+          schema: { type: string }
+        - name: size_bucket
+          in: query
+          schema: { type: string, enum: [all, small, medium, large] }
+        - name: sort_by
+          in: query
+          schema: { type: string, enum: [updated_at, name, size], default: updated_at }
+        - name: sort_dir
+          in: query
+          schema: { type: string, enum: [asc, desc], default: desc }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+        - name: cursor
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: 文件列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PagedEnvelope'
+  /folders:
+    post:
+      operationId: createFolder
+      tags: [Files]
+      summary: 创建目录（NFC 规范化重名检查，支持 Idempotency-Key）
+      responses:
+        '201':
+          description: 目录已创建
+        '409':
+          $ref: '#/components/responses/ErrorResponse'
+  /files/markdown:
+    post:
+      operationId: createMarkdownFile
+      tags: [Files]
+      summary: 在指定目录创建 Markdown 文档并计量配额
+      responses:
+        '201':
+          description: 文档已创建
+        '409':
+          $ref: '#/components/responses/ErrorResponse'
+  /files/{id}:
+    get:
+      operationId: getFile
+      tags: [Files]
+      summary: 获取文件详情、版本和活动
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 文件详情
+    patch:
+      operationId: updateFile
+      tags: [Files]
+      summary: 重命名、移动、更新标签/星标/元数据（支持 If-Match 乐观锁 412）
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 更新成功
+        '409':
+          $ref: '#/components/responses/ErrorResponse'
+        '412':
+          $ref: '#/components/responses/ErrorResponse'
+    delete:
+      operationId: trashFile
+      tags: [Files]
+      summary: 移入回收站（封闭子树并失效外链）
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '204':
+          description: 已移入回收站
+  /files/{id}/copies:
+    post:
+      operationId: copyFile
+      tags: [Files]
+      summary: 复制文件或目录（按逻辑字节校验并计量配额）
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '201':
+          description: 复制完成
+        '409':
+          $ref: '#/components/responses/ErrorResponse'
+  /files/{id}/download:
+    get:
+      operationId: downloadFile
+      tags: [Files]
+      summary: 流式下载文件（支持 HTTP 206 Range）
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 完整二进制流
+        '206':
+          description: 分段二进制流
+  /files/{id}/preview:
+    get:
+      operationId: previewFile
+      tags: [Files]
+      summary: 沙箱隔离安全预览（图片、文本、PDF、兼容音视频）
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 隔离预览内容
+  /uploads:
+    post:
+      operationId: createUploadSession
+      tags: [Uploads]
+      summary: 创建可恢复分片上传会话并原子预留配额（默认 8 MiB 分片，24 小时有效）
+      responses:
+        '201':
+          description: 上传会话信息
+        '409':
+          $ref: '#/components/responses/ErrorResponse'
+  /uploads/{id}:
+    get:
+      operationId: getUploadSession
+      tags: [Uploads]
+      summary: 查询已确认分片以恢复中断上传
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 上传进度与已确认分片列表
+    delete:
+      operationId: cancelUploadSession
+      tags: [Uploads]
+      summary: 取消上传会话并释放预留配额与临时分片
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '204':
+          description: 已取消
+  /uploads/{id}/parts/{part_no}:
+    put:
+      operationId: uploadPart
+      tags: [Uploads]
+      summary: 上传单个分片并校验完整性
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: part_no
+          in: path
+          required: true
+          schema: { type: integer, minimum: 1 }
+      responses:
+        '200':
+          description: 分片已确认
+  /uploads/{id}/complete:
+    post:
+      operationId: completeUploadSession
+      tags: [Uploads]
+      summary: 合并提交上传、入账配额并生成版本（幂等可重入）
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '201':
+          description: 上传完成后的节点对象
+  /shares:
+    get:
+      operationId: listShares
+      tags: [Shares]
+      summary: 列出我的外链分享
+      responses:
+        '200':
+          description: 分享列表
+    post:
+      operationId: createShare
+      tags: [Shares]
+      summary: 创建只读分享链接（提取码仅创建时返回一次）
+      responses:
+        '201':
+          description: 新创建的分享记录
+  /shares/{id}:
+    delete:
+      operationId: revokeShare
+      tags: [Shares]
+      summary: 立即撤销外链（新访客访问和下载立即失效）
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '204':
+          description: 已撤销
+  /shares/{id}/reset-code:
+    post:
+      operationId: resetShareCode
+      tags: [Shares]
+      summary: 重置提取码并仅本次返回新提取码
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 新提取码
+  /public/shares/{token}:
+    get:
+      operationId: getPublicShare
+      tags: [Shares]
+      summary: 访客获取分享最小元数据（锁定前不泄漏受限文件树）
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 分享状态与授权元数据
+        '404':
+          $ref: '#/components/responses/ErrorResponse'
+  /public/shares/{token}/unlock:
+    post:
+      operationId: unlockPublicShare
+      tags: [Shares]
+      summary: 服务端校验提取码（双维度限流：10 分钟 5 次失败冷却）
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 解锁成功并签发访客子树凭证
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/ErrorResponse'
+  /public/shares/{token}/children:
+    get:
+      operationId: listPublicShareChildren
+      tags: [Shares]
+      summary: 访客浏览目录分享授权子树内的直接子项
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 授权子树文件列表
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+  /public/shares/{token}/download:
+    get:
+      operationId: downloadPublicShare
+      tags: [Shares]
+      summary: 访客实时鉴权代理下载（撤销立即失效，目录严限授权子树）
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 文件流
+  /public/shares/{token}/preview:
+    get:
+      operationId: previewPublicShare
+      tags: [Shares]
+      summary: 访客沙箱隔离预览（撤销立即失效，主动内容强制降级）
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 沙箱预览内容
+  /trash:
+    get:
+      operationId: listTrash
+      tags: [Trash]
+      summary: 列出回收站项与保留天数
+      responses:
+        '200':
+          description: 回收站列表
+    delete:
+      operationId: emptyTrash
+      tags: [Trash]
+      summary: 清空回收站并触发异步对象回收
+      responses:
+        '204':
+          description: 已清空
+  /trash/{id}/restore:
+    post:
+      operationId: restoreTrashItem
+      tags: [Trash]
+      summary: 还原文件或整棵目录树（不自动重开旧外链，支持指定目标父目录）
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 已还原的节点
+  /trash/{id}:
+    delete:
+      operationId: purgeTrashItem
+      tags: [Trash]
+      summary: 彻底删除回收站单项并释放配额
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '204':
+          description: 已彻底删除
+  /oauth/providers:
+    get:
+      operationId: listOAuthProviders
+      tags: [OAuth]
+      summary: 获取已配置的 OAuth2/OIDC 提供商注册表
+      responses:
+        '200':
+          description: 提供商列表
+  /oauth/{provider}/start:
+    post:
+      operationId: startOAuth
+      tags: [OAuth]
+      summary: 发起 OAuth2/OIDC 授权（state + PKCE S256 + nonce）
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 返回授权跳转 URL
+  /drive/providers:
+    get:
+      operationId: listDriveProviders
+      tags: [GoogleDrive]
+      summary: 获取支持的外部云盘连接器目录（Google Drive / OneDrive / Dropbox / Box / Yandex Disk / WebDAV）
+      responses:
+        '200':
+          description: 云盘连接器目录
+  /drive/connections:
+    get:
+      operationId: listDriveConnections
+      tags: [GoogleDrive]
+      summary: 列出当前用户的已连接外部云盘
+      responses:
+        '200':
+          description: 云盘连接列表
+  /drive/connections/webdav:
+    post:
+      operationId: connectWebDAVDrive
+      tags: [GoogleDrive]
+      summary: 绑定个人 WebDAV 网盘连接（坚果云 / Nextcloud / Alist 等，凭证信封加密存储）
+      responses:
+        '201':
+          description: 已创建的 WebDAV 云盘连接
+  /drive/connections/{id}/disconnect:
+    post:
+      operationId: disconnectDrive
+      tags: [GoogleDrive]
+      summary: 本地立即封锁连接并异步撤销 Google 授权
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 断开状态（区分本地已断开与远端撤销待确认）
+  /drive/connections/{id}/picker-token:
+    post:
+      operationId: issueDrivePickerToken
+      tags: [GoogleDrive]
+      summary: 按需签发短期访问令牌给隔离 Picker（绝不返回刷新令牌）
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 短期访问令牌与 Picker 配置
+  /drive/connections/{id}/picker-items:
+    post:
+      operationId: registerDrivePickerItems
+      tags: [GoogleDrive]
+      summary: 登记并二次校验经 Google Picker 选中的已授权文件 ID
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 已校验归档的远端文件项
+  /drive/connections/{id}/files:
+    get:
+      operationId: listDriveFiles
+      tags: [GoogleDrive]
+      summary: 浏览或搜索已授权 Google Drive 文件（drive.file 最小范围）
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 已授权文件列表与 incomplete_search 标记
+  /drive/connections/{id}/folders:
+    post:
+      operationId: createDriveFolder
+      tags: [GoogleDrive]
+      summary: 在已授权 Google Drive 目录创建文件夹
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '201':
+          description: 已创建的 Drive 文件夹
+  /drive/connections/{id}/upload:
+    post:
+      operationId: uploadDriveFile
+      tags: [GoogleDrive]
+      summary: 通过 Google /upload/drive/v3/files 可恢复协议上传文件（256 KiB 对齐，308 续传）
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '201':
+          description: 已上传的 Drive 文件
+  /drive/connections/{id}/files/{file_id}/download:
+    get:
+      operationId: downloadDriveFile
+      tags: [GoogleDrive]
+      summary: 下载二进制 Drive 文件或导出 Workspace 文档为 PDF（10 MB 上限）
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: file_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 文件流
+  /drive/connections/{id}/files/{file_id}:
+    patch:
+      operationId: patchDriveFile
+      tags: [GoogleDrive]
+      summary: 重命名或同连接移动 Google Drive 文件
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: file_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 更新后的 Drive 文件
+    delete:
+      operationId: trashDriveFile
+      tags: [GoogleDrive]
+      summary: 将文件移至 Google 云端硬盘回收站或恢复（M3 禁用永久删除）
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: file_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 回收站状态已更新
+  /drive/connections/{id}/files/{file_id}/copy:
+    post:
+      operationId: copyDriveFile
+      tags: [GoogleDrive]
+      summary: 在同一 Google Drive 连接内复制单个文件
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: file_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '201':
+          description: 复制后的 Drive 文件
+  /drive/connections/{id}/quota:
+    get:
+      operationId: getDriveQuota
+      tags: [GoogleDrive]
+      summary: 查询 Google Drive storageQuota（独立展示，不与站点配额相加）
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 远端容量数据（缺失 limit 返回 null 与 reason）
+  /jobs:
+    get:
+      operationId: listJobs
+      tags: [Jobs]
+      summary: 列出当前用户的异步任务状态
+      responses:
+        '200':
+          description: 任务列表
+  /jobs/stream:
+    get:
+      operationId: streamJobs
+      tags: [Jobs]
+      summary: SSE 推送任务状态进度
+      responses:
+        '200':
+          description: text/event-stream
+  /jobs/{id}/retry:
+    post:
+      operationId: retryJob
+      tags: [Jobs]
+      summary: 重试失败的异步任务（operator 只读禁止变更）
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 已重新入队
+  /jobs/{id}/cancel:
+    post:
+      operationId: cancelJob
+      tags: [Jobs]
+      summary: 取消排队中或执行中的异步任务（operator 只读禁止变更）
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 已取消
+  /storage/drivers:
+    get:
+      operationId: listStorageDrivers
+      tags: [Admin]
+      summary: 获取 12 类 Cloudreve 兼容存储驱动目录与表单字段声明
+      responses:
+        '200':
+          description: 存储驱动目录
+  /policies:
+    get:
+      operationId: listPolicies
+      tags: [Admin]
+      summary: 列出可用存储策略与能力声明
+      responses:
+        '200':
+          description: 存储策略列表
+  /policies/{id}/probe:
+    post:
+      operationId: probePolicy
+      tags: [Admin]
+      summary: 真实探测存储策略连通性与延迟
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 探测结果（延迟毫秒与健康状态）
+  /admin/users:
+    get:
+      operationId: adminListUsers
+      tags: [Admin]
+      summary: 管理员列出用户、角色与配额
+      responses:
+        '200':
+          description: 用户列表
+  /admin/users/{id}:
+    patch:
+      operationId: adminUpdateUser
+      tags: [Admin]
+      summary: 管理员变更角色、状态或群组（禁用时立即吊销全部会话）
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 更新后的用户
+  /admin/users/quota-preview:
+    post:
+      operationId: adminPreviewQuotaChange
+      tags: [Admin]
+      summary: 批量调整配额前预览影响人数、旧值和新值
+      responses:
+        '200':
+          description: 影响预览明细
+  /admin/users/quota-apply:
+    post:
+      operationId: adminApplyQuotaChange
+      tags: [Admin]
+      summary: 在事务中批量应用用户配额调整并记录审计日志
+      responses:
+        '200':
+          description: 更新结果与人数
+  /admin/groups:
+    get:
+      operationId: adminListGroups
+      tags: [Admin]
+      summary: 管理员列出群组与默认配额策略
+      responses:
+        '200':
+          description: 群组列表
+  /admin/policies:
+    post:
+      operationId: adminCreatePolicy
+      tags: [Admin]
+      summary: 管理员新增存储策略（支持全部 12 类 Cloudreve 兼容驱动）
+      responses:
+        '201':
+          description: 已创建的存储策略
+  /admin/policies/{id}:
+    patch:
+      operationId: adminUpdatePolicy
+      tags: [Admin]
+      summary: 管理员修改存储策略配置、启停与默认状态
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 更新后的存储策略
+    delete:
+      operationId: adminDeletePolicy
+      tags: [Admin]
+      summary: 管理员删除未被引用的存储策略（保护默认本地策略）
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '204':
+          description: 已删除
+  /admin/audit-logs:
+    get:
+      operationId: adminListAuditLogs
+      tags: [Admin]
+      summary: 按时间范围、服务、存储端、级别和 request_id 查询脱敏审计日志
+      responses:
+        '200':
+          description: 审计日志列表
+  /admin/metrics:
+    get:
+      operationId: adminGetMetrics
+      tags: [Admin]
+      summary: 获取监控概览（P95 延迟、错误率、队列最老等待时长、剩余容量）
+      responses:
+        '200':
+          description: 监控指标快照
+components:
+  schemas:
+    Envelope:
+      type: object
+      required: [data, request_id]
+      properties:
+        data: {}
+        request_id:
+          type: string
+    PagedEnvelope:
+      type: object
+      required: [data, page, request_id]
+      properties:
+        data:
+          type: array
+          items: {}
+        page:
+          type: object
+          required: [next_cursor, has_more]
+          properties:
+            next_cursor:
+              type: [string, 'null']
+            has_more:
+              type: boolean
+            total:
+              type: integer
+        request_id:
+          type: string
+    ErrorEnvelope:
+      type: object
+      required: [request_id, error]
+      properties:
+        request_id:
+          type: string
+        error:
+          type: object
+          required: [code, message, retryable]
+          properties:
+            code:
+              type: string
+              enum:
+                - INVALID_ARGUMENT
+                - SESSION_EXPIRED
+                - PERMISSION_DENIED
+                - RESOURCE_NOT_FOUND
+                - NAME_CONFLICT
+                - QUOTA_EXCEEDED
+                - VERSION_CONFLICT
+                - DRIVE_REAUTH_REQUIRED
+                - RATE_LIMITED
+                - PROVIDER_ERROR
+                - STORAGE_UNAVAILABLE
+                - CURSOR_EXPIRED
+                - IDEMPOTENCY_CONFLICT
+                - INTERNAL_ERROR
+            message:
+              type: string
+            params:
+              type: object
+              additionalProperties: true
+            field_errors:
+              type: object
+              additionalProperties:
+                type: string
+            retryable:
+              type: boolean
+            retry_after_seconds:
+              type: integer
+  responses:
+    ErrorResponse:
+      description: 统一业务错误响应
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
