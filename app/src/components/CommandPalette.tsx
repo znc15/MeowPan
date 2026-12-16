@@ -76,12 +76,12 @@ export default function CommandPalette() {
       { id: 'profile', icon: 'user-round', label: '个人中心', sub: '个人中心' },
       { id: 'settings', icon: 'sliders-horizontal', label: '存储与设置', sub: '存储与连接' },
     );
-    if (state.user.role === 'admin' || state.user.role === 'operator') {
+    if (state.user.role === 'admin') {
       list.push({
         id: 'admin',
         icon: 'shield',
         label: '后台管理',
-        sub: state.user.role === 'admin' ? '管理员视图' : '运维只读视图',
+        sub: '管理员视图',
       });
     }
     return list;

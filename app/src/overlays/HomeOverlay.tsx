@@ -1,3 +1,4 @@
+import ThemeButton from '../components/ui/ThemeButton';
 import { useState, type CSSProperties } from 'react';
 import { Icon } from '../components/ui/Icon';
 import { useApp } from '../lib/store';
@@ -38,7 +39,7 @@ const BLOCK_THEMES = ['mdui-block-secondary', 'mdui-block-solid', 'mdui-block-te
 const CNY_FORMATTER = new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY' });
 
 export default function HomeOverlay() {
-  const { state, set, toggleTheme, openOverlay, goNav } = useApp();
+  const { state, set, openOverlay, goNav } = useApp();
   const [stageNode, setStageNode] = useState<StageKey>('local');
   const driveEnabled = state.features.drive_enabled;
   const billingEnabled = state.features.billing_enabled;
@@ -87,7 +88,7 @@ export default function HomeOverlay() {
               <Icon name="cloud" className="h-5 w-5" />
             </div>
             <span className="min-w-0 truncate text-[15px] font-bold tracking-tight md-text">
-              MeowPan
+              {state.brand}
             </span>
           </a>
 
@@ -161,15 +162,10 @@ export default function HomeOverlay() {
           </nav>
 
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-            <button
+            <ThemeButton
               id="home-theme-btn"
-              type="button"
-              onClick={() => toggleTheme()}
               className="md-btn-text md-ripple flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-              aria-label={state.theme === 'dark' ? '切换到浅色主题' : '切换到深色主题'}
-            >
-              <Icon name={state.theme === 'dark' ? 'sun' : 'moon'} className="h-4 w-4" />
-            </button>
+            />
             {!state.authenticated ? (
               <button
                 id="home-login-btn"

@@ -17,7 +17,7 @@ const MOB_MAP: Partial<Record<NavKey, number>> = {
   trash: 3,
 };
 
-type SlotKey = 'files' | 'tasks' | 'shares' | 'profile';
+type SlotKey = 'files' | 'tasks' | 'shares' | 'profile' | 'admin';
 
 export default function MobileNav() {
   const { state, set, goNav } = useApp();
@@ -35,6 +35,7 @@ export default function MobileNav() {
     { key: 'profile', label: '我的', icon: 'user-round' },
   ];
 
+  if (state.user.role === 'admin') items.push({ key: 'admin', label: '后台管理', icon: 'shield' });
   const handleClick = (item: { key: SlotKey; label: string; icon: string }) => {
     if (item.key === 'tasks' && !offlineEnabled) {
       if (state.transferForceVisible) {
@@ -56,7 +57,7 @@ export default function MobileNav() {
       style={{ paddingBottom: 'calc(6px + env(safe-area-inset-bottom))' }}
       aria-label="Mobile Navigation"
     >
-      <div id="mob-nav-track">
+      <div id="mob-nav-track" className={items.length === 5 ? 'with-admin' : undefined}>
         <div id="mob-nav-slider" data-idx={String(idx)} aria-hidden="true" />
         {items.map((item, itemIdx) => {
           const isActive = itemIdx === idx;

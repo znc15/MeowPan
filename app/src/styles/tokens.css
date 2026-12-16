@@ -746,38 +746,17 @@
       border-radius: 28px;
       transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 260ms ease;
     }
-    /* Diagonal Slash Sweep Theme Transition */
-    @keyframes cvDiagonalWipe {
-      0% {
-        clip-path: polygon(-45% 0%, -15% 0%, -45% 100%, -75% 100%);
-        opacity: 0.96;
-      }
-      46% {
-        clip-path: polygon(-25% 0%, 135% 0%, 105% 100%, -55% 100%);
-        opacity: 1;
-      }
-      100% {
-        clip-path: polygon(135% 0%, 165% 0%, 135% 100%, 105% 100%);
-        opacity: 0.96;
-      }
+    /* Hold transitions through the first painted frame of a palette change. */
+    html:is([data-theme-init="1"], .theme-switching),
+    html:is([data-theme-init="1"], .theme-switching) *,
+    html:is([data-theme-init="1"], .theme-switching) *::before,
+    html:is([data-theme-init="1"], .theme-switching) *::after {
+      transition: none !important;
     }
-    #theme-wipe-overlay {
-      position: fixed;
-      inset: 0;
-      z-index: 9999;
-      pointer-events: none;
-      will-change: clip-path, opacity;
-    }
-    #theme-wipe-overlay.is-sweeping {
-      display: block !important;
-      animation: cvDiagonalWipe 580ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
-    }
-    @media (prefers-reduced-motion: reduce) {
-      #theme-wipe-overlay.is-sweeping {
-        animation: none !important;
-        display: none !important;
-      }
-    }
+    #sidebar.rail-mode #brand-home-btn { display: none; }
+    #sidebar.rail-mode #rail-toggle-btn { margin-inline: auto; }
+    #mob-nav-track.with-admin { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+    #mob-nav-track.with-admin #mob-nav-slider { width: calc((100% - 16px) / 5); }
     /* MDUI 3 Expressive Asymmetric Organic Borders */
     .mdui-shape-a {
       border-radius: 36px 14px 36px 14px !important;

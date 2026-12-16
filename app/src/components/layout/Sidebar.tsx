@@ -35,7 +35,7 @@ export default function Sidebar() {
     };
   }, [state.activePopover, set]);
 
-  const isAdmin = state.user.role === 'admin' || state.user.role === 'operator';
+  const isAdmin = state.user.role === 'admin';
   const offlineEnabled = state.features.offline_enabled;
   const driveEnabled = state.features.drive_enabled;
   const billingEnabled = state.features.billing_enabled;
@@ -59,16 +59,6 @@ export default function Sidebar() {
     event.target.value = '';
     if (arr.length === 0) return;
     startUploads(arr);
-  };
-
-  const handlePolicyChange = (value: string) => {
-    const policy = state.policies.find((p) => p.value === value);
-    if (!policy) return;
-    patch({
-      defaultPolicy: policy.value,
-      defaultPolicyId: policy.id || state.defaultPolicyId,
-    });
-    toast(`默认存储策略已切换为 ${policy.value}`);
   };
 
   return (
@@ -103,9 +93,11 @@ export default function Sidebar() {
           </div>
           <div className="rail-hide min-w-0">
             <div className="truncate text-[15px] font-semibold leading-none tracking-tight md-text">
-              MeowPan
+              {state.brand}
             </div>
-            <div className="mt-1 text-[12px] leading-none md-text-variant">私有云存储</div>
+            <div className="mt-1 text-[12px] leading-none md-text-variant">
+              {state.siteSubtitle || '私有云存储'}
+            </div>
           </div>
         </button>
         <button
@@ -238,7 +230,10 @@ export default function Sidebar() {
         />
       </div>
 
-      <nav className="flex-1 space-y-4 overflow-y-auto px-0.5 pb-3" aria-label="Main Navigation">
+      <nav
+        className="min-h-0 flex-1 space-y-4 overflow-y-auto px-0.5 pb-3"
+        aria-label="Main Navigation"
+      >
         <div className="space-y-1">
           <button
             data-nav="files"
@@ -421,30 +416,8 @@ export default function Sidebar() {
         </div>
       </nav>
 
-      {/* Default Storage Policy Selector (live state.policies) */}
-      <div className="rail-hide md-container mb-2 rounded-[14px] p-3">
-        <label
-          htmlFor="sidebar-policy-select"
-          className="mb-1.5 block text-[12px] font-semibold md-text-variant"
-        >
-          默认存储策略
-        </label>
-        <select
-          id="sidebar-policy-select"
-          className="md-sheet md-text h-9 w-full rounded-[9px] px-2.5 text-[12px] font-semibold"
-          value={state.defaultPolicy}
-          onChange={(e) => handlePolicyChange(e.target.value)}
-        >
-          {state.policies.map((p) => (
-            <option key={p.id || p.value} value={p.value} disabled={p.enabled === false}>
-              {p.label || p.value}
-            </option>
-          ))}
-        </select>
-      </div>
-
       {/* Storage Quota Tonal Block (GB = 1e9 bytes per Section 4.3) */}
-      <div className="rail-hide md-container mt-2 rounded-[16px] p-3.5">
+      <div className="rail-hide md-container mt-2 shrink-0 rounded-[16px] p-3.5">
         <div className="mb-2 flex items-baseline justify-between gap-2">
           <span className="flex items-center gap-1.5 text-[13px] font-semibold md-text">
             存储空间
@@ -472,9 +445,7 @@ export default function Sidebar() {
           />
         </div>
         <div id="quota-text" className="tabular-nums mb-3 text-[12px] md-text-variant">
-          {hasLimit
-            ? `已用 ${formatNumber(usedGB, 2)} GB / 共 ${formatNumber(limitGB, 2)} GB`
-            : `已用 ${formatNumber(usedGB, 2)} GB / 容量暂无数据`}
+          已用 {formatNumber(usedGB, 2)} GB / 共 {formatNumber(limitGB, 2)} GB
         </div>
         <div className={billingEnabled ? 'grid grid-cols-2 gap-1.5' : 'grid grid-cols-1 gap-1.5'}>
           {billingEnabled ? (

@@ -1,8 +1,9 @@
+import ThemeButton from '../components/ui/ThemeButton';
 import { Icon } from '../components/ui/Icon';
 import { useApp } from '../lib/store';
 
 export default function DownloadOverlay() {
-  const { state, set, toggleTheme, openOverlay, goNav } = useApp();
+  const { state, set, openOverlay, goNav } = useApp();
 
   const enterWorkspace = () => {
     if (state.authenticated) {
@@ -74,14 +75,7 @@ export default function DownloadOverlay() {
           </nav>
 
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-            <button
-              type="button"
-              className="md-btn-text md-ripple flex h-10 w-10 items-center justify-center rounded-full"
-              aria-label={state.theme === 'dark' ? '切换到浅色主题' : '切换到深色主题'}
-              onClick={() => toggleTheme()}
-            >
-              <Icon name={state.theme === 'dark' ? 'sun' : 'moon'} className="h-4 w-4" />
-            </button>
+            <ThemeButton className="md-btn-text md-ripple flex h-10 w-10 items-center justify-center rounded-full" />
             <button
               type="button"
               className="md-btn-filled md-ripple inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[15px] font-semibold sm:px-4"

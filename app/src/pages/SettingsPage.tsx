@@ -414,7 +414,8 @@ function CloudDrivesSection() {
 }
 
 function StoragePoliciesTab() {
-  const { state, set, toast, refreshUser, refreshDrive } = useApp();
+  const { state, refreshUser, refreshDrive } = useApp();
+  const availablePolicies = state.policies.filter((p) => p.enabled !== false);
   const [probes, setProbes] = useState<Record<string, ProbeState>>({});
 
   useEffect(() => {
@@ -435,23 +436,16 @@ function StoragePoliciesTab() {
     }
   };
 
-  const setDefaultPolicy = (policyId: string, value: string, label: string) => {
-    set('defaultPolicyId', policyId);
-    set('defaultPolicy', value);
-    toast(`已将 ${label} 设为默认存储`);
-  };
-
   return (
     <div className="space-y-5">
-      {state.policies.length === 0 ? (
+      {availablePolicies.length === 0 ? (
         <div className="md-container rounded-[16px] p-6 text-center text-[13px] md-text-variant">
           暂无存储策略
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {state.policies.map((policy) => {
+          {availablePolicies.map((policy) => {
             const policyId = policy.id ?? '';
-            const enabled = policy.enabled !== false;
             const isDefault = policyId
               ? state.defaultPolicyId === policyId
               : state.defaultPolicy === policy.value;
@@ -478,13 +472,6 @@ function StoragePoliciesTab() {
                         {policy.value}
                       </div>
                     </div>
-                    <span
-                      className={`shrink-0 rounded-[6px] px-2 py-0.5 text-[12px] font-semibold ${
-                        enabled ? 'mp-status-success' : 'mp-status-warn'
-                      }`}
-                    >
-                      {enabled ? '已启用' : '已停用'}
-                    </span>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
@@ -568,20 +555,6 @@ function StoragePoliciesTab() {
                   >
                     测速探测
                   </button>
-                  {enabled ? (
-                    <button
-                      type="button"
-                      data-set-default-policy={policy.value}
-                      aria-pressed={isDefault}
-                      disabled={isDefault}
-                      onClick={() => setDefaultPolicy(policyId, policy.value, policy.label)}
-                      className={`${
-                        isDefault ? 'md-btn-tonal' : 'md-btn-filled'
-                      } md-ripple flex-1 rounded-[10px] px-3 py-1.5 text-[12px] font-semibold disabled:opacity-60`}
-                    >
-                      设为默认
-                    </button>
-                  ) : null}
                 </div>
               </div>
             );
@@ -791,7 +764,6 @@ function AccountTab() {
 function NotificationsTab() {
   const { state, set, toast } = useApp();
   const [prefs, setPrefs] = useState<Record<string, boolean>>(() => ({ ...state.notifications }));
-  const [basePrefs, setBasePrefs] = useState<Record<string, unknown>>({});
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -802,7 +774,6 @@ function NotificationsTab() {
       .then((me) => {
         if (!active) return;
         const rawPrefs = me.user.preferences ?? {};
-        setBasePrefs(rawPrefs);
         const rawNotify = rawPrefs.notifications;
         if (rawNotify && typeof rawNotify === 'object') {
           const rec = rawNotify as Record<string, unknown>;
@@ -841,7 +812,7 @@ function NotificationsTab() {
     setSaving(true);
     setError('');
     try {
-      await api.auth.updateProfile({ preferences: { ...basePrefs, notifications: prefs } });
+      await api.auth.updateProfile({ preferences: { notifications: prefs } });
       set('notifications', (prev) => ({ ...prev, ...prefs }));
       toast('通知偏好已保存');
     } catch (err) {
@@ -923,30 +894,30 @@ function AppearanceTab() {
 
         <div>
           <h2 className="mb-2 text-[15px] font-semibold md-text">明暗模式</h2>
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              data-set-theme="light"
-              onClick={() => toggleTheme('light')}
-              className={`${
-                state.theme === 'light' ? 'md-btn-filled' : 'md-btn-tonal'
-              } md-ripple h-10 rounded-[10px] text-[12px] font-semibold`}
-            >
-              浅色
-            </button>
-            <button
-              type="button"
-              data-set-theme="dark"
-              onClick={() => toggleTheme('dark')}
-              className={`${
-                state.theme === 'dark' ? 'md-btn-filled' : 'md-btn-tonal'
-              } md-ripple h-10 rounded-[10px] text-[12px] font-semibold`}
-            >
-              暗色
-            </button>
+          <div className="grid grid-cols-3 gap-2">
+            {(
+              [
+                ['light', '浅色', 'sun'],
+                ['dark', '深色', 'moon'],
+                ['system', '跟随系统', 'monitor'],
+              ] as const
+            ).map(([mode, label, icon]) => (
+              <button
+                key={mode}
+                type="button"
+                data-set-theme={mode}
+                aria-pressed={state.themeMode === mode}
+                title={label}
+                aria-label={label}
+                onClick={() => toggleTheme(mode)}
+                className={`${state.themeMode === mode ? 'md-btn-filled' : 'md-btn-tonal'} flex items-center justify-center gap-1 h-10 rounded-[10px] text-[12px] font-semibold`}
+              >
+                <Icon name={icon} className="hidden sm:block w-4 h-4" />
+                {label}
+              </button>
+            ))}
           </div>
         </div>
-
         <div>
           <h2 className="mb-2 text-[15px] font-semibold md-text">Material You 主题色</h2>
           <div className="grid grid-cols-3 gap-2">

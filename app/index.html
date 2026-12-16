@@ -2,6 +2,35 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      (() => {
+        const root = document.documentElement;
+        let prefs = {};
+        try {
+          prefs =
+            JSON.parse(
+              localStorage.getItem('meowpan_prefs_v1') ||
+                localStorage.getItem('meowpan_ui_prefs_v1') ||
+                '{}',
+            ) || {};
+        } catch {}
+        const mode = prefs.themeMode ?? prefs.theme;
+        const resolved =
+          mode === 'light' || mode === 'dark'
+            ? mode
+            : matchMedia('(prefers-color-scheme: dark)').matches
+              ? 'dark'
+              : 'light';
+        root.dataset.themeInit = '1';
+        root.classList.toggle('dark', resolved === 'dark');
+        root.style.colorScheme = resolved;
+        root.style.backgroundColor = resolved === 'dark' ? '#111318' : '#f0f4f9';
+        root.dataset.seed = prefs.seed || 'blue';
+        root.dataset.shape = prefs.shape || 'standard';
+        root.dataset.density = prefs.density || 'comfortable';
+      })();
+    </script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link
       rel="icon"

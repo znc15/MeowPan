@@ -4,8 +4,8 @@ Material Design 3 私有云存储与多云盘统一工作台。支持 **Cloudrev
 
 ## 核心能力
 
-- **安全与权限**：Argon2id 密码哈希（64 MiB / 3 迭代 / 1 线程）、登录会话轮换、Origin + CSRF 防护、原子配额预留与入账、首个注册用户（密码或 OAuth）自动初始化为系统管理员、管理员/运维只读角色隔离。
-- **文件流转**：NFC 规范化唯一命名、8 MiB 可恢复分片上传、`If-Match` 乐观锁、Range 206 下载、沙箱隔离预览、一次性提取码外链分享与子树防逃逸、回收站子树隔离还原与异步物理清理。
+- **安全与权限**：Argon2id 密码哈希（64 MiB / 3 迭代 / 1 线程）、登录会话轮换、Origin + CSRF 防护、原子配额预留与入账、首个注册用户（密码或 OAuth）自动初始化为系统管理员、[管理端 API](api/admin-console.md) 仅限管理员访问。
+- **文件流转**：NFC 规范化唯一命名、可配置的断点续传分片（默认 8 MiB）、`If-Match` 乐观锁、Range 206 下载、沙箱隔离预览、一次性提取码外链分享与子树防逃逸、回收站子树隔离还原与异步物理清理。
 - **12 类 Cloudreve 兼容存储策略**：本地存储、`S3` / 甲骨文 OCI Object Storage S3、阿里云 OSS、腾讯云 COS、华为云 OBS、Cloudflare R2、Backblaze B2、七牛云 Kodo、又拍云 USS、远程从机节点、WebDAV 存储、OneDrive 策略，支持管理端在线增删改与真实延迟探测。
 - **6 类外部云盘连接工作区**：Google Drive（`drive.file` 最小权限、Picker、`/upload/drive/v3/files` 308 续传、先本地阻断后远端撤销）、Microsoft OneDrive、Dropbox、Box、Yandex Disk、WebDAV 个人网盘（坚果云 / Nextcloud / Alist / 群晖 NAS），AES-256-GCM 信封加密凭据与独立容量展示。
 - **全套 MD3 + Radix UI Colors 动效与规范**：对角扫掠主题切换、全局 Material 水波纹、视图与卡片错峰入场、覆盖层入场、详情栏平滑折叠与方向滑入、Radix 语义状态色，全面遵守 `prefers-reduced-motion`。
@@ -50,6 +50,6 @@ cd app && VITE_API_BASE_URL=https://api.pan.example.com npm run build
 ## 统一工程检查
 
 ```bash
-npm run check       # 只读检查：Prettier / ESLint / TypeScript / gofmt / go vet / OpenAPI 70/70 路由一致性 / Go 测试
+npm run check       # 只读检查：Prettier / ESLint / TypeScript / gofmt / go vet / OpenAPI 98/98 路由一致性 / Go 测试
 npm run check:fix   # 自动格式化与安全修复后执行全量检查
 ```

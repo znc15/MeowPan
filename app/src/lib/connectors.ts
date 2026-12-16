@@ -251,7 +251,7 @@ export const DRIVE_PROVIDER_CATALOG: DriveProviderInfo[] = [
     supports_picker: false,
   },
   {
-    provider_key: 'yandex',
+    provider_key: 'yandex_disk',
     display_name: 'Yandex Disk',
     description: '连接 Yandex Disk 云端文件。',
     icon: 'cloud',
@@ -261,7 +261,7 @@ export const DRIVE_PROVIDER_CATALOG: DriveProviderInfo[] = [
     supports_picker: false,
   },
   {
-    provider_key: 'webdav',
+    provider_key: 'webdav_drive',
     display_name: 'WebDAV 个人网盘',
     description: '支持坚果云、Nextcloud、Alist、群晖 NAS，直接填写地址与账号密码连接。',
     icon: 'network',
@@ -282,12 +282,13 @@ const PROVIDER_ALIASES: Record<string, string> = {
   one_drive: 'onedrive',
   dropbox: 'dropbox',
   box: 'box',
-  yandex: 'yandex',
-  yandexdisk: 'yandex',
-  yandex_disk: 'yandex',
-  yadisk: 'yandex',
-  webdav: 'webdav',
-  web_dav: 'webdav',
+  yandex: 'yandex_disk',
+  yandexdisk: 'yandex_disk',
+  yandex_disk: 'yandex_disk',
+  yadisk: 'yandex_disk',
+  webdav: 'webdav_drive',
+  webdav_drive: 'webdav_drive',
+  web_dav: 'webdav_drive',
 };
 
 export function canonicalDriveProviderKey(providerKey?: string | null): string {
@@ -347,7 +348,7 @@ export function normalizeDriveProviders(raw: unknown): DriveProviderInfo[] {
     const description = String(rec.description ?? catalog?.description ?? '');
     const protocol = String(rec.protocol ?? rec.auth_type ?? rec.auth ?? '').toLowerCase();
     const auth: DriveProviderInfo['auth'] =
-      key === 'webdav' ||
+      key === 'webdav_drive' ||
       protocol === 'webdav' ||
       protocol === 'credentials' ||
       protocol === 'basic'

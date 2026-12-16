@@ -1,3 +1,4 @@
+import ThemeButton from '../ui/ThemeButton';
 import { useEffect } from 'react';
 import { Icon } from '../ui/Icon';
 import { useApp, type AppState } from '../../lib/store';
@@ -49,7 +50,7 @@ const ROLE_LABEL: Record<string, string> = {
 };
 
 export default function Topbar() {
-  const { state, set, patch, toggleTheme, toast, openOverlay, goNav, openModal, logout } = useApp();
+  const { state, set, patch, toast, openOverlay, goNav, openModal, logout } = useApp();
 
   useEffect(() => {
     const close = () => {
@@ -84,7 +85,7 @@ export default function Topbar() {
   const activeTransferCount = state.transfers.filter(
     (t) => t.status === 'queued' || t.status === 'uploading',
   ).length;
-  const isAdmin = state.user.role === 'admin' || state.user.role === 'operator';
+  const isAdmin = state.user.role === 'admin';
   const driveConns = state.driveConnections.filter(
     (c) => c.status === 'connected' || c.status === 'reauth_required',
   );
@@ -246,11 +247,12 @@ export default function Topbar() {
       {/* Right Controls */}
       <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
         {/* Storage Policy Switcher (live policies + connected cloud drives) */}
-        <div className="relative hidden lg:block">
+        <div className="relative">
           <button
             id="policy-dropdown-btn"
             type="button"
-            className="md-container-high md-text md-ripple md-ctrl hidden lg:flex h-10 items-center gap-2 px-3 text-[13px] font-medium leading-none"
+            className="md-container-high md-text md-ripple md-ctrl flex h-9 sm:h-10 items-center gap-2 px-2 sm:px-3 text-[13px] font-medium leading-none"
+            aria-label="切换默认存储策略"
             aria-haspopup="listbox"
             aria-expanded={state.activePopover === 'policy'}
             title="切换默认存储策略"
@@ -275,7 +277,7 @@ export default function Topbar() {
           </button>
           <div
             id="policy-dropdown-menu"
-            className={`md-dropdown-menu absolute right-0 top-12 z-50 w-72 rounded-[16px] p-1.5${
+            className={`md-dropdown-menu fixed inset-x-3 top-14 max-h-[70dvh] overflow-y-auto sm:absolute sm:left-auto sm:right-0 sm:top-12 z-50 sm:w-72 rounded-[16px] p-1.5${
               state.activePopover === 'policy' ? ' open' : ''
             }`}
             role="listbox"
@@ -287,6 +289,8 @@ export default function Topbar() {
                 <button
                   key={p.id || p.value}
                   type="button"
+                  role="option"
+                  aria-selected={active}
                   data-policy-option={p.value}
                   disabled={p.enabled === false}
                   className="md-btn-text md-ripple flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left disabled:opacity-50"
@@ -556,16 +560,10 @@ export default function Topbar() {
         </button>
 
         {/* Theme Toggle */}
-        <button
+        <ThemeButton
           id="theme-toggle-btn"
-          type="button"
           className="md-btn-organic-sq md-container-high md-text md-ripple md-ctrl flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center"
-          aria-label="切换明暗主题"
-          title="切换明暗主题"
-          onClick={() => toggleTheme()}
-        >
-          <Icon name={state.theme === 'dark' ? 'sun' : 'moon'} className="h-4 w-4" />
-        </button>
+        />
 
         {/* User Avatar & Account Popover */}
         <div className="relative shrink-0">

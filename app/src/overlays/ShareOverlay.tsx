@@ -1,3 +1,4 @@
+import ThemeButton from '../components/ui/ThemeButton';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Icon } from '../components/ui/Icon';
 import {
@@ -892,7 +893,7 @@ function ShareBody({ token }: { token: string }) {
 }
 
 export default function ShareOverlay() {
-  const { state, set, toggleTheme, openOverlay, closeOverlay } = useApp();
+  const { state, set, openOverlay, closeOverlay } = useApp();
   const overlayRef = useRef<HTMLDivElement>(null);
   const guestToken = state.guestShareToken?.trim() ?? '';
   const ownerShare = state.activeShareOverlayId
@@ -1009,15 +1010,10 @@ export default function ShareOverlay() {
             </span>
           </div>
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-            <button
+            <ThemeButton
               id="share-page-theme-btn"
-              type="button"
               className="md-container-high md-text md-ripple flex h-9 w-9 items-center justify-center rounded-[10px] sm:h-10 sm:w-10"
-              aria-label={state.theme === 'dark' ? '切换到浅色主题' : '切换到深色主题'}
-              onClick={() => toggleTheme()}
-            >
-              <Icon name={state.theme === 'dark' ? 'sun' : 'moon'} className="h-4 w-4" />
-            </button>
+            />
             {state.authenticated ? (
               <button
                 id="share-page-back-btn"

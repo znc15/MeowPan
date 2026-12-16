@@ -166,6 +166,7 @@ async function requestData<T>(path: string, opts: RequestOptions = {}): Promise<
 /* ---------- Domain DTOs matching Go Backend ---------- */
 
 export interface FeatureFlags {
+  public_share_enabled?: boolean;
   registration_enabled: boolean;
   offline_enabled: boolean;
   billing_enabled: boolean;
@@ -243,7 +244,19 @@ export interface PolicyDTO {
   enabled: boolean;
 }
 
+export interface DriverField {
+  key: string;
+  label: string;
+  type: 'boolean' | 'text' | 'url' | 'password' | 'select';
+  required?: boolean;
+  secret?: boolean;
+  placeholder?: string;
+  description?: string;
+  default?: string | boolean;
+  options?: string[];
+}
 export interface StorageDriverDTO {
+  fields: DriverField[];
   driver: string;
   label?: string;
   display_name?: string;
@@ -254,6 +267,10 @@ export interface StorageDriverDTO {
 }
 
 export interface PolicyWriteBody {
+  capabilities?: Record<string, boolean>;
+  allowed_mime_types?: string[];
+  quota_total_bytes?: string;
+  max_file_size_bytes?: string;
   name?: string;
   label?: string;
   driver?: string;
@@ -466,6 +483,8 @@ export interface AdminMetricsDTO {
 }
 
 export interface BootstrapDTO {
+  site_subtitle: string;
+  site_announcement: string;
   brand: string;
   features: FeatureFlags;
   oauth_providers: OAuthProviderDTO[];
@@ -476,6 +495,179 @@ export interface BootstrapDTO {
   policies?: PolicyDTO[];
 }
 
+export interface AdminPage<T> {
+  items: T[];
+  total: number;
+  page: number;
+  limit: number;
+  total_pages: number;
+}
+export interface AdminUser extends UserDTO {
+  last_login_at: string;
+}
+type UserChange = Partial<
+  Pick<UserDTO, 'name' | 'email' | 'bio' | 'role' | 'status' | 'group_id' | 'quota_limit_bytes'>
+>;
+export interface AdminGroup {
+  id: string;
+  name: string;
+  member_count: number;
+  created_at: string;
+  default_policy_id: string;
+  default_policy_name: string;
+  quota_limit_bytes: string;
+  max_file_size_bytes: string;
+  trash_retention_days: number;
+  speed_limit_kbps: number;
+  share_enabled: boolean;
+  drive_enabled: boolean;
+  webdav_enabled: boolean;
+  allow_remote_download: boolean;
+}
+type GroupChange = Partial<
+  Omit<AdminGroup, 'id' | 'member_count' | 'default_policy_name' | 'created_at'>
+>;
+export interface AdminPolicy extends PolicyDTO {
+  file_count: number;
+  allowed_mime_types: string[];
+}
+interface Owner {
+  owner_id: string;
+  owner_name: string;
+  owner_email: string;
+}
+export interface AdminFile
+  extends
+    Owner,
+    Pick<
+      NodeDTO,
+      | 'id'
+      | 'parent_id'
+      | 'display_name'
+      | 'kind'
+      | 'file_type'
+      | 'mime_type'
+      | 'policy_id'
+      | 'policy_name'
+      | 'size_bytes'
+      | 'starred'
+      | 'locked'
+      | 'created_at'
+      | 'updated_at'
+    > {
+  path: string;
+}
+export interface FileDetail extends AdminFile {
+  object_id: string;
+  storage_key: string;
+  sha256: string;
+  version_count: number;
+  share_count: number;
+  child_count: number;
+}
+export interface AdminShare
+  extends
+    Owner,
+    Pick<
+      ShareDTO,
+      | 'id'
+      | 'node_id'
+      | 'node_name'
+      | 'node_kind'
+      | 'has_password'
+      | 'allow_preview'
+      | 'allow_download'
+      | 'views'
+      | 'downloads'
+      | 'expires_at'
+      | 'revoked_at'
+      | 'created_at'
+    > {
+  node_path: string;
+  token_prefix: string;
+  status: 'active' | 'expired' | 'revoked';
+  updated_at: string;
+}
+export interface AdminTrash
+  extends
+    AdminFile,
+    Pick<
+      TrashItemDTO,
+      'deleted_at' | 'purge_at' | 'original_parent_id' | 'subtree_count' | 'subtree_bytes'
+    > {}
+export interface PurgeResult {
+  purged_count: number;
+  released_bytes: string;
+  purged_objects: number;
+  cleanup_pending: boolean;
+}
+export interface AdminJob extends JobDTO {
+  user_name: string;
+  user_email: string;
+}
+export interface AdminOverview {
+  total_users: number;
+  active_users: number;
+  disabled_users: number;
+  total_groups: number;
+  total_policies: number;
+  enabled_policies: number;
+  total_files: number;
+  total_folders: number;
+  used_bytes: string;
+  active_shares: number;
+  trash_count: number;
+  reclaimable_bytes: string;
+  jobs: Record<JobDTO['status'], number>;
+  audit_events_24h: number;
+  free_disk_bytes: string | null;
+  database_dialect: string;
+  updated_at: string;
+}
+export interface SiteSettings {
+  site_name: string;
+  site_subtitle: string;
+  site_announcement: string;
+  registration_enabled: boolean;
+  default_group_id: string;
+  default_policy_id: string;
+  max_upload_bytes: string;
+  default_chunk_bytes: string;
+  trash_retention_days: number;
+  public_share_enabled: boolean;
+  drive_enabled: boolean;
+  offline_enabled: boolean;
+}
+export interface AdminProvider extends OAuthProviderDTO {
+  description: string;
+  credentials_ready: boolean;
+  available: boolean;
+  redirect_uri: string;
+  connected_count: number;
+}
+export interface QuotaPreview {
+  impacted_count: number;
+  items: Array<{
+    user_id: string;
+    email: string;
+    name: string;
+    old_quota_limit_bytes: string;
+    new_quota_limit_bytes: string;
+    used_bytes: string;
+  }>;
+}
+type QuotaChange = { user_ids: string[]; new_quota_limit_bytes: string };
+export type AdminQuery = Record<string, string | number | boolean | undefined>;
+function query(params: AdminQuery = {}) {
+  const qs = new URLSearchParams();
+  for (const [k, v] of Object.entries(params))
+    if (v !== '' && v !== undefined) qs.set(k, String(v));
+  return qs.size ? '?' + qs : '';
+}
+const adminBase = '/api/v1/admin';
+const resource = (name: string, id: string) =>
+  adminBase + '/' + name + '/' + encodeURIComponent(id);
+const remove = (path: string) => requestRaw<void>(path, { method: 'DELETE' });
 /* ---------- API Endpoint Methods ---------- */
 
 export const api = {
@@ -820,7 +1012,12 @@ export const api = {
         '/api/v1/drive/connections/webdav',
         {
           method: 'POST',
-          body,
+          body: {
+            endpoint_url: body.endpoint,
+            display_name: new URL(body.endpoint).host,
+            username: body.username,
+            password: body.password,
+          },
         },
       );
     },
@@ -957,88 +1154,85 @@ export const api = {
   },
 
   admin: {
-    createPolicy(body: PolicyWriteBody) {
-      return requestData<PolicyDTO>('/api/v1/admin/policies', {
+    overview: () => requestData<AdminOverview>(adminBase + '/overview'),
+    listUsers: (params?: AdminQuery) =>
+      requestData<AdminPage<AdminUser>>(adminBase + '/users' + query(params)),
+    createUser: (body: UserChange & { email: string; name: string; password: string }) =>
+      requestData<AdminUser>(adminBase + '/users', { method: 'POST', body }),
+    updateUser: (id: string, body: UserChange) =>
+      requestData<AdminUser>(resource('users', id), { method: 'PATCH', body }),
+    resetPassword: (id: string, new_password: string) =>
+      requestRaw<void>(resource('users', id) + '/reset-password', {
+        method: 'POST',
+        body: { new_password },
+      }),
+    deleteUser: (id: string) => remove(resource('users', id)),
+    quotaPreview: (body: QuotaChange) =>
+      requestData<QuotaPreview>(adminBase + '/users/quota-preview', { method: 'POST', body }),
+    quotaApply: (body: QuotaChange) =>
+      requestData<QuotaPreview & { updated: number }>(adminBase + '/users/quota-apply', {
         method: 'POST',
         body,
-      });
-    },
-    updatePolicy(id: string, body: PolicyWriteBody) {
-      return requestData<PolicyDTO>(`/api/v1/admin/policies/${encodeURIComponent(id)}`, {
-        method: 'PATCH',
-        body,
-      });
-    },
-    deletePolicy(id: string) {
-      return requestRaw<void>(`/api/v1/admin/policies/${encodeURIComponent(id)}`, {
-        method: 'DELETE',
-      });
-    },
-    listUsers() {
-      return requestData<UserDTO[]>('/api/v1/admin/users');
-    },
-    updateUser(id: string, body: { role?: string; status?: string; group_id?: string }) {
-      return requestData<UserDTO>(`/api/v1/admin/users/${encodeURIComponent(id)}`, {
-        method: 'PATCH',
-        body,
-      });
-    },
-    quotaPreview(body: { user_ids: string[]; new_quota_limit_bytes: string }) {
-      return requestData<{
-        impacted_count: number;
-        items: Array<{
-          user_id: string;
-          email: string;
-          name: string;
-          old_quota_limit_bytes: string;
-          new_quota_limit_bytes: string;
-          used_bytes: string;
-        }>;
-      }>('/api/v1/admin/users/quota-preview', { method: 'POST', body });
-    },
-    quotaApply(body: { user_ids: string[]; new_quota_limit_bytes: string }) {
-      return requestData<{ updated?: number; impacted_count: number }>(
-        '/api/v1/admin/users/quota-apply',
-        {
-          method: 'POST',
-          body,
-        },
-      );
-    },
-    listGroups() {
-      return requestData<
-        Array<{
-          id: string;
-          name: string;
-          default_policy_id: string;
-          quota_limit_bytes: string;
-          trash_retention_days: number;
-        }>
-      >('/api/v1/admin/groups');
-    },
-    listAuditLogs(
-      params: {
-        since?: string;
-        service?: string;
-        storage_backend?: string;
-        level?: string;
-        request_id?: string;
-        limit?: number;
-        cursor?: string;
-      } = {},
-    ) {
-      const qs = new URLSearchParams();
-      for (const [k, v] of Object.entries(params)) {
-        if (v !== undefined && v !== '' && v !== 'all') qs.set(k, String(v));
-      }
-      const q = qs.toString();
-      return requestRaw<PagedEnvelope<AuditEventDTO>>(
-        `/api/v1/admin/audit-logs${q ? `?${q}` : ''}`,
-      );
-    },
-    getMetrics() {
-      return requestData<AdminMetricsDTO>('/api/v1/admin/metrics');
-    },
+      }),
+    listGroups: () => requestData<AdminGroup[]>(adminBase + '/groups'),
+    createGroup: (body: GroupChange & { name: string }) =>
+      requestData<AdminGroup>(adminBase + '/groups', { method: 'POST', body }),
+    updateGroup: (id: string, body: GroupChange) =>
+      requestData<AdminGroup>(resource('groups', id), { method: 'PATCH', body }),
+    deleteGroup: (id: string) => remove(resource('groups', id)),
+    listPolicies: () => requestData<AdminPolicy[]>(adminBase + '/policies'),
+    createPolicy: (body: PolicyWriteBody) =>
+      requestData<AdminPolicy>(adminBase + '/policies', { method: 'POST', body }),
+    updatePolicy: (id: string, body: PolicyWriteBody) =>
+      requestData<AdminPolicy>(resource('policies', id), { method: 'PATCH', body }),
+    deletePolicy: (id: string) => remove(resource('policies', id)),
+    probePolicy: (id: string) =>
+      requestData<ProbeResultDTO>(resource('policies', id) + '/probe', { method: 'POST' }),
+    listFiles: (params?: AdminQuery) =>
+      requestData<AdminPage<AdminFile>>(adminBase + '/files' + query(params)),
+    getFile: (id: string) => requestData<FileDetail>(resource('files', id)),
+    updateFile: (
+      id: string,
+      body: Partial<Pick<AdminFile, 'display_name' | 'parent_id' | 'locked'>>,
+    ) => requestData<FileDetail>(resource('files', id), { method: 'PATCH', body }),
+    deleteFile: (id: string, permanent = false) =>
+      remove(resource('files', id) + query({ permanent })),
+    listShares: (params?: AdminQuery) =>
+      requestData<AdminPage<AdminShare>>(adminBase + '/shares' + query(params)),
+    getShare: (id: string) => requestData<AdminShare>(resource('shares', id)),
+    updateShare: (
+      id: string,
+      body: Partial<Pick<AdminShare, 'expires_at' | 'allow_preview' | 'allow_download'>> & {
+        revoked?: boolean;
+      },
+    ) => requestData<AdminShare>(resource('shares', id), { method: 'PATCH', body }),
+    deleteShare: (id: string) => remove(resource('shares', id)),
+    listTrash: (params?: AdminQuery) =>
+      requestData<AdminPage<AdminTrash> & { reclaimable_bytes: string; expired_count: number }>(
+        adminBase + '/trash' + query(params),
+      ),
+    restoreTrash: (id: string) =>
+      requestData<FileDetail>(resource('trash', id) + '/restore', { method: 'POST' }),
+    purgeTrash: (id: string) => remove(resource('trash', id)),
+    purgeExpired: () =>
+      requestData<PurgeResult>(adminBase + '/trash/purge-expired', { method: 'POST' }),
+    getSettings: () => requestData<SiteSettings>(adminBase + '/settings'),
+    updateSettings: (body: Partial<SiteSettings>) =>
+      requestData<SiteSettings>(adminBase + '/settings', { method: 'PATCH', body }),
+    listProviders: () => requestData<AdminProvider[]>(adminBase + '/oauth-providers'),
+    updateProvider: (
+      key: string,
+      body: Partial<Pick<AdminProvider, 'enabled' | 'display_name' | 'description'>>,
+    ) => requestData<AdminProvider>(resource('oauth-providers', key), { method: 'PATCH', body }),
+    listJobs: (params?: AdminQuery) =>
+      requestData<AdminPage<AdminJob>>(adminBase + '/jobs' + query(params)),
+    retryJob: (id: string) =>
+      requestData<AdminJob>(resource('jobs', id) + '/retry', { method: 'POST' }),
+    cancelJob: (id: string) =>
+      requestData<AdminJob>(resource('jobs', id) + '/cancel', { method: 'POST' }),
+    listAuditLogs: (params?: AdminQuery) =>
+      requestRaw<PagedEnvelope<AuditEventDTO>>(adminBase + '/audit-logs' + query(params)),
+    getMetrics: () => requestData<AdminMetricsDTO>(adminBase + '/metrics'),
   },
 
   async fetchOpenApiYaml(): Promise<string> {

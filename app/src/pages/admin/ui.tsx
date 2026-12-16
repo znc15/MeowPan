@@ -1,0 +1,403 @@
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { AlertCircle, ChevronLeft, ChevronRight, Inbox, RefreshCw, Search, X } from 'lucide-react';
+import type { AdminPage } from '../../lib/api';
+import { type Filters, bytes, useAction, admin, useQuery, useResource } from './data';
+
+export function Loading() {
+  return (
+    <div className="adm-skeleton" aria-label="加载中" aria-busy="true">
+      <i />
+      <i />
+      <i />
+    </div>
+  );
+}
+export function ErrorBar({ message, retry }: { message?: string; retry?: () => void }) {
+  return message ? (
+    <div className="adm-error mp-status-error" role="alert">
+      <AlertCircle size={17} />
+      <span>{message}</span>
+      {retry && (
+        <button onClick={retry} type="button">
+          重试
+        </button>
+      )}
+    </div>
+  ) : null;
+}
+export function Resource<T>({
+  source,
+  children,
+}: {
+  source: { data?: T; error?: string; reload: () => void };
+  children: (data: T) => ReactNode;
+}) {
+  if (source.error) return <ErrorBar message={source.error} retry={source.reload} />;
+  return source.data === undefined ? <Loading /> : children(source.data);
+}
+export function Empty({ label = '暂无数据' }: { label?: string }) {
+  return (
+    <div className="adm-center adm-empty">
+      <div className="adm-art">
+        <Inbox size={32} />
+      </div>
+      {label}
+    </div>
+  );
+}
+export function Badge({
+  children,
+  tone = 'info',
+}: {
+  children: ReactNode;
+  tone?: 'info' | 'success' | 'warn' | 'error';
+}) {
+  return <span className={'adm-badge mp-status-' + tone}>{children}</span>;
+}
+export function Table({ head, children }: { head: ReactNode[]; children: ReactNode }) {
+  return (
+    <div className="adm-table">
+      <table>
+        <thead>
+          <tr>
+            {head.map((h, i) => (
+              <th key={i}>{h}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>{children}</tbody>
+      </table>
+    </div>
+  );
+}
+export function Meter({ used, total }: { used: string; total: string }) {
+  const pct = Number(total) > 0 ? Math.min(100, (Number(used) / Number(total)) * 100) : 0;
+  return (
+    <div className="adm-meter">
+      <span title={used + ' / ' + total + ' B'}>
+        {bytes(used)} / {bytes(total)}
+      </span>
+      <progress value={pct} max={100} aria-label="容量用量" />
+    </div>
+  );
+}
+export function Pager({ page, filters }: { page: AdminPage<unknown>; filters: Filters }) {
+  return (
+    <div className="adm-pager mp-hairline-t">
+      <span>共 {page.total} 条</span>
+      <select
+        aria-label="每页条数"
+        value={page.limit}
+        onChange={(e) => filters.change('limit', e.target.value)}
+      >
+        {[10, 20, 50, 100].map((n) => (
+          <option key={n} value={n}>
+            {n} 条 / 页
+          </option>
+        ))}
+      </select>
+      <button
+        className="adm-icon"
+        aria-label="上一页"
+        disabled={page.page <= 1}
+        onClick={() => filters.change('page', String(page.page - 1))}
+      >
+        <ChevronLeft size={17} />
+      </button>
+      <span>
+        {page.page} / {Math.max(page.page, page.total_pages)}
+      </span>
+      <button
+        className="adm-icon"
+        aria-label="下一页"
+        disabled={page.page >= page.total_pages}
+        onClick={() => filters.change('page', String(page.page + 1))}
+      >
+        <ChevronRight size={17} />
+      </button>
+    </div>
+  );
+}
+export function Results<T extends AdminPage<unknown>>({
+  source,
+  filters,
+  children,
+  summary,
+}: {
+  source: { data?: T; error?: string; reload: () => void };
+  filters: Filters;
+  children: (data: T) => ReactNode;
+  summary?: (data: T) => ReactNode;
+}) {
+  return (
+    <Resource source={source}>
+      {(page) => (
+        <>
+          {summary?.(page)}
+          {page.items.length ? children(page) : <Empty />}
+          <Pager page={page} filters={filters} />
+        </>
+      )}
+    </Resource>
+  );
+}
+export function Reload({ reload }: { reload: () => void }) {
+  return (
+    <button type="button" className="adm-icon" aria-label="刷新" title="刷新" onClick={reload}>
+      <RefreshCw size={16} />
+    </button>
+  );
+}
+export function SearchBox({
+  filters,
+  name = 'q',
+  label = '搜索',
+}: {
+  filters: Filters;
+  name?: string;
+  label?: string;
+}) {
+  return (
+    <form
+      className="adm-search"
+      onSubmit={(e) => {
+        e.preventDefault();
+        filters.change(name, String(new FormData(e.currentTarget).get(name)).trim());
+      }}
+    >
+      <input
+        key={filters.params[name] ?? ''}
+        type="search"
+        name={name}
+        aria-label={label}
+        placeholder={label}
+        defaultValue={filters.params[name]}
+        onChange={(e) => {
+          if (!e.target.value) filters.change(name, '');
+        }}
+      />
+      <button type="submit" aria-label={'搜索' + label}>
+        <Search size={16} />
+      </button>
+    </form>
+  );
+}
+export function Select({
+  filters,
+  name,
+  label,
+  items,
+  required = false,
+}: {
+  filters: Filters;
+  name: string;
+  label: string;
+  items: Record<string, string>;
+  required?: boolean;
+}) {
+  return (
+    <select
+      aria-label={label}
+      value={filters.params[name] ?? ''}
+      onChange={(e) => filters.change(name, e.target.value)}
+    >
+      {!required && <option value="">{label}</option>}
+      {Object.entries(items).map(([v, k]) => (
+        <option value={v} key={v}>
+          {k}
+        </option>
+      ))}
+    </select>
+  );
+}
+export function Sort({ filters, items }: { filters: Filters; items: Record<string, string> }) {
+  return (
+    <>
+      <Select filters={filters} name="sort" label="排序字段" required items={items} />
+      <Select
+        filters={filters}
+        name="order"
+        label="排序方向"
+        required
+        items={{ desc: '降序', asc: '升序' }}
+      />
+    </>
+  );
+}
+export function Modal({
+  title,
+  close,
+  children,
+  busy = false,
+}: {
+  title: string;
+  close: () => void;
+  children: ReactNode;
+  busy?: boolean;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const id = useId();
+  useEffect(() => {
+    const el = ref.current!;
+    el.showModal();
+    return () => el.close();
+  }, []);
+  return (
+    <dialog
+      className="adm-dialog"
+      ref={ref}
+      aria-labelledby={id}
+      onCancel={(e) => {
+        e.preventDefault();
+        if (!busy) close();
+      }}
+      onClick={(e) => {
+        if (!busy && e.target === e.currentTarget) close();
+      }}
+    >
+      <div>
+        <header className="mp-hairline-b">
+          <h2 id={id}>{title}</h2>
+          <button
+            className="adm-icon"
+            type="button"
+            aria-label="关闭"
+            disabled={busy}
+            onClick={close}
+          >
+            <X size={18} />
+          </button>
+        </header>
+        <div className="adm-dialog-body">{children}</div>
+      </div>
+    </dialog>
+  );
+}
+export function ConfirmDialog({
+  title,
+  detail,
+  action,
+  done,
+  message,
+  close,
+}: {
+  title: string;
+  detail: ReactNode;
+  action: () => Promise<unknown>;
+  done: () => void;
+  message: string;
+  close: () => void;
+}) {
+  const { busy, error, run } = useAction();
+  return (
+    <Modal title={title} close={close} busy={busy}>
+      <p>{detail}</p>
+      <ErrorBar message={error} />
+      <footer>
+        <button className="adm-secondary" disabled={busy} onClick={close}>
+          取消
+        </button>
+        <button
+          className="adm-danger"
+          disabled={busy}
+          onClick={() =>
+            void run(action, message, () => {
+              close();
+              done();
+            })
+          }
+        >
+          {busy ? '处理中…' : '确认' + title}
+        </button>
+      </footer>
+    </Modal>
+  );
+}
+export function Action({
+  label,
+  confirm,
+  action,
+  done,
+  message,
+  disabled = false,
+}: {
+  label: string;
+  confirm?: ReactNode;
+  action: () => Promise<unknown>;
+  done: () => void;
+  message: string;
+  disabled?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const { busy, error, run } = useAction();
+  return (
+    <>
+      <button
+        type="button"
+        className={confirm ? 'adm-link danger' : 'adm-link'}
+        disabled={disabled || busy}
+        onClick={() => (confirm ? setOpen(true) : void run(action, message, done))}
+      >
+        {busy ? '处理中…' : label}
+      </button>
+      {open && (
+        <ConfirmDialog
+          title={label}
+          close={() => setOpen(false)}
+          action={action}
+          done={done}
+          detail={confirm}
+          message={message}
+        />
+      )}
+      {error && <ErrorBar message={error} retry={() => void run(action, message, done)} />}
+    </>
+  );
+}
+
+export function OwnerFilter({ filters }: { filters: Filters }) {
+  const [open, setOpen] = useState(false);
+  const [label, setLabel] = useState('');
+  return (
+    <>
+      <button className="adm-secondary" onClick={() => setOpen(true)}>
+        {filters.params.owner_id ? label : '全部所有者'}
+      </button>
+      {open && (
+        <Modal title="选择所有者" close={() => setOpen(false)}>
+          <OwnerPicker
+            pick={(id, name) => {
+              filters.change('owner_id', id);
+              setLabel(name);
+              setOpen(false);
+            }}
+          />
+        </Modal>
+      )}
+    </>
+  );
+}
+function OwnerPicker({ pick }: { pick: (id: string, name: string) => void }) {
+  const filters = useQuery({ limit: '10' });
+  const users = useResource(admin.listUsers, filters.params);
+  return (
+    <>
+      <div className="adm-tools">
+        <SearchBox filters={filters} label="搜索姓名或邮箱" />
+        <button className="adm-link" onClick={() => pick('', '')}>
+          全部所有者
+        </button>
+      </div>
+      <Results source={users} filters={filters}>
+        {(page) =>
+          page.items.map((u) => (
+            <button className="adm-pick" key={u.id} onClick={() => pick(u.id, u.name)}>
+              {u.name}
+              <small>{u.email}</small>
+            </button>
+          ))
+        }
+      </Results>
+    </>
+  );
+}

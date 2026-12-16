@@ -149,6 +149,6 @@ export function getCountLabel(state: AppState): string {
       return connCount > 0 ? `${connCount} 个已连接云盘` : '未连接云盘';
     }
     case 'admin':
-      return state.user.role === 'admin' ? '管理员视图' : '运维只读视图';
+      return '管理员视图';
   }
 }

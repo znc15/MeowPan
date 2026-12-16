@@ -1,0 +1,215 @@
+import {
+  ArrowUpRight,
+  Database,
+  HardDrive,
+  Timer,
+  Activity,
+  Gauge,
+  AlertTriangle,
+} from 'lucide-react';
+import type { AdminMetricsDTO } from '../../lib/api';
+import { useApp } from '../../lib/store';
+import { admin, bytes, useResource, when } from './data';
+import { modules, route, jobLabels, type Section } from './adminTheme';
+import { Reload, Resource } from './ui';
+
+const load = () => Promise.all([admin.overview(), admin.getMetrics()]);
+const jobKeys = Object.keys(jobLabels) as (keyof typeof jobLabels)[];
+const count = (n: number) => n?.toLocaleString('zh-CN') ?? '暂无数据';
+
+function Stat({
+  section,
+  label,
+  main,
+  sub,
+}: {
+  section: Section;
+  label: string;
+  main: string;
+  sub: string;
+}) {
+  const { goAdmin } = useApp();
+  const Icon = modules[section].icon;
+  return (
+    <button data-tone={section} className="adm-stat" onClick={() => goAdmin(route(section))}>
+      <span className="adm-row">
+        <span className="adm-shape">
+          <Icon size={20} />
+        </span>
+        {label}
+        <ArrowUpRight size={16} className="ml-auto" />
+      </span>
+      <strong>{main}</strong>
+      <small>{sub}</small>
+    </button>
+  );
+}
+export function Metrics({ metrics: m }: { metrics: AdminMetricsDTO }) {
+  return (
+    <div className="adm-metrics">
+      <div data-tone="logs">
+        <Activity size={19} />
+        请求总量<strong>{count(m.total_requests)}</strong>
+      </div>
+      <div data-tone="oauth">
+        <Gauge size={19} />
+        P95 延迟
+        <strong>{m.latency_p95_ms == null ? '暂无数据' : count(m.latency_p95_ms) + ' ms'}</strong>
+      </div>
+      <div data-tone="trash">
+        <AlertTriangle size={19} />
+        5xx 错误率
+        <strong>{m.error_rate == null ? '暂无数据' : (100 * m.error_rate).toFixed(2) + '%'}</strong>
+      </div>
+    </div>
+  );
+}
+export default function Overview() {
+  const source = useResource(load);
+  const { goAdmin } = useApp();
+  return (
+    <Resource source={source}>
+      {([o, m]) => {
+        const total = jobKeys.reduce((n, k) => n + o.jobs[k], 0);
+        return (
+          <>
+            <div className="adm-actions">
+              <small>更新于 {when(o.updated_at)}</small>
+              <Reload reload={source.reload} />
+            </div>
+            <div className="adm-stats">
+              <Stat
+                section="users"
+                label="用户总数"
+                main={count(o.total_users)}
+                sub={count(o.active_users) + ' 已启用 / ' + count(o.disabled_users) + ' 已禁用'}
+              />
+              <Stat
+                section="storages"
+                label="存储策略"
+                main={count(o.total_policies)}
+                sub={count(o.enabled_policies) + ' 个已启用'}
+              />
+              <Stat
+                section="files"
+                label="文件占用"
+                main={bytes(o.used_bytes)}
+                sub={count(o.total_files) + ' 个文件 / ' + count(o.total_folders) + ' 个目录'}
+              />
+              <Stat
+                section="shares"
+                label="有效分享"
+                main={count(o.active_shares)}
+                sub="查看全部分享"
+              />
+            </div>
+            <div className="adm-grid">
+              <section className="adm-panel adm-box">
+                <div className="adm-row">
+                  <h2>任务队列</h2>
+                  <button className="adm-link ml-auto" onClick={() => goAdmin('/admin/tasks')}>
+                    查看任务
+                    <ArrowUpRight size={16} />
+                  </button>
+                </div>
+                <div className="adm-jobs">
+                  <div className="adm-ring">
+                    <svg viewBox="0 0 120 120" aria-hidden="true">
+                      <circle cx="60" cy="60" r="51" />
+                      {total > 0 &&
+                        jobKeys.map((k, i) => {
+                          const start = jobKeys.slice(0, i).reduce((n, key) => n + o.jobs[key], 0);
+                          return (
+                            <circle
+                              key={k}
+                              data-job={k}
+                              cx="60"
+                              cy="60"
+                              r="51"
+                              pathLength="100"
+                              strokeDasharray={(o.jobs[k] * 100) / total + ' 100'}
+                              strokeDashoffset={(-start * 100) / total}
+                            />
+                          );
+                        })}
+                    </svg>
+                    <div>
+                      <strong>{count(total)}</strong>
+                      <small>全部任务</small>
+                    </div>
+                  </div>
+                  <div className="adm-legend">
+                    {jobKeys.map((k) => (
+                      <div key={k}>
+                        <i data-job={k} />
+                        {jobLabels[k]}
+                        <b>{count(o.jobs[k])}</b>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+                <div className="adm-row mp-hairline-t pt-3">
+                  <Timer size={16} />
+                  最长排队时间
+                  <strong className="ml-auto">
+                    {m.oldest_queued_wait_seconds == null
+                      ? '暂无数据'
+                      : count(Math.round(m.oldest_queued_wait_seconds)) + ' 秒'}
+                  </strong>
+                </div>
+              </section>
+              <section className="adm-panel adm-box">
+                <div className="adm-row">
+                  <h2>系统监控</h2>
+                  <button className="adm-link ml-auto" onClick={() => goAdmin('/admin/logs')}>
+                    审计日志
+                    <ArrowUpRight size={16} />
+                  </button>
+                </div>
+                <Metrics metrics={m} />
+                <div className="adm-row">
+                  <HardDrive size={16} />
+                  可用磁盘空间
+                  <strong className="ml-auto">
+                    {bytes(m.free_disk_bytes ?? o.free_disk_bytes)}
+                  </strong>
+                </div>
+                <div className="adm-row mp-hairline-t pt-3">
+                  <Database size={16} />
+                  数据库<strong className="ml-auto">{o.database_dialect || '暂无数据'}</strong>
+                </div>
+              </section>
+            </div>
+            <div className="adm-shortcuts">
+              {(
+                [
+                  ['groups', '用户组策略', count(o.total_groups) + ' 个用户组'],
+                  [
+                    'trash',
+                    '回收站',
+                    count(o.trash_count) + ' 项 / 可回收 ' + bytes(o.reclaimable_bytes),
+                  ],
+                  ['logs', '近 24 小时审计', count(o.audit_events_24h) + ' 条记录'],
+                ] as const
+              ).map(([key, name, value]) => {
+                const Icon = modules[key].icon;
+                return (
+                  <button data-tone={key} key={key} onClick={() => goAdmin(route(key))}>
+                    <span className="adm-shape">
+                      <Icon size={19} />
+                    </span>
+                    <span>
+                      {name}
+                      <small>{value}</small>
+                    </span>
+                    <ArrowUpRight size={16} className="ml-auto" />
+                  </button>
+                );
+              })}
+            </div>
+          </>
+        );
+      }}
+    </Resource>
+  );
+}

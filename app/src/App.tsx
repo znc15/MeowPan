@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { AppProvider, useApp } from './lib/store';
 import { installShotHook } from './lib/shot';
 import { installMaterialRipple } from './lib/motion';
@@ -20,7 +20,7 @@ import TrashPage from './pages/TrashPage';
 import SettingsPage from './pages/SettingsPage';
 import ProfilePage from './pages/ProfilePage';
 import DrivePage from './pages/DrivePage';
-import AdminPage from './pages/AdminPage';
+import { AdminGate, AdminSkeleton } from './pages/admin/AdminGate';
 import HomeOverlay from './overlays/HomeOverlay';
 import AuthOverlay from './overlays/AuthOverlay';
 import DownloadOverlay from './overlays/DownloadOverlay';
@@ -31,6 +31,7 @@ import { NewFolderDialog } from './features/FileCreateDialogs';
 import { useUploadQueue } from './features/upload';
 import { Icon } from './components/ui/Icon';
 
+const AdminShell = lazy(() => import('./pages/admin/AdminShell'));
 function PageBody() {
   const { state } = useApp();
   switch (state.nav) {
@@ -57,7 +58,7 @@ function PageBody() {
     case 'drive':
       return <DrivePage />;
     case 'admin':
-      return <AdminPage />;
+      return null;
   }
 }
 
@@ -84,6 +85,16 @@ function Shell() {
   useEffect(() => installMaterialRipple(), []);
 
   useEffect(() => {
+    // A pinned desktop inspector must not become a blocking mobile drawer.
+    const desktop = window.matchMedia('(min-width: 1280px)');
+    const collapse = () => {
+      if (!desktop.matches) set('inspectorOpen', false);
+    };
+    desktop.addEventListener('change', collapse);
+    return () => desktop.removeEventListener('change', collapse);
+  }, [set]);
+
+  useEffect(() => {
     if (!import.meta.env.DEV) return;
     installShotHook(patch);
     return () => {
@@ -92,7 +103,7 @@ function Shell() {
   }, [patch]);
 
   useEffect(() => {
-    if (isolateOverlayOnly || !state.authenticated) return;
+    if (state.nav === 'admin' || isolateOverlayOnly || !state.authenticated) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       const target = event.target as HTMLElement | null;
@@ -124,6 +135,15 @@ function Shell() {
     openModal,
   ]);
 
+  if (!state.authReady && !state.guestShareToken) return <AdminSkeleton />;
+  if (state.nav === 'admin')
+    return (
+      <AdminGate>
+        <Suspense fallback={<AdminSkeleton />}>
+          <AdminShell />
+        </Suspense>
+      </AdminGate>
+    );
   return (
     <div id="app" className="md-shell flex h-screen w-screen overflow-hidden">
       {!isolateOverlayOnly ? (
@@ -167,6 +187,11 @@ function Shell() {
                   id="content-scroll"
                   className="flex-1 overflow-y-auto px-4 pb-28 sm:px-5 lg:pb-24"
                 >
+                  {filesNav && state.siteAnnouncement && (
+                    <div className="mp-status-info mb-3 whitespace-pre-line break-words rounded-xl px-4 py-3 text-[13px]">
+                      {state.siteAnnouncement}
+                    </div>
+                  )}
                   <div id="main-content">
                     <div
                       key={`${state.nav}:${state.currentFolderId}:${state.viewMode}`}
@@ -233,7 +258,6 @@ function Shell() {
       {state.overlay === 'auth' ? <AuthOverlay /> : null}
       {state.overlay === 'download' ? <DownloadOverlay /> : null}
       {state.overlay === 'docs' ? <ApiDocsOverlay /> : null}
-      <div id="theme-wipe-overlay" className="hidden" aria-hidden="true" />
     </div>
   );
 }

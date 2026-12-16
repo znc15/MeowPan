@@ -1,12 +1,13 @@
+import ThemeButton from '../components/ui/ThemeButton';
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import { Icon } from '../components/ui/Icon';
 import { ApiError, api, formatApiErrorMessage } from '../lib/api';
-import { useApp } from '../lib/store';
+import { useApp, loginRedirect } from '../lib/store';
 
 type FieldErrors = Record<string, string>;
 
 export default function AuthOverlay() {
-  const { state, set, toggleTheme, toast, openOverlay, closeOverlay, refreshAll } = useApp();
+  const { state, set, toast, openOverlay, finishLogin, refreshAll, refreshBootstrap } = useApp();
   const needsSetup = state.needsSetup;
   const registrationEnabled = state.features.registration_enabled || needsSetup;
   const isLogin = !needsSetup && (state.authMode === 'login' || !registrationEnabled);
@@ -122,22 +123,14 @@ export default function AuthOverlay() {
     setFieldErrors({});
     try {
       const wasSetup = needsSetup;
-      if (isLogin) {
-        await api.auth.login({
-          email: email.trim(),
-          password,
-          remember_me: rememberMe,
-        });
-      } else {
-        await api.auth.register({
-          email: email.trim(),
-          name: name.trim(),
-          password,
-        });
-      }
-      await refreshAll();
-      if (wasSetup) set('needsSetup', false);
-      closeOverlay();
+      const { user } = isLogin
+        ? await api.auth.login({ email: email.trim(), password, remember_me: rememberMe })
+        : await api.auth.register({ email: email.trim(), name: name.trim(), password });
+      // Resolve site features and quota before opening the workspace. Large
+      // personal file lists must not hold up an admin redirect.
+      await refreshBootstrap();
+      finishLogin(user);
+      void refreshAll();
       toast(wasSetup ? '注册成功，已设为系统管理员' : isLogin ? '登录成功' : '注册成功', 'success');
     } catch (err) {
       const errors = err instanceof ApiError && err.fieldErrors ? err.fieldErrors : {};
@@ -157,7 +150,10 @@ export default function AuthOverlay() {
     setFormError(null);
     setFieldErrors({});
     try {
-      const res = await api.oauth.start(providerKey, { purpose: 'login', return_to: '/' });
+      const res = await api.oauth.start(providerKey, {
+        purpose: 'login',
+        return_to: loginRedirect(),
+      });
       window.location.assign(res.authorize_url);
     } catch (err) {
       setFormError(formatApiErrorMessage(err));
@@ -201,10 +197,10 @@ export default function AuthOverlay() {
               </div>
               <div className="min-w-0">
                 <span className="block truncate text-[15px] font-bold tracking-tight md-text">
-                  MeowPan
+                  {state.brand}
                 </span>
                 <div id="auth-left-brand-sub" className="text-[12px] md-text-variant">
-                  私有云存储工作台
+                  {state.siteSubtitle || '私有云存储工作台'}
                 </div>
               </div>
             </button>
@@ -231,11 +227,11 @@ export default function AuthOverlay() {
               id="auth-left-title"
               className="mt-4 text-[34px] font-bold leading-[1.18] tracking-tight md-text xl:text-[40px]"
             >
-              一个账号，管理你的文件与分享
+              管理你的文件与分享
             </h1>
             <p id="auth-left-desc" className="mt-3.5 text-[15px] leading-relaxed md-text-variant">
-              登录 MeowPan 工作台，访问本地卷与 S3 兼容存储中的文件，管理外链、回收站与已授权的
-              Google Drive 文件。
+              登录 {state.brand} 工作台，访问本地卷与 S3
+              兼容存储中的文件，管理外链、回收站与已授权的 Google Drive 文件。
             </p>
 
             <div className="mt-9 divide-y border-t border-b md-border-subtle">
@@ -322,30 +318,20 @@ export default function AuthOverlay() {
               <span id="auth-mob-back-label">首页</span>
             </button>
             <span className="min-w-0 flex-1 truncate text-center text-[15px] font-semibold md-text">
-              MeowPan
+              {state.brand}
             </span>
-            <button
+            <ThemeButton
               id="auth-mob-theme-btn"
-              type="button"
-              onClick={() => toggleTheme()}
               className="md-btn-text md-ripple flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px]"
-              aria-label={state.theme === 'dark' ? '切换到浅色主题' : '切换到深色主题'}
-            >
-              <Icon name={state.theme === 'dark' ? 'sun' : 'moon'} className="h-4 w-4" />
-            </button>
+            />
           </div>
 
           {/* Desktop Top Utility Bar (>= lg only) */}
           <div className="hidden items-center justify-end gap-2 px-8 pt-6 lg:flex">
-            <button
+            <ThemeButton
               id="auth-desk-theme-btn"
-              type="button"
-              onClick={() => toggleTheme()}
               className="md-btn-text md-ripple flex h-9 w-9 items-center justify-center rounded-[10px]"
-              aria-label={state.theme === 'dark' ? '切换到浅色主题' : '切换到深色主题'}
-            >
-              <Icon name={state.theme === 'dark' ? 'sun' : 'moon'} className="h-4 w-4" />
-            </button>
+            />
           </div>
 
           {/* Centered Form Area */}
@@ -361,7 +347,7 @@ export default function AuthOverlay() {
                 </div>
                 <div className="min-w-0">
                   <div className="truncate text-[15px] font-bold tracking-tight md-text">
-                    MeowPan
+                    {state.brand}
                   </div>
                   <div id="auth-mob-sub" className="mt-0.5 text-[12px] md-text-variant">
                     安全访问你的私有文件

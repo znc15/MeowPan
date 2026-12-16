@@ -1,3 +1,4 @@
+import ThemeButton from '../components/ui/ThemeButton';
 import { useEffect, useMemo, useState } from 'react';
 import { Icon } from '../components/ui/Icon';
 import { ApiError, api, formatApiErrorMessage } from '../lib/api';
@@ -123,7 +124,7 @@ function groupEndpoints(rows: EndpointRow[]): Array<{ tag: string; rows: Endpoin
 }
 
 export default function ApiDocsOverlay() {
-  const { state, set, toggleTheme, toast, openOverlay, goNav } = useApp();
+  const { state, set, toast, openOverlay, goNav } = useApp();
   const [yamlState, setYamlState] = useState<YamlState>({
     status: 'loading',
     text: '',
@@ -271,14 +272,7 @@ export default function ApiDocsOverlay() {
           </nav>
 
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-            <button
-              type="button"
-              className="md-btn-text md-ripple flex h-10 w-10 items-center justify-center rounded-full"
-              aria-label={state.theme === 'dark' ? '切换到浅色主题' : '切换到深色主题'}
-              onClick={() => toggleTheme()}
-            >
-              <Icon name={state.theme === 'dark' ? 'sun' : 'moon'} className="h-4 w-4" />
-            </button>
+            <ThemeButton className="md-btn-text md-ripple flex h-10 w-10 items-center justify-center rounded-full" />
             <button
               type="button"
               className="md-btn-filled md-ripple inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[15px] font-semibold sm:px-4"

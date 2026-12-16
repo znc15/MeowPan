@@ -1,8 +1,20 @@
 import {
+  loadPrefs,
+  parsePrefs,
+  paint,
+  savePrefs,
+  scheme,
+  resolved,
+  prefKey,
+  legacyKey,
+  type Appearance,
+} from './appearance';
+import {
   createContext,
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -44,9 +56,13 @@ import type {
   WebdavAccount,
 } from './types';
 
-export interface AppState {
+export interface AppState extends Appearance {
+  brand: string;
+  siteSubtitle: string;
+  siteAnnouncement: string;
+  adminPath: string;
   // Real backend auth & bootstrap state
-  authChecked: boolean;
+  authReady: boolean;
   authenticated: boolean;
   needsSetup: boolean;
   features: FeatureFlags;
@@ -103,12 +119,7 @@ export interface AppState {
   transferForceVisible: boolean;
 
   theme: 'light' | 'dark';
-  seed: 'blue' | 'sage' | 'terracotta' | 'violet' | 'amber' | 'rose';
-  shape: 'crisp' | 'standard' | 'expressive';
-  density: 'comfortable' | 'compact';
   animateEntrance: boolean;
-  locale: 'zh-CN' | 'en-US';
-  railMode: boolean;
   defaultPolicy: string;
   defaultPolicyId: string;
 
@@ -137,25 +148,17 @@ export interface AppState {
   shareUnlockedIds: Set<string>;
 }
 
-const PREF_KEY = 'meowpan_ui_prefs_v1';
-
-interface SavedPrefs {
-  theme?: 'light' | 'dark';
-  seed?: AppState['seed'];
-  shape?: AppState['shape'];
-  density?: AppState['density'];
-  railMode?: boolean;
-}
-
-function loadPrefs(): SavedPrefs {
-  if (typeof window === 'undefined') return {};
+export function loginRedirect() {
+  const path = new URLSearchParams(location.search).get('redirect');
+  if (!path || !path.startsWith('/') || path.startsWith('//') || path.includes('\\')) return '/';
   try {
-    const raw = window.localStorage.getItem(PREF_KEY);
-    if (!raw) return {};
-    return JSON.parse(raw) as SavedPrefs;
+    const url = new URL(path, location.origin);
+    if (url.origin === location.origin && !url.pathname.startsWith('//'))
+      return url.pathname + url.search + url.hash;
   } catch {
-    return {};
+    /* Discard malformed redirects. */
   }
+  return '/';
 }
 
 function parseInitialLocation(): {
@@ -180,7 +183,7 @@ function parseInitialLocation(): {
   if (path === '/download') {
     return { overlay: 'download', nav: 'files', guestShareToken: null };
   }
-  if (path === '/admin') {
+  if (path === '/admin' || path.startsWith('/admin/')) {
     return { overlay: null, nav: 'admin', guestShareToken: null };
   }
   if (path === '/drive') {
@@ -225,7 +228,7 @@ export function mapNodeDTO(n: NodeDTO, policies: StoragePolicy[]): FileItem {
 
 export function mapPolicyDTO(p: PolicyDTO): StoragePolicy {
   const usedGB = (Number(p.quota_used_bytes) || 0) / 1e9;
-  const totalGB = Math.max(1, (Number(p.quota_total_bytes) || 1e11) / 1e9);
+  const totalGB = Number(p.quota_total_bytes) / 1e9;
   const driver = (p.driver || 'local').toLowerCase();
   const isLocal = driver === 'local';
   return {
@@ -334,7 +337,11 @@ const EMPTY_USER: UserProfile = {
 };
 
 const initialState: AppState = {
-  authChecked: false,
+  authReady: false,
+  brand: 'MeowPan',
+  siteSubtitle: '',
+  siteAnnouncement: '',
+  adminPath: location.pathname,
   authenticated: false,
   needsSetup: false,
   features: {
@@ -406,23 +413,15 @@ const initialState: AppState = {
   shareFilter: 'all',
   taskFilter: 'all',
   settingsTab: 'policies',
-  authMode: 'login',
+  authMode: location.pathname === '/register' ? 'register' : 'login',
 
   transfers: [],
   transferMinimized: false,
   transferForceVisible: false,
 
-  theme:
-    savedPrefs.theme ??
-    (typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches
-      ? 'dark'
-      : 'light'),
-  seed: savedPrefs.seed ?? 'blue',
-  shape: savedPrefs.shape ?? 'standard',
-  density: savedPrefs.density ?? 'comfortable',
+  ...savedPrefs,
+  theme: resolved(savedPrefs.themeMode),
   animateEntrance: true,
-  locale: 'zh-CN',
-  railMode: savedPrefs.railMode ?? false,
   defaultPolicy: '本地 SSD',
   defaultPolicyId: 'pol-local',
 
@@ -461,7 +460,10 @@ interface AppContextValue {
   state: AppState;
   set: SetState;
   patch: (partial: Partial<AppState>) => void;
-  toggleTheme: (targetTheme?: 'light' | 'dark') => void;
+  toggleTheme: (targetTheme?: Appearance['themeMode']) => void;
+  refreshBootstrap: () => Promise<void>;
+  goAdmin: (path: string) => void;
+  finishLogin: (user?: UserDTO) => void;
   toast: (message: string, variant?: ToastRecord['variant']) => void;
   openModal: (node: ReactNode) => void;
   closeModal: () => void;
@@ -492,38 +494,87 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const timers = useRef<Set<number>>(new Set());
   const policiesRef = useRef<StoragePolicy[]>(initialState.policies);
   const lastFocusRef = useRef<HTMLElement | null>(null);
-  const themeRef = useRef<AppState['theme']>(initialState.theme);
-  const themeSweepingRef = useRef(false);
-  const themeSweepTimersRef = useRef<{ mid?: number; end?: number }>({});
+  const toast = useCallback((message: string, variant: ToastRecord['variant'] = 'info') => {
+    const id = ++toastSeq.current;
+    setToasts((prev) => [...prev, { id, message, variant }]);
+    const timer = window.setTimeout(() => {
+      timers.current.delete(timer);
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 3000);
+    timers.current.add(timer);
+  }, []);
 
-  useEffect(() => {
-    themeRef.current = state.theme;
-  }, [state.theme]);
+  // Ignore account refreshes that complete after logout and preference reads
+  // overtaken by a local edit or a change in another tab.
+  const sessionVersion = useRef(0);
+  const appearance = useRef(savedPrefs);
+  const revision = useRef(0);
+  const pendingSave = useRef(Promise.resolve());
+  const applyAppearance = useCallback((prefs: Appearance, persist = true) => {
+    appearance.current = prefs;
+    const theme = paint(prefs);
+    if (persist) savePrefs(prefs);
+    setState((prev) => ({ ...prev, ...prefs, theme }));
+  }, []);
+
+  useLayoutEffect(() => {
+    paint(appearance.current);
+    savePrefs(appearance.current);
+    const onSystem = () => {
+      if (appearance.current.themeMode === 'system') applyAppearance(appearance.current, false);
+    };
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== prefKey && e.key !== legacyKey && e.key !== null) return;
+      revision.current++;
+      applyAppearance(loadPrefs(), false);
+    };
+    scheme.addEventListener('change', onSystem);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      scheme.removeEventListener('change', onSystem);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, [applyAppearance]);
+
+  const syncPrefs = useCallback(
+    (u: UserDTO, version: number) => {
+      if (version !== revision.current || !u.preferences || !Object.keys(u.preferences).length)
+        return;
+      const next = parsePrefs(u.preferences, appearance.current);
+      if (Object.entries(next).some(([k, v]) => appearance.current[k as keyof Appearance] !== v))
+        applyAppearance(next);
+    },
+    [applyAppearance],
+  );
+
+  const changePref = useCallback(
+    <K extends keyof Appearance>(key: K, value: Appearance[K]) => {
+      revision.current++;
+      applyAppearance({ ...appearance.current, [key]: value });
+      if (!state.authenticated) return;
+      const field = key === 'themeMode' ? 'theme' : key === 'railMode' ? 'rail_mode' : key;
+      pendingSave.current = pendingSave.current
+        .then(async () => {
+          await api.auth.updateProfile({ preferences: { [field]: value } });
+        })
+        .catch(() => toast('外观已保存在此设备，账户同步失败', 'error'));
+    },
+    [state.authenticated, applyAppearance, toast],
+  );
+
+  const toggleTheme = useCallback(
+    (mode?: Appearance['themeMode']) => {
+      changePref(
+        'themeMode',
+        mode ?? (resolved(appearance.current.themeMode) === 'dark' ? 'light' : 'dark'),
+      );
+    },
+    [changePref],
+  );
 
   useEffect(() => {
     policiesRef.current = state.policies;
   }, [state.policies]);
-
-  useEffect(() => {
-    const root = document.documentElement;
-    root.classList.toggle('dark', state.theme === 'dark');
-    root.dataset.seed = state.seed;
-    root.dataset.shape = state.shape;
-    root.dataset.density = state.density;
-    root.lang = state.locale;
-    try {
-      const prefs: SavedPrefs = {
-        theme: state.theme,
-        seed: state.seed,
-        shape: state.shape,
-        density: state.density,
-        railMode: state.railMode,
-      };
-      window.localStorage.setItem(PREF_KEY, JSON.stringify(prefs));
-    } catch {
-      // Ignore storage quota errors in restricted browsers
-    }
-  }, [state.theme, state.seed, state.shape, state.density, state.locale, state.railMode]);
 
   // R7: Esc closes ONLY topmost layer (menu -> modal -> popover -> overlay) and restores focus
   useEffect(() => {
@@ -569,119 +620,104 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const active = timers.current;
     return () => {
       active.forEach((id) => window.clearTimeout(id));
-      themeSweepingRef.current = false;
-      const wipe = document.getElementById('theme-wipe-overlay');
-      if (wipe) {
-        wipe.classList.remove('is-sweeping');
-        wipe.classList.add('hidden');
-        wipe.style.background = '';
-      }
     };
   }, []);
 
-  const toggleTheme = useCallback((targetTheme?: 'light' | 'dark') => {
-    if (typeof window === 'undefined' || typeof document === 'undefined') return;
-    const current = themeRef.current;
-    const next = targetTheme ?? (current === 'dark' ? 'light' : 'dark');
-    const wipe = document.getElementById('theme-wipe-overlay');
-    const reduced =
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-    const clearSweep = () => {
-      const pending = themeSweepTimersRef.current;
-      if (pending.mid) {
-        window.clearTimeout(pending.mid);
-        timers.current.delete(pending.mid);
+  const set = useCallback<SetState>(
+    (key, value) => {
+      if (Object.hasOwn(savedPrefs, key)) {
+        const pref = key as keyof Appearance;
+        const next =
+          typeof value === 'function'
+            ? value(appearance.current[pref] as AppState[typeof key])
+            : value;
+        changePref(pref, next as Appearance[typeof pref]);
+        return;
       }
-      if (pending.end) {
-        window.clearTimeout(pending.end);
-        timers.current.delete(pending.end);
+      setState((prev) => ({
+        ...prev,
+        [key]: typeof value === 'function' ? value(prev[key]) : value,
+      }));
+    },
+    [changePref],
+  );
+
+  const patch = useCallback(
+    (partial: Partial<AppState>) => {
+      if (partial.theme || partial.seed || partial.shape || partial.density) {
+        applyAppearance(
+          parsePrefs(
+            { ...partial, themeMode: partial.themeMode ?? partial.theme },
+            appearance.current,
+          ),
+          false,
+        );
       }
-      themeSweepTimersRef.current = {};
-      themeSweepingRef.current = false;
-      if (wipe) {
-        wipe.classList.remove('is-sweeping');
-        wipe.classList.add('hidden');
-        wipe.style.background = '';
-      }
-    };
-
-    const applyInstant = () => {
-      clearSweep();
-      themeRef.current = next;
-      setState((prev) => ({ ...prev, theme: next }));
-    };
-
-    if (next === current) {
-      if (themeSweepingRef.current) clearSweep();
-      return;
-    }
-
-    if (reduced || !wipe || themeSweepingRef.current) {
-      applyInstant();
-      return;
-    }
-
-    themeSweepingRef.current = true;
-    wipe.style.background =
-      next === 'dark'
-        ? 'linear-gradient(115deg, #0b101b 0%, #162238 55%, var(--md-primary) 100%)'
-        : 'linear-gradient(115deg, #f5f7fb 0%, #e4ecff 55%, var(--md-primary) 100%)';
-    wipe.classList.remove('hidden', 'is-sweeping');
-    wipe.getBoundingClientRect();
-    wipe.classList.add('is-sweeping');
-
-    const mid = window.setTimeout(() => {
-      timers.current.delete(mid);
-      themeRef.current = next;
-      setState((prev) => ({ ...prev, theme: next }));
-    }, 240);
-    const end = window.setTimeout(() => {
-      timers.current.delete(end);
-      wipe.classList.remove('is-sweeping');
-      wipe.classList.add('hidden');
-      wipe.style.background = '';
-      themeSweepingRef.current = false;
-      themeSweepTimersRef.current = {};
-    }, 600);
-    timers.current.add(mid);
-    timers.current.add(end);
-    themeSweepTimersRef.current = { mid, end };
-  }, []);
-
-  const set = useCallback<SetState>((key, value) => {
-    setState((prev) => ({
-      ...prev,
-      [key]:
-        typeof value === 'function'
-          ? (value as (p: AppState[typeof key]) => AppState[typeof key])(prev[key])
-          : value,
-    }));
-  }, []);
-
-  const patch = useCallback((partial: Partial<AppState>) => {
-    setState((prev) => ({ ...prev, ...partial }));
-  }, []);
-
-  const toast = useCallback((message: string, variant: ToastRecord['variant'] = 'info') => {
-    const id = ++toastSeq.current;
-    setToasts((prev) => [...prev, { id, message, variant }]);
-    const timer = window.setTimeout(() => {
-      timers.current.delete(timer);
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 3000);
-    timers.current.add(timer);
-  }, []);
+      setState((prev) => ({ ...prev, ...partial }));
+    },
+    [applyAppearance],
+  );
 
   const navigatePath = useCallback((path: string) => {
-    if (typeof window !== 'undefined' && window.location.pathname !== path) {
+    if (
+      typeof window !== 'undefined' &&
+      location.pathname + location.search + location.hash !== path
+    ) {
       window.history.pushState({}, '', path);
     }
   }, []);
 
+  const syncLocation = useCallback(() => {
+    const loc = parseInitialLocation();
+    const path = location.pathname;
+    setMenu(null);
+    setModal(null);
+    setState((prev) => ({
+      ...prev,
+      ...loc,
+      adminPath: path,
+      activePopover: null,
+      authMode: path === '/register' || prev.needsSetup ? 'register' : 'login',
+      overlay:
+        prev.authenticated && (loc.overlay === 'auth' || loc.overlay === 'home')
+          ? null
+          : loc.overlay,
+    }));
+  }, []);
+  const finishLogin = useCallback(
+    (user?: UserDTO) => {
+      if (user) {
+        syncPrefs(user, revision.current);
+        setState((prev) => ({
+          ...prev,
+          authenticated: true,
+          authReady: true,
+          needsSetup: false,
+          user: mapUserDTO(user),
+        }));
+      }
+      history.replaceState({}, '', loginRedirect());
+      syncLocation();
+    },
+    [syncLocation, syncPrefs],
+  );
+  const goAdmin = useCallback(
+    (path: string) => {
+      navigatePath(path);
+      syncLocation();
+    },
+    [navigatePath, syncLocation],
+  );
+
+  useEffect(() => {
+    if (!state.authReady || state.authenticated || state.nav !== 'admin') return;
+    const target = location.pathname + location.search + location.hash;
+    history.replaceState({}, '', '/login?redirect=' + encodeURIComponent(target));
+    syncLocation();
+  }, [state.authReady, state.authenticated, state.nav, state.adminPath, syncLocation]);
+
   const applyUserQuota = useCallback((u: UserDTO) => {
-    const limit = Number(u.quota_limit_bytes) || 50 * 1e9;
+    const limit = Number(u.quota_limit_bytes ?? 50 * 1e9);
     const used = Number(u.quota_used_bytes) || 0;
     const reserved = Number(u.quota_reserved_bytes) || 0;
     return {
@@ -690,7 +726,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       quotaUsedBytes: used,
       quotaReservedBytes: reserved,
       quotaUsedGB: used / 1e9,
-      quotaTotalGB: Math.max(0.01, limit / 1e9),
+      quotaTotalGB: limit / 1e9,
     };
   }, []);
 
@@ -769,32 +805,43 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const refreshUser = useCallback(async () => {
+    const session = sessionVersion.current;
+    const version = revision.current;
+    await pendingSave.current;
     try {
       const [me, sessions, policies] = await Promise.all([
         api.auth.me(),
         api.auth.listSessions().catch(() => [] as SessionDTO[]),
         api.policies.list().catch(() => [] as PolicyDTO[]),
       ]);
+      if (session !== sessionVersion.current) return;
+      syncPrefs(me.user, version);
       const mappedPolicies = policies.length > 0 ? policies.map(mapPolicyDTO) : policiesRef.current;
       const defPol =
         mappedPolicies.find((p) => p.isDefault && p.enabled) ??
         mappedPolicies.find((p) => p.enabled) ??
         mappedPolicies[0];
-      setState((prev) => ({
-        ...prev,
-        authenticated: true,
-        authChecked: true,
-        ...applyUserQuota(me.user),
-        identities: me.identities ?? [],
-        sessions: sessions.map(mapSessionDTO),
-        policies: mappedPolicies,
-        defaultPolicy: defPol?.value ?? prev.defaultPolicy,
-        defaultPolicyId: defPol?.id ?? prev.defaultPolicyId,
-      }));
+      setState((prev) => {
+        const current =
+          prev.authenticated && prev.user.id === me.user.id
+            ? mappedPolicies.find((p) => p.enabled && p.id === prev.defaultPolicyId)
+            : undefined;
+        return {
+          ...prev,
+          authenticated: true,
+          authReady: true,
+          ...applyUserQuota(me.user),
+          identities: me.identities ?? [],
+          sessions: sessions.map(mapSessionDTO),
+          policies: mappedPolicies,
+          defaultPolicy: current?.value ?? defPol?.value ?? prev.defaultPolicy,
+          defaultPolicyId: current?.id ?? defPol?.id ?? prev.defaultPolicyId,
+        };
+      });
     } catch {
       // Session expired or unauthenticated
     }
-  }, [applyUserQuota]);
+  }, [applyUserQuota, syncPrefs]);
 
   const refreshAll = useCallback(async () => {
     await refreshUser();
@@ -806,6 +853,41 @@ export function AppProvider({ children }: { children: ReactNode }) {
       refreshDrive(),
     ]);
   }, [refreshUser, refreshFiles, refreshShares, refreshTrash, refreshJobs, refreshDrive]);
+
+  const refreshBootstrap = useCallback(async () => {
+    try {
+      const session = sessionVersion.current;
+      const boot = await api.bootstrap();
+      if (session !== sessionVersion.current) return;
+      const policies = boot.policies?.map(mapPolicyDTO) ?? [];
+      const def = policies.find((p) => p.enabled && p.isDefault) ?? policies.find((p) => p.enabled);
+      setState((prev) => {
+        const current = prev.policies.find((p) => p.id === prev.defaultPolicyId);
+        const selected =
+          current && !current.isDefault
+            ? policies.find((p) => p.enabled && p.id === current.id)
+            : undefined;
+        return {
+          ...prev,
+          features: boot.features,
+          oauthProviders: boot.oauth_providers ?? [],
+          brand: boot.brand,
+          siteSubtitle: boot.site_subtitle,
+          siteAnnouncement: boot.site_announcement,
+          ...(boot.user ? applyUserQuota(boot.user) : {}),
+          ...(def
+            ? {
+                policies,
+                defaultPolicy: selected?.value ?? def.value,
+                defaultPolicyId: selected?.id ?? def.id ?? prev.defaultPolicyId,
+              }
+            : {}),
+        };
+      });
+    } catch {
+      toast('前台配置刷新失败，请重新加载', 'error');
+    }
+  }, [applyUserQuota, toast]);
 
   // Initial bootstrap on mount + OAuth callback feedback
   useEffect(() => {
@@ -831,6 +913,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
     void (async () => {
       try {
+        const version = revision.current;
         const boot = await api.bootstrap();
         if (!active) return;
         const mappedPolicies =
@@ -844,19 +927,28 @@ export function AppProvider({ children }: { children: ReactNode }) {
           mappedPolicies[0];
 
         if (boot.authenticated && boot.user) {
+          syncPrefs(boot.user, version);
+          if (location.pathname === '/login' && params.has('redirect')) finishLogin();
           const loc = parseInitialLocation();
           setState((prev) => ({
             ...prev,
-            authChecked: true,
+            authReady: true,
             authenticated: true,
             needsSetup: false,
+            brand: boot.brand,
+            siteSubtitle: boot.site_subtitle,
+            siteAnnouncement: boot.site_announcement,
             features: boot.features,
             oauthProviders: boot.oauth_providers ?? [],
             policies: mappedPolicies,
             defaultPolicy: defPol?.value ?? prev.defaultPolicy,
             defaultPolicyId: defPol?.id ?? prev.defaultPolicyId,
             ...applyUserQuota(boot.user!),
-            overlay: loc.guestShareToken ? 'share' : loc.overlay === 'docs' ? 'docs' : null,
+            overlay: loc.guestShareToken
+              ? 'share'
+              : loc.overlay === 'docs' || loc.overlay === 'download'
+                ? loc.overlay
+                : null,
           }));
           await Promise.all([
             refreshUser(),
@@ -871,10 +963,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
           const needsSetup = boot.needs_setup === true;
           setState((prev) => ({
             ...prev,
-            authChecked: true,
+            authReady: true,
             authenticated: false,
             needsSetup,
             authMode: needsSetup ? 'register' : prev.authMode,
+            brand: boot.brand,
+            siteSubtitle: boot.site_subtitle,
+            siteAnnouncement: boot.site_announcement,
             features: boot.features,
             oauthProviders: boot.oauth_providers ?? [],
             policies: mappedPolicies,
@@ -884,36 +979,27 @@ export function AppProvider({ children }: { children: ReactNode }) {
             shares: [],
             trash: [],
             driveConnections: [],
-            overlay: loc.guestShareToken
-              ? 'share'
-              : needsSetup || loc.overlay === 'auth' || loc.overlay === 'docs'
-                ? loc.overlay === 'docs' && !needsSetup
-                  ? 'docs'
-                  : 'auth'
-                : 'home',
+            overlay:
+              loc.nav === 'admin'
+                ? null
+                : loc.guestShareToken
+                  ? 'share'
+                  : needsSetup || loc.overlay === 'auth' || loc.overlay === 'docs'
+                    ? loc.overlay === 'docs' && !needsSetup
+                      ? 'docs'
+                      : 'auth'
+                    : loc.overlay === 'download'
+                      ? 'download'
+                      : 'home',
           }));
         }
       } catch {
         if (!active) return;
-        setState((prev) => ({ ...prev, authChecked: true }));
+        setState((prev) => ({ ...prev, authReady: true }));
       }
     })();
 
-    const onPopState = () => {
-      const loc = parseInitialLocation();
-      setState((prev) => ({
-        ...prev,
-        guestShareToken: loc.guestShareToken,
-        nav: loc.nav,
-        overlay: loc.guestShareToken
-          ? 'share'
-          : loc.overlay === 'docs'
-            ? 'docs'
-            : prev.authenticated
-              ? null
-              : loc.overlay,
-      }));
-    };
+    const onPopState = syncLocation;
     window.addEventListener('popstate', onPopState);
     return () => {
       active = false;
@@ -921,6 +1007,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
   }, [
     applyUserQuota,
+    syncPrefs,
+    syncLocation,
+    finishLogin,
     refreshDrive,
     refreshFiles,
     refreshJobs,
@@ -931,7 +1020,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   ]);
 
   const logout = useCallback(async () => {
+    sessionVersion.current++;
     try {
+      await pendingSave.current;
       await api.auth.logout();
     } catch {
       // Clear local state regardless
@@ -939,6 +1030,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setState((prev) => ({
       ...prev,
       authenticated: false,
+      nav: 'files',
+      authMode: 'login',
       user: EMPTY_USER,
       files: [],
       shares: [],
@@ -991,11 +1084,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
         activePopover: null,
         selectedIds: new Set(),
       }));
-      if (key === 'admin') navigatePath('/admin');
+      if (key === 'admin') goAdmin('/admin');
       else if (key === 'drive') navigatePath('/drive');
       else navigatePath('/');
     },
-    [navigatePath],
+    [navigatePath, goAdmin],
   );
 
   const value = useMemo<AppContextValue>(
@@ -1004,6 +1097,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       set,
       patch,
       toggleTheme,
+      goAdmin,
+      finishLogin,
+      refreshBootstrap,
       toast,
       openModal,
       closeModal,
@@ -1027,6 +1123,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       set,
       patch,
       toggleTheme,
+      goAdmin,
+      finishLogin,
+      refreshBootstrap,
       toast,
       openModal,
       closeModal,
@@ -1116,18 +1215,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
           <div
             key={t.id}
             role="status"
-            className="mp-toast-enter pointer-events-auto flex items-center gap-2.5 rounded-2xl px-4 py-3 text-[13px] font-medium shadow-lg"
+            className="mp-toast-enter pointer-events-none flex items-center gap-2.5 rounded-2xl px-4 py-3 text-[13px] font-medium shadow-lg"
             style={{
               backgroundColor:
                 t.variant === 'error'
-                  ? 'var(--rx-red-9)'
+                  ? 'var(--rx-red-12)'
                   : t.variant === 'success'
-                    ? 'var(--rx-green-9)'
+                    ? 'var(--rx-green-12)'
                     : 'var(--md-on-surface)',
               color:
-                t.variant === 'error' || t.variant === 'success'
-                  ? '#ffffff'
-                  : 'var(--md-surface-sheet)',
+                t.variant === 'error'
+                  ? 'var(--rx-red-2)'
+                  : t.variant === 'success'
+                    ? 'var(--rx-green-2)'
+                    : 'var(--md-surface-sheet)',
             }}
           >
             <Icon
