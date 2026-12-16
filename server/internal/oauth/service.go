@@ -170,32 +170,10 @@ func (s *Service) resolveClientSecret(prov *providerRow) string {
 }
 
 func (s *Service) handleProviders(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.db.Query(r.Context(), `
-		SELECT provider_key, display_name, purpose, protocol, enabled
-		FROM oauth_providers ORDER BY provider_key
-	`)
+	out, err := db.PublicProviders(r.Context(), s.db, s.cfg, "")
 	if err != nil {
-		httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "读取认证提供商失败", true))
+		httpwrap.WriteError(w, r, nil)
 		return
-	}
-	defer rows.Close()
-	type providerPublic struct {
-		ProviderKey string `json:"provider_key"`
-		DisplayName string `json:"display_name"`
-		Purpose     string `json:"purpose"`
-		Protocol    string `json:"protocol"`
-		Enabled     bool   `json:"enabled"`
-	}
-	out := make([]providerPublic, 0)
-	for rows.Next() {
-		var item providerPublic
-		var enabled int
-		if err := rows.Scan(&item.ProviderKey, &item.DisplayName, &item.Purpose, &item.Protocol, &enabled); err != nil {
-			httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "读取认证提供商失败", true))
-			return
-		}
-		item.Enabled = enabled != 0
-		out = append(out, item)
 	}
 	httpwrap.WriteJSON(w, r, http.StatusOK, out)
 }
@@ -360,7 +338,16 @@ func (s *Service) openStateValue(enc, aad string) (string, error) {
 }
 
 func (s *Service) doStart(w http.ResponseWriter, r *http.Request, prov *providerRow, purpose string, req startRequest) {
-	if !prov.Enabled {
+	uid := ""
+	if p := domain.PrincipalFromContext(r.Context()); p != nil {
+		uid = p.UserID
+	}
+	available, checkErr := db.ProviderAvailable(r.Context(), s.db, s.cfg, prov.ProviderKey, uid)
+	if checkErr != nil {
+		httpwrap.WriteError(w, r, nil)
+		return
+	}
+	if !available {
 		httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusBadRequest, domain.CodeInvalidArgument, "该认证提供商未启用", false))
 		return
 	}
@@ -560,7 +547,12 @@ func (s *Service) handleCallback(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, apiErr)
 		return
 	}
-	if !prov.Enabled {
+	available, checkErr := db.ProviderAvailable(r.Context(), s.db, s.cfg, prov.ProviderKey, stateUserID)
+	if checkErr != nil {
+		httpwrap.WriteError(w, r, nil)
+		return
+	}
+	if !available {
 		httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusBadRequest, domain.CodeInvalidArgument, "该认证提供商未启用", false))
 		return
 	}
@@ -964,12 +956,12 @@ func (s *Service) completeLogin(w http.ResponseWriter, r *http.Request, prov *pr
 			redirectOAuthError(w, r, safeReturn, "email_required")
 			return
 		}
-		if s.cfg == nil || !s.cfg.Features.RegistrationEnabled {
-			redirectOAuthError(w, r, safeReturn, "registration_disabled")
-			return
-		}
 		newUserID, err := s.createExternalUser(r.Context(), prov, ident)
 		if err != nil {
+			if errors.Is(err, errRegistrationDisabled) {
+				redirectOAuthError(w, r, safeReturn, "registration_disabled")
+				return
+			}
 			if errors.Is(err, errEmailExists) {
 				redirectOAuthError(w, r, safeReturn, "account_exists_bind_required")
 				return
@@ -1009,6 +1001,7 @@ func (s *Service) completeLogin(w http.ResponseWriter, r *http.Request, prov *pr
 	redirectSuccess(w, r, safeReturn)
 }
 
+var errRegistrationDisabled = errors.New("registration disabled")
 var errEmailExists = errors.New("email exists")
 
 func (s *Service) createExternalUser(ctx context.Context, prov *providerRow, ident *externalIdentity) (string, error) {
@@ -1047,7 +1040,14 @@ func (s *Service) createExternalUser(ctx context.Context, prov *providerRow, ide
 			return err
 		}
 		role := domain.RoleUser
-		groupID := "grp-user"
+		st, err := db.Settings(ctx, tx, s.cfg)
+		if err != nil {
+			return err
+		}
+		if !st.RegistrationEnabled {
+			return errRegistrationDisabled
+		}
+		groupID := st.DefaultGroupID
 		var quota int64 = 50_000_000_000
 		if totalUsers == 0 {
 			role = domain.RoleAdmin

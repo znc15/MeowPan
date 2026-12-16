@@ -101,6 +101,20 @@ func (r *Runner) signal() {
 
 // Enqueue inserts a queued job (and its outbox event) and wakes workers.
 func (r *Runner) Enqueue(ctx context.Context, userID, kind string, payload map[string]any, requestID string) (string, error) {
+	var id string
+	err := r.db.WithTx(ctx, func(tx *db.Tx) error {
+		var err error
+		id, err = EnqueueTx(ctx, tx, userID, kind, payload, requestID)
+		return err
+	})
+	if err == nil {
+		r.signal()
+	}
+	return id, err
+}
+
+// EnqueueTx includes the job and its outbox notification in the caller's commit.
+func EnqueueTx(ctx context.Context, tx *db.Tx, userID, kind string, payload map[string]any, requestID string) (string, error) {
 	if payload == nil {
 		payload = map[string]any{}
 	}
@@ -110,24 +124,27 @@ func (r *Runner) Enqueue(ctx context.Context, userID, kind string, payload map[s
 	}
 	jobID := "job-" + uuid.NewString()
 	now := domain.NowUTC()
-	err = r.db.WithTx(ctx, func(tx *db.Tx) error {
-		if _, err := tx.Exec(ctx, `
+	if _, err := tx.Exec(ctx, `
 			INSERT INTO jobs (id, user_id, kind, status, stage, attempt, max_attempts, lease_until, progress, payload_json, result_json, error_code, error_message, request_id, created_at, updated_at)
 			VALUES (?, ?, ?, 'queued', 'queued', 0, 5, NULL, 0, ?, '{}', '', '', ?, ?, ?)
 		`, jobID, userID, kind, string(raw), requestID, now, now); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `
+		return "", err
+	}
+	_, err = tx.Exec(ctx, `
 			INSERT INTO outbox_events (id, event_type, aggregate_id, payload_json, published_at, created_at)
 			VALUES (?, 'job.enqueued', ?, ?, NULL, ?)
 		`, "evt-"+uuid.NewString(), jobID, string(raw), now)
-		return err
-	})
-	if err != nil {
-		return "", err
+	return jobID, err
+}
+
+// NotifyChange broadcasts a committed administrative change.
+func (r *Runner) NotifyChange(ctx context.Context, id string, cancel bool) {
+	if cancel {
+		r.cancelRunning(id)
+	} else {
+		r.signal()
 	}
-	r.signal()
-	return jobID, nil
+	r.broadcastJob(ctx, id)
 }
 
 type jobRow struct {
@@ -173,7 +190,7 @@ func (j *jobRow) toDTO() domain.JobDTO {
 		MaxAttempts:  j.MaxAttempts,
 		Progress:     j.Progress,
 		ErrorCode:    j.ErrorCode,
-		ErrorMessage: j.ErrorMessage,
+		ErrorMessage: SanitizeJobErrorMessage(j.ErrorMessage),
 		RequestID:    j.RequestID,
 		CreatedAt:    j.CreatedAt,
 		UpdatedAt:    j.UpdatedAt,
@@ -181,13 +198,13 @@ func (j *jobRow) toDTO() domain.JobDTO {
 	if strings.TrimSpace(j.PayloadJSON) != "" {
 		var p map[string]any
 		if json.Unmarshal([]byte(j.PayloadJSON), &p) == nil {
-			dto.Payload = p
+			dto.Payload = db.RedactDetails(p)
 		}
 	}
 	if strings.TrimSpace(j.ResultJSON) != "" {
 		var res map[string]any
 		if json.Unmarshal([]byte(j.ResultJSON), &res) == nil && len(res) > 0 {
-			dto.Result = res
+			dto.Result = db.RedactDetails(res)
 		}
 	}
 	return dto
@@ -263,7 +280,7 @@ func (r *Runner) runSweep(ctx context.Context) {
 		r.logger.Warn("periodic upload cleanup failed", "error", err)
 	}
 	if err := r.handlePurgeObjects(ctx, map[string]any{}); err != nil {
-		r.logger.Warn("periodic object purge failed", "error", err)
+		r.logger.Warn("periodic object purge failed")
 	}
 }
 
@@ -401,7 +418,7 @@ func (r *Runner) executeJob(parent context.Context, job *jobRow) {
 	}
 
 	// Canceled/reclaimed jobs must not be overwritten by a late error/result.
-	msg := sanitizeJobErrorMessage(err.Error())
+	msg := SanitizeJobErrorMessage(err.Error())
 	if job.Attempt < job.MaxAttempts {
 		res, uerr := r.db.Exec(context.WithoutCancel(ctx), `
 			UPDATE jobs SET status = 'queued', stage = 'failed', lease_until = NULL,
@@ -429,20 +446,24 @@ func (r *Runner) executeJob(parent context.Context, job *jobRow) {
 }
 
 var (
-	jobErrBearerRe  = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+`)
-	jobErrSecretRe  = regexp.MustCompile(`(?i)\b(access_token|refresh_token|id_token|client_secret|token|code|state|verifier|signature|sig)=([^&\s"'<>]+)`)
-	jobErrWinPathRe = regexp.MustCompile(`[A-Za-z]:\\[^\s"'<>]+`)
-	jobErrUnixPath  = regexp.MustCompile(`(^|[\s("'])/[^\s"'<>]+`)
+	jobErrCredentialRe = regexp.MustCompile(`(?i)(password|passwd|cookie|session[_-]?token|secret[_-]?(access[_-]?)?key|access[_-]?key(_id)?|api[_-]?key|extract[_-]?code|authorization|client[_-]?secret|refresh[_-]?token|access[_-]?token|signature)["']?\s*[:=]`)
+	jobErrBearerRe     = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+`)
+	jobErrSecretRe     = regexp.MustCompile(`(?i)\b(password|cookie|secret_key|access_key|extract_code|access_token|refresh_token|id_token|client_secret|token|code|state|verifier|signature|sig)=([^&\s"'<>]+)`)
+	jobErrWinPathRe    = regexp.MustCompile(`[A-Za-z]:\\[^\s"'<>]+`)
+	jobErrUnixPath     = regexp.MustCompile(`(^|[\s("'])/[^\s"'<>]+`)
 )
 
-// sanitizeJobErrorMessage keeps a bounded, operator-safe error summary without
+// SanitizeJobErrorMessage keeps a bounded, operator-safe error summary without
 // raw filesystem paths or upstream credential material.
-func sanitizeJobErrorMessage(raw string) string {
+func SanitizeJobErrorMessage(raw string) string {
 	msg := strings.TrimSpace(raw)
 	msg = jobErrBearerRe.ReplaceAllString(msg, "Bearer [redacted]")
 	msg = jobErrSecretRe.ReplaceAllString(msg, "$1=[redacted]")
 	msg = jobErrWinPathRe.ReplaceAllString(msg, "[path]")
 	msg = jobErrUnixPath.ReplaceAllString(msg, "$1[path]")
+	if loc := jobErrCredentialRe.FindStringIndex(msg); loc != nil {
+		msg = msg[:loc[0]] + "[redacted]"
+	}
 	runes := []rune(msg)
 	if len(runes) > 500 {
 		msg = string(runes[:500])

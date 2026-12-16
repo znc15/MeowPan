@@ -5,7 +5,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -17,6 +16,7 @@ import (
 	"github.com/meowpan/server/internal/db"
 	"github.com/meowpan/server/internal/domain"
 	"github.com/meowpan/server/internal/httpwrap"
+	"github.com/meowpan/server/internal/jobs"
 )
 
 // Service implements admin user, group, quota, audit log, and metrics APIs.
@@ -26,6 +26,7 @@ type Service struct {
 	authSvc    domain.AuthService
 	storageReg domain.StorageRegistry
 	metrics    *httpwrap.Metrics
+	runner     *jobs.Runner
 }
 
 // NewService constructs an admin service.
@@ -36,279 +37,60 @@ func NewService(database *db.DB, cfg *config.Config, authSvc domain.AuthService,
 		authSvc:    authSvc,
 		storageReg: storageReg,
 		metrics:    metrics,
+		runner:     jobs.NewRunner(database, storageReg, nil),
 	}
 }
 
-// RegisterRoutes registers admin endpoints with role separation and CSRF on mutations.
+// UseRunner attaches the running worker so cancellations reach its in-flight contexts.
+func (s *Service) UseRunner(r *jobs.Runner) { s.runner = r }
+
 func (s *Service) RegisterRoutes(mux *http.ServeMux) {
-	adminOnly := func(h http.HandlerFunc) http.Handler {
+	secure := func(h http.HandlerFunc) http.Handler {
 		if s.authSvc == nil {
-			return h
-		}
-		return s.authSvc.RequireAuth(s.authSvc.RequireRole(domain.RoleAdmin)(h))
-	}
-	adminCSRF := func(h http.HandlerFunc) http.Handler {
-		if s.authSvc == nil {
-			return h
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				httpwrap.WriteError(w, r, domain.NewAPIError(401, domain.CodeSessionExpired, "请先登录", false))
+			})
 		}
 		return s.authSvc.RequireAuth(s.authSvc.RequireRole(domain.RoleAdmin)(s.authSvc.RequireCSRF(h)))
 	}
-	readOps := func(h http.HandlerFunc) http.Handler {
-		if s.authSvc == nil {
-			return h
-		}
-		return s.authSvc.RequireAuth(s.authSvc.RequireRole(domain.RoleAdmin, domain.RoleOperator)(h))
-	}
-	mux.Handle("GET /api/v1/admin/users", adminOnly(s.handleListUsers))
-	mux.Handle("PATCH /api/v1/admin/users/{id}", adminCSRF(s.handlePatchUser))
-	mux.Handle("POST /api/v1/admin/users/quota-preview", adminCSRF(s.handleQuotaPreview))
-	mux.Handle("POST /api/v1/admin/users/quota-apply", adminCSRF(s.handleQuotaApply))
-	mux.Handle("GET /api/v1/admin/groups", adminOnly(s.handleListGroups))
-	mux.Handle("GET /api/v1/admin/audit-logs", readOps(s.handleAuditLogs))
-	mux.Handle("GET /api/v1/admin/metrics", readOps(s.handleMetrics))
-	mux.Handle("POST /api/v1/admin/policies", adminCSRF(s.handleCreatePolicy))
-	mux.Handle("PATCH /api/v1/admin/policies/{id}", adminCSRF(s.handlePatchPolicy))
-	mux.Handle("DELETE /api/v1/admin/policies/{id}", adminCSRF(s.handleDeletePolicy))
-}
-
-const userSelectColumns = `u.id, u.email, u.name, u.bio, u.avatar_text, u.avatar_bg, u.group_id, COALESCE(g.name, ''),
-	u.role, u.status, u.two_fa_enabled, u.quota_limit_bytes, u.quota_used_bytes, u.quota_reserved_bytes,
-	u.preferences_json, u.last_ip, u.created_at, u.updated_at`
-
-func scanUser(scanner interface{ Scan(dest ...any) error }) (*domain.User, error) {
-	var u domain.User
-	var groupName, prefsJSON string
-	var twoFA int
-	var quotaLimit, quotaUsed, quotaReserved int64
-	err := scanner.Scan(
-		&u.ID, &u.Email, &u.Name, &u.Bio, &u.AvatarText, &u.AvatarBg, &u.GroupID, &groupName,
-		&u.Role, &u.Status, &twoFA, &quotaLimit, &quotaUsed, &quotaReserved,
-		&prefsJSON, &u.LastIP, &u.CreatedAt, &u.UpdatedAt,
-	)
-	if err != nil {
-		return nil, err
-	}
-	u.GroupName = groupName
-	u.TwoFAEnabled = twoFA != 0
-	u.QuotaLimitBytes = domain.FormatBytesString(quotaLimit)
-	u.QuotaUsedBytes = domain.FormatBytesString(quotaUsed)
-	u.QuotaReservedBytes = domain.FormatBytesString(quotaReserved)
-	u.Preferences = map[string]any{}
-	if strings.TrimSpace(prefsJSON) != "" {
-		_ = json.Unmarshal([]byte(prefsJSON), &u.Preferences)
-	}
-	return &u, nil
-}
-
-func (s *Service) loadUserDTO(ctx context.Context, id string) (*domain.User, error) {
-	row := s.db.QueryRow(ctx, `
-		SELECT `+userSelectColumns+`
-		FROM users u LEFT JOIN groups g ON g.id = u.group_id
-		WHERE u.id = ?
-	`, id)
-	return scanUser(row)
-}
-
-func (s *Service) handleListUsers(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.db.Query(r.Context(), `
-		SELECT `+userSelectColumns+`
-		FROM users u LEFT JOIN groups g ON g.id = u.group_id
-		ORDER BY u.created_at ASC, u.id ASC
-	`)
-	if err != nil {
-		httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "读取用户列表失败", true))
-		return
-	}
-	defer rows.Close()
-	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
-	roleFilter := strings.TrimSpace(r.URL.Query().Get("role"))
-	statusFilter := strings.TrimSpace(r.URL.Query().Get("status"))
-	groupFilter := strings.TrimSpace(r.URL.Query().Get("group_id"))
-	out := make([]domain.User, 0)
-	for rows.Next() {
-		u, err := scanUser(rows)
-		if err != nil {
-			httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "读取用户列表失败", true))
-			return
-		}
-		if q != "" && !strings.Contains(strings.ToLower(u.Email), q) && !strings.Contains(strings.ToLower(u.Name), q) {
-			continue
-		}
-		if roleFilter != "" && u.Role != roleFilter {
-			continue
-		}
-		if statusFilter != "" && u.Status != statusFilter {
-			continue
-		}
-		if groupFilter != "" && u.GroupID != groupFilter {
-			continue
-		}
-		out = append(out, *u)
-	}
-	httpwrap.WriteJSON(w, r, http.StatusOK, out)
-}
-
-func (s *Service) handlePatchUser(w http.ResponseWriter, r *http.Request) {
-	principal := domain.PrincipalFromContext(r.Context())
-	targetID := r.PathValue("id")
-	if targetID == "" {
-		httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusBadRequest, domain.CodeInvalidArgument, "缺少用户 ID", false))
-		return
-	}
-	var req struct {
-		Role    *string `json:"role"`
-		Status  *string `json:"status"`
-		GroupID *string `json:"group_id"`
-	}
-	if apiErr := httpwrap.DecodeJSON(r, &req); apiErr != nil {
-		httpwrap.WriteError(w, r, apiErr)
-		return
-	}
-	if req.Role == nil && req.Status == nil && req.GroupID == nil {
-		httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusBadRequest, domain.CodeInvalidArgument, "未提供可更新字段", false))
-		return
-	}
-	target, err := s.loadUserDTO(r.Context(), targetID)
-	if err == sql.ErrNoRows {
-		httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusNotFound, domain.CodeResourceNotFound, "用户不存在", false))
-		return
-	}
-	if err != nil {
-		httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "读取用户失败", true))
-		return
-	}
-	updates := []string{}
-	args := []any{}
-	changed := map[string]any{}
-	newRole := target.Role
-	newStatus := target.Status
-	if req.Role != nil {
-		role := strings.TrimSpace(*req.Role)
-		if role != domain.RoleUser && role != domain.RoleOperator && role != domain.RoleAdmin {
-			apiErr := domain.NewAPIError(http.StatusBadRequest, domain.CodeInvalidArgument, "无效的角色", false)
-			apiErr.FieldErrors = map[string]string{"role": "角色必须是 user、operator 或 admin"}
-			httpwrap.WriteError(w, r, apiErr)
-			return
-		}
-		newRole = role
-		updates = append(updates, "role = ?")
-		args = append(args, role)
-		changed["role"] = map[string]any{"old": target.Role, "new": role}
-	}
-	if req.Status != nil {
-		status := strings.TrimSpace(*req.Status)
-		if status != "active" && status != "disabled" {
-			apiErr := domain.NewAPIError(http.StatusBadRequest, domain.CodeInvalidArgument, "无效的账户状态", false)
-			apiErr.FieldErrors = map[string]string{"status": "状态必须是 active 或 disabled"}
-			httpwrap.WriteError(w, r, apiErr)
-			return
-		}
-		newStatus = status
-		updates = append(updates, "status = ?")
-		args = append(args, status)
-		changed["status"] = map[string]any{"old": target.Status, "new": status}
-	}
-	if req.GroupID != nil {
-		groupID := strings.TrimSpace(*req.GroupID)
-		var exists int
-		err := s.db.QueryRow(r.Context(), `SELECT COUNT(*) FROM groups WHERE id = ?`, groupID).Scan(&exists)
-		if err != nil || exists == 0 {
-			apiErr := domain.NewAPIError(http.StatusBadRequest, domain.CodeInvalidArgument, "用户组不存在", false)
-			apiErr.FieldErrors = map[string]string{"group_id": "用户组不存在"}
-			httpwrap.WriteError(w, r, apiErr)
-			return
-		}
-		updates = append(updates, "group_id = ?")
-		args = append(args, groupID)
-		changed["group_id"] = map[string]any{"old": target.GroupID, "new": groupID}
-	}
-	if principal != nil && target.ID == principal.UserID {
-		if newStatus != "active" {
-			httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusBadRequest, domain.CodeInvalidArgument, "不能禁用当前登录的管理员账户", false))
-			return
-		}
-		if newRole != domain.RoleAdmin {
-			httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusBadRequest, domain.CodeInvalidArgument, "不能降级当前登录的管理员账户", false))
-			return
-		}
-	}
-	nowStr := domain.NowUTC()
-	updates = append(updates, "updated_at = ?")
-	args = append(args, nowStr, target.ID)
-	disabling := req.Status != nil && newStatus == "disabled"
-	var errLastActiveAdmin = errors.New("last active admin")
-	err = s.db.WithTx(r.Context(), func(tx *db.Tx) error {
-		var currentRole, currentStatus string
-		if err := tx.QueryRow(r.Context(), `SELECT role, status FROM users WHERE id = ?`, target.ID).Scan(&currentRole, &currentStatus); err != nil {
-			return err
-		}
-		desiredRole := currentRole
-		if req.Role != nil {
-			desiredRole = newRole
-		}
-		desiredStatus := currentStatus
-		if req.Status != nil {
-			desiredStatus = newStatus
-		}
-		// Last-active-admin guard and the UPDATE share one transaction so two
-		// concurrent demotions/disables cannot both observe another admin.
-		if currentRole == domain.RoleAdmin && currentStatus == "active" && (desiredRole != domain.RoleAdmin || desiredStatus != "active") {
-			var otherAdmins int
-			if err := tx.QueryRow(r.Context(), `SELECT COUNT(*) FROM users WHERE role = 'admin' AND status = 'active' AND id <> ?`, target.ID).Scan(&otherAdmins); err != nil {
-				return err
-			}
-			if otherAdmins == 0 {
-				return errLastActiveAdmin
-			}
-		}
-		if _, err := tx.Exec(r.Context(), `UPDATE users SET `+strings.Join(updates, ", ")+` WHERE id = ?`, args...); err != nil {
-			return err
-		}
-		if disabling {
-			if _, err := tx.Exec(r.Context(), `
-				UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL
-			`, nowStr, target.ID); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		if errors.Is(err, errLastActiveAdmin) {
-			httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusBadRequest, domain.CodeInvalidArgument, "至少需要保留一个可用的管理员账户", false))
-			return
-		}
-		if errors.Is(err, sql.ErrNoRows) {
-			httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusNotFound, domain.CodeResourceNotFound, "用户不存在", false))
-			return
-		}
-		httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "更新用户失败", true))
-		return
-	}
-	actorID, actorRole := "", ""
-	if principal != nil {
-		actorID = principal.UserID
-		actorRole = principal.Role
-	}
-	details := map[string]any{"changed": changed, "sessions_revoked": disabling}
-	s.db.RecordAudit(r.Context(), domain.AuditEventDTO{
-		Level:      "info",
-		Service:    "admin",
-		Action:     "admin.user.update",
-		ActorID:    actorID,
-		ActorRole:  actorRole,
-		TargetType: "user",
-		TargetID:   target.ID,
-		RequestID:  httpwrap.RequestID(r.Context()),
-		TraceID:    httpwrap.TraceID(r.Context()),
-		Details:    details,
-	})
-	updated, err := s.loadUserDTO(r.Context(), target.ID)
-	if err != nil {
-		httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "读取更新后的用户失败", true))
-		return
-	}
-	httpwrap.WriteJSON(w, r, http.StatusOK, updated)
+	mux.Handle("GET /api/v1/admin/overview", secure(respond(200, s.overview)))
+	mux.Handle("GET /api/v1/admin/users", secure(respond(200, s.listUsers)))
+	mux.Handle("POST /api/v1/admin/users", secure(respond(201, s.createUser)))
+	mux.Handle("PATCH /api/v1/admin/users/{id}", secure(respond(200, s.updateUser)))
+	mux.Handle("DELETE /api/v1/admin/users/{id}", secure(respond(204, s.deleteUser)))
+	mux.Handle("POST /api/v1/admin/users/{id}/reset-password", secure(respond(204, s.resetPassword)))
+	mux.Handle("POST /api/v1/admin/users/quota-preview", secure(s.handleQuotaPreview))
+	mux.Handle("POST /api/v1/admin/users/quota-apply", secure(s.handleQuotaApply))
+	mux.Handle("GET /api/v1/admin/groups", secure(respond(200, s.listGroups)))
+	mux.Handle("POST /api/v1/admin/groups", secure(respond(201, s.createGroup)))
+	mux.Handle("PATCH /api/v1/admin/groups/{id}", secure(respond(200, s.updateGroup)))
+	mux.Handle("DELETE /api/v1/admin/groups/{id}", secure(respond(204, s.deleteGroup)))
+	mux.Handle("GET /api/v1/admin/policies", secure(respond(200, s.listPolicies)))
+	mux.Handle("POST /api/v1/admin/policies", secure(respond(201, s.createPolicy)))
+	mux.Handle("PATCH /api/v1/admin/policies/{id}", secure(respond(200, s.updatePolicy)))
+	mux.Handle("DELETE /api/v1/admin/policies/{id}", secure(respond(204, s.deletePolicy)))
+	mux.Handle("POST /api/v1/admin/policies/{id}/probe", secure(respond(200, s.probePolicy)))
+	mux.Handle("GET /api/v1/admin/files", secure(respond(200, s.listFiles)))
+	mux.Handle("GET /api/v1/admin/files/{id}", secure(respond(200, s.getFile)))
+	mux.Handle("PATCH /api/v1/admin/files/{id}", secure(respond(200, s.updateFile)))
+	mux.Handle("DELETE /api/v1/admin/files/{id}", secure(respond(204, s.deleteFile)))
+	mux.Handle("GET /api/v1/admin/shares", secure(respond(200, s.listShares)))
+	mux.Handle("GET /api/v1/admin/shares/{id}", secure(respond(200, s.getShare)))
+	mux.Handle("PATCH /api/v1/admin/shares/{id}", secure(respond(200, s.updateShare)))
+	mux.Handle("DELETE /api/v1/admin/shares/{id}", secure(respond(204, s.deleteShare)))
+	mux.Handle("GET /api/v1/admin/trash", secure(respond(200, s.listTrash)))
+	mux.Handle("POST /api/v1/admin/trash/{id}/restore", secure(respond(200, s.restoreTrash)))
+	mux.Handle("DELETE /api/v1/admin/trash/{id}", secure(respond(204, s.purgeTrash)))
+	mux.Handle("POST /api/v1/admin/trash/purge-expired", secure(respond(200, s.purgeExpired)))
+	mux.Handle("GET /api/v1/admin/settings", secure(respond(200, s.getSettings)))
+	mux.Handle("PATCH /api/v1/admin/settings", secure(respond(200, s.updateSettings)))
+	mux.Handle("GET /api/v1/admin/oauth-providers", secure(respond(200, s.listProviders)))
+	mux.Handle("PATCH /api/v1/admin/oauth-providers/{provider_key}", secure(respond(200, s.updateProvider)))
+	mux.Handle("GET /api/v1/admin/jobs", secure(respond(200, s.listJobs)))
+	mux.Handle("POST /api/v1/admin/jobs/{id}/retry", secure(respond(200, s.retryJob)))
+	mux.Handle("POST /api/v1/admin/jobs/{id}/cancel", secure(respond(200, s.cancelJob)))
+	mux.Handle("GET /api/v1/admin/audit-logs", secure(s.handleAuditLogs))
+	mux.Handle("GET /api/v1/admin/metrics", secure(s.handleMetrics))
 }
 
 type quotaChangeRequest struct {
@@ -421,6 +203,10 @@ func (s *Service) handleQuotaPreview(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, apiErr)
 		return
 	}
+	if err := s.mutate(r, "quota.preview", "users", "", func(tx *db.Tx) error { return nil }); err != nil {
+		writeError(w, r, err)
+		return
+	}
 	httpwrap.WriteJSON(w, r, http.StatusOK, struct {
 		ImpactedCount int                `json:"impacted_count"`
 		Items         []quotaPreviewItem `json:"items"`
@@ -433,11 +219,10 @@ func (s *Service) handleQuotaApply(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, apiErr)
 		return
 	}
-	principal := domain.PrincipalFromContext(r.Context())
 	nowStr := domain.NowUTC()
 	items := make([]quotaPreviewItem, 0, len(req.UserIDs))
 	updated := 0
-	err := s.db.WithTx(r.Context(), func(tx *db.Tx) error {
+	err := s.mutate(r, "quota.apply", "users", strings.Join(req.UserIDs, ","), func(tx *db.Tx) error {
 		for _, uid := range req.UserIDs {
 			var id, email, name string
 			var oldLimit, used int64
@@ -468,76 +253,14 @@ func (s *Service) handleQuotaApply(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
-		httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "批量调整配额失败", true))
+		writeError(w, r, err)
 		return
 	}
-	actorID, actorRole := "", ""
-	if principal != nil {
-		actorID = principal.UserID
-		actorRole = principal.Role
-	}
-	s.db.RecordAudit(r.Context(), domain.AuditEventDTO{
-		Level:      "info",
-		Service:    "admin",
-		Action:     "admin.quota.apply",
-		ActorID:    actorID,
-		ActorRole:  actorRole,
-		TargetType: "users",
-		TargetID:   strings.Join(req.UserIDs, ","),
-		RequestID:  httpwrap.RequestID(r.Context()),
-		TraceID:    httpwrap.TraceID(r.Context()),
-		Details: map[string]any{
-			"user_ids":              req.UserIDs,
-			"impacted_count":        len(items),
-			"updated":               updated,
-			"new_quota_limit_bytes": domain.FormatBytesString(newQuota),
-		},
-	})
 	httpwrap.WriteJSON(w, r, http.StatusOK, struct {
 		Updated       int                `json:"updated"`
 		ImpactedCount int                `json:"impacted_count"`
 		Items         []quotaPreviewItem `json:"items"`
 	}{Updated: updated, ImpactedCount: len(items), Items: items})
-}
-
-func (s *Service) handleListGroups(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.db.Query(r.Context(), `
-		SELECT g.id, g.name, g.default_policy_id, g.quota_limit_bytes, g.max_file_size_bytes,
-		       g.trash_retention_days, g.share_enabled, g.created_at,
-		       (SELECT COUNT(*) FROM users u WHERE u.group_id = g.id)
-		FROM groups g ORDER BY g.id ASC
-	`)
-	if err != nil {
-		httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "读取用户组失败", true))
-		return
-	}
-	defer rows.Close()
-	type groupDTO struct {
-		ID                 string `json:"id"`
-		Name               string `json:"name"`
-		DefaultPolicyID    string `json:"default_policy_id"`
-		QuotaLimitBytes    string `json:"quota_limit_bytes"`
-		MaxFileSizeBytes   string `json:"max_file_size_bytes"`
-		TrashRetentionDays int    `json:"trash_retention_days"`
-		ShareEnabled       bool   `json:"share_enabled"`
-		MemberCount        int    `json:"member_count"`
-		CreatedAt          string `json:"created_at"`
-	}
-	out := make([]groupDTO, 0)
-	for rows.Next() {
-		var g groupDTO
-		var quota, maxFile int64
-		var shareEnabled int
-		if err := rows.Scan(&g.ID, &g.Name, &g.DefaultPolicyID, &quota, &maxFile, &g.TrashRetentionDays, &shareEnabled, &g.CreatedAt, &g.MemberCount); err != nil {
-			httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "读取用户组失败", true))
-			return
-		}
-		g.QuotaLimitBytes = domain.FormatBytesString(quota)
-		g.MaxFileSizeBytes = domain.FormatBytesString(maxFile)
-		g.ShareEnabled = shareEnabled != 0
-		out = append(out, g)
-	}
-	httpwrap.WriteJSON(w, r, http.StatusOK, out)
 }
 
 func parseSince(raw string, now time.Time) (time.Time, string, bool) {
@@ -644,6 +367,7 @@ func (s *Service) handleAuditLogs(w http.ResponseWriter, r *http.Request) {
 		ev.Details = map[string]any{}
 		if strings.TrimSpace(detailsJSON) != "" {
 			_ = json.Unmarshal([]byte(detailsJSON), &ev.Details)
+			ev.Details = db.RedactDetails(ev.Details)
 		}
 		occ, ok := parseTimeValue(ev.OccurredAt)
 		if !ok || occ.Before(since) {

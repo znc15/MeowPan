@@ -77,6 +77,7 @@ func BuildApp(ctx context.Context, cfg *config.Config, openapiPath string) (*Ser
 	trashSvc := trash.NewService(database, cfg, authSvc, storageReg, jobRunner)
 	adminSvc := admin.NewService(database, cfg, authSvc, storageReg, metrics)
 
+	adminSvc.UseRunner(jobRunner)
 	jobRunner.RegisterHandler("revoke_drive_token", driveSvc.HandleRevokeJob)
 
 	mux := http.NewServeMux()
@@ -115,14 +116,42 @@ func BuildApp(ctx context.Context, cfg *config.Config, openapiPath string) (*Ser
 
 	// Bootstrap endpoint (site feature flags, needs_setup first-admin signal, OAuth providers, optional session)
 	mux.Handle("GET /api/v1/bootstrap", authSvc.OptionalAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		providers := loadOAuthProviders(r.Context(), database)
+		st, err := db.Settings(r.Context(), database, cfg)
+		if err != nil {
+			httpwrap.WriteError(w, r, nil)
+			return
+		}
+		uid := ""
+		if p := domain.PrincipalFromContext(r.Context()); p != nil {
+			uid = p.UserID
+		}
+		providers, err := db.PublicProviders(r.Context(), database, cfg, uid)
+		if err != nil {
+			httpwrap.WriteError(w, r, nil)
+			return
+		}
+		features := cfg.Features
+		features.RegistrationEnabled = st.RegistrationEnabled
+		features.DriveEnabled = st.DriveEnabled
+		features.PublicShareEnabled = st.PublicShareEnabled
+		features.OfflineEnabled = st.OfflineEnabled
+		if uid != "" {
+			var drive, share, offline int
+			if err := database.QueryRow(r.Context(), `SELECT g.drive_enabled,g.share_enabled,g.allow_remote_download FROM users u JOIN groups g ON g.id=u.group_id WHERE u.id=?`, uid).Scan(&drive, &share, &offline); err != nil {
+				httpwrap.WriteError(w, r, nil)
+				return
+			}
+			features.DriveEnabled = features.DriveEnabled && drive == 1
+			features.PublicShareEnabled = features.PublicShareEnabled && share == 1
+			features.OfflineEnabled = features.OfflineEnabled && offline == 1
+		}
 		var userCount int
 		_ = database.QueryRow(r.Context(), `SELECT COUNT(*) FROM users`).Scan(&userCount)
 		resp := map[string]any{
-			"brand":           "MeowPan",
+			"brand": st.SiteName, "site_subtitle": st.SiteSubtitle, "site_announcement": st.SiteAnnouncement,
 			"needs_setup":     userCount == 0,
 			"web_mode":        cfg.WebMode,
-			"features":        cfg.Features,
+			"features":        features,
 			"oauth_providers": providers,
 			"authenticated":   false,
 		}
@@ -173,33 +202,6 @@ func BuildApp(ctx context.Context, cfg *config.Config, openapiPath string) (*Ser
 		JobRunner: jobRunner,
 		Metrics:   metrics,
 	}, nil
-}
-
-func loadOAuthProviders(ctx context.Context, database *db.DB) []map[string]any {
-	rows, err := database.Query(ctx, `
-		SELECT provider_key, display_name, purpose, protocol, enabled
-		FROM oauth_providers
-		ORDER BY provider_key ASC
-	`)
-	if err != nil {
-		return []map[string]any{}
-	}
-	defer func() { _ = rows.Close() }()
-	out := make([]map[string]any, 0, 8)
-	for rows.Next() {
-		var key, name, purpose, protocol string
-		var enabled int
-		if scanErr := rows.Scan(&key, &name, &purpose, &protocol, &enabled); scanErr == nil {
-			out = append(out, map[string]any{
-				"provider_key": key,
-				"display_name": name,
-				"purpose":      purpose,
-				"protocol":     protocol,
-				"enabled":      enabled == 1,
-			})
-		}
-	}
-	return out
 }
 
 func readOpenAPISpec(explicitPath string) ([]byte, error) {

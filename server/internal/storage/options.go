@@ -27,7 +27,7 @@ func normalizeOptionKey(key string) string {
 func IsSecretOptionKey(key string) bool {
 	k := normalizeOptionKey(key)
 	switch k {
-	case "access_key", "access_key_id", "accesskey", "accesskeyid",
+	case "api_key", "apikey", "secret_ref", "extract_code", "access_key", "access_key_id", "accesskey", "accesskeyid",
 		"secret_key", "secret_access_key", "secretkey", "secretaccesskey",
 		"secret", "signing_secret", "signingsecret", "signing_key", "signingkey", "private_key", "privatekey",
 		"token", "access_token", "accesstoken", "refresh_token", "refreshtoken", "bearer_token", "bearertoken",
@@ -46,6 +46,14 @@ func IsSecretOptionKey(key string) bool {
 	return false
 }
 
+// SafeEndpoint omits legacy URLs that carry inline credentials or signed queries.
+func SafeEndpoint(value string) string {
+	if strings.ContainsAny(value, "?#") || strings.Contains(value, "@") {
+		return ""
+	}
+	return value
+}
+
 // SanitizeOptions returns a deep copy of options with secret keys removed.
 func SanitizeOptions(opts map[string]any) map[string]any {
 	if len(opts) == 0 {
@@ -57,22 +65,21 @@ func SanitizeOptions(opts map[string]any) map[string]any {
 			continue
 		}
 		switch tv := v.(type) {
+		case string:
+			if strings.HasPrefix(tv, encryptedOptionPrefix) {
+				continue
+			}
+			if (strings.Contains(tv, "://") || strings.Contains(normalizeOptionKey(k), "endpoint") || strings.HasSuffix(normalizeOptionKey(k), "_url")) && SafeEndpoint(tv) == "" {
+				continue
+			}
+			out[k] = tv
 		case map[string]any:
 			cleaned := SanitizeOptions(tv)
 			if cleaned != nil {
 				out[k] = cleaned
 			}
 		case []any:
-			cleaned := make([]any, 0, len(tv))
-			for _, item := range tv {
-				if m, ok := item.(map[string]any); ok {
-					if cm := SanitizeOptions(m); cm != nil {
-						cleaned = append(cleaned, cm)
-					}
-					continue
-				}
-				cleaned = append(cleaned, item)
-			}
+			cleaned := sanitizeArray(tv)
 			if len(cleaned) > 0 {
 				out[k] = cleaned
 			}
@@ -84,6 +91,27 @@ func SanitizeOptions(opts map[string]any) map[string]any {
 		return nil
 	}
 	return out
+}
+
+func sanitizeArray(input []any) []any {
+	cleaned := make([]any, 0, len(input))
+	for _, v := range input {
+		switch t := v.(type) {
+		case map[string]any:
+			if safe := SanitizeOptions(t); safe != nil {
+				cleaned = append(cleaned, safe)
+			}
+		case []any:
+			cleaned = append(cleaned, sanitizeArray(t))
+		case string:
+			if !strings.HasPrefix(t, encryptedOptionPrefix) && (!strings.Contains(t, "://") || SafeEndpoint(t) != "") {
+				cleaned = append(cleaned, t)
+			}
+		default:
+			cleaned = append(cleaned, v)
+		}
+	}
+	return cleaned
 }
 
 // EncryptOptionSecrets returns a deep copy of options with secret string values

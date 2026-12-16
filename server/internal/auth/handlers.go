@@ -114,7 +114,11 @@ func (s *Service) handleRegister(w http.ResponseWriter, r *http.Request) {
 		if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM users`).Scan(&totalUsers); err != nil {
 			return err
 		}
-		if totalUsers > 0 && !s.cfg.Features.RegistrationEnabled {
+		st, err := db.Settings(ctx, tx, s.cfg)
+		if err != nil {
+			return err
+		}
+		if totalUsers > 0 && !st.RegistrationEnabled {
 			return domain.NewAPIError(http.StatusForbidden, domain.CodePermissionDenied, "当前未开放注册", false)
 		}
 		var count int
@@ -126,7 +130,7 @@ func (s *Service) handleRegister(w http.ResponseWriter, r *http.Request) {
 		}
 		isFirstAdmin = totalUsers == 0
 		role := domain.RoleUser
-		groupID := "grp-user"
+		groupID := st.DefaultGroupID
 		quotaLimit := int64(50) * 1000 * 1000 * 1000
 		if isFirstAdmin {
 			role = domain.RoleAdmin
@@ -141,7 +145,7 @@ func (s *Service) handleRegister(w http.ResponseWriter, r *http.Request) {
 		} else {
 			quotaLimit = groupQuota
 		}
-		_, err := tx.Exec(ctx, `
+		_, err = tx.Exec(ctx, `
 			INSERT INTO users (id, email, name, bio, avatar_text, avatar_bg, password_hash, group_id, role, status, two_fa_enabled, quota_limit_bytes, quota_used_bytes, quota_reserved_bytes, preferences_json, last_ip, created_at, updated_at)
 			VALUES (?, ?, ?, '', ?, '#0B57D0', ?, ?, ?, 'active', 0, ?, 0, 0, '{}', ?, ?, ?)
 		`, userID, email, name, avatarText, passwordHash, groupID, role, quotaLimit, ipMasked, nowStr, nowStr)
@@ -248,9 +252,9 @@ func (s *Service) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sessionID, csrfToken, err := s.CreateSessionForUser(ctx, w, r, userID, req.RememberMe)
+	sessionID, csrfToken, err := s.createSession(ctx, w, r, userID, req.RememberMe, passwordHash)
 	if err != nil {
-		httpwrap.WriteError(w, r, internalError())
+		httpwrap.WriteError(w, r, apiErrorFrom(err))
 		return
 	}
 	user, apiErr := s.GetUserByID(ctx, userID)
@@ -364,6 +368,11 @@ func (s *Service) handleMePatch(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Preferences != nil {
 		hasPrefs = true
+		for key, value := range req.Preferences {
+			if !validPreference(key, value) {
+				fieldErrs["preferences."+key] = "不支持的偏好设置或取值"
+			}
+		}
 		raw, err := json.Marshal(req.Preferences)
 		if err != nil {
 			fieldErrs["preferences"] = "偏好设置格式无效"
@@ -386,9 +395,8 @@ func (s *Service) handleMePatch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	passwordChanged := false
-	newHash := ""
+	newHash, currentHash := "", ""
 	if passwordReq {
-		var currentHash string
 		err := s.database.QueryRow(ctx, `SELECT password_hash FROM users WHERE id = ?`, p.UserID).Scan(&currentHash)
 		if errors.Is(err, sql.ErrNoRows) {
 			httpwrap.WriteError(w, r, sessionExpiredError())
@@ -430,7 +438,12 @@ func (s *Service) handleMePatch(w http.ResponseWriter, r *http.Request) {
 		profileFields = append(profileFields, "avatar_bg")
 	}
 	if hasPrefs {
-		setClauses = append(setClauses, "preferences_json = ?")
+		// Merge on the database row to avoid losing another browser's concurrent changes.
+		expr := "preferences_json = json_patch(preferences_json, ?)"
+		if s.database.Dialect == db.DialectPostgres {
+			expr = "preferences_json = (preferences_json::jsonb || ?::jsonb)::text"
+		}
+		setClauses = append(setClauses, expr)
 		args = append(args, prefsJSON)
 		profileFields = append(profileFields, "preferences")
 	}
@@ -443,6 +456,10 @@ func (s *Service) handleMePatch(w http.ResponseWriter, r *http.Request) {
 		setClauses = append(setClauses, "updated_at = ?")
 		args = append(args, nowStr, p.UserID)
 		query := "UPDATE users SET " + strings.Join(setClauses, ", ") + " WHERE id = ?"
+		if passwordChanged {
+			query += " AND password_hash=?"
+			args = append(args, currentHash)
+		}
 		err := s.database.WithTx(ctx, func(tx *db.Tx) error {
 			res, err := tx.Exec(ctx, query, args...)
 			if err != nil {
@@ -632,4 +649,29 @@ func (s *Service) handleIdentityDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	s.recordAudit(r, "auth.identity_unlink", p.UserID, p.Role, "identity", identityID, nil)
 	httpwrap.WriteNoContent(w, r)
+}
+
+func validPreference(key string, v any) bool {
+	text, isString := v.(string)
+	switch key {
+	case "theme":
+		return text == "dark" || text == "light" || text == "system"
+	case "seed", "shape", "density", "locale":
+		return isString && strings.TrimSpace(text) != "" && len(text) <= 64
+	case "rail_mode", "compact":
+		_, ok := v.(bool)
+		return ok
+	case "notifications":
+		m, ok := v.(map[string]any)
+		if !ok {
+			return false
+		}
+		for _, value := range m {
+			if _, ok := value.(bool); !ok {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }

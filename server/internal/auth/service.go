@@ -237,6 +237,12 @@ func (s *Service) clearSessionCookie(w http.ResponseWriter) {
 
 // CreateSessionForUser revokes any prior cookie session and issues a fresh rotated session.
 func (s *Service) CreateSessionForUser(ctx context.Context, w http.ResponseWriter, r *http.Request, userID string, rememberMe bool) (string, string, error) {
+	return s.createSession(ctx, w, r, userID, rememberMe, "")
+}
+
+// A password login may finish hashing after an administrator resets the password.
+// Recheck under the same user lock as session creation and revocation.
+func (s *Service) createSession(ctx context.Context, w http.ResponseWriter, r *http.Request, userID string, rememberMe bool, verifiedHash string) (string, string, error) {
 	if s == nil || s.database == nil {
 		return "", "", errors.New("auth database not configured")
 	}
@@ -277,15 +283,18 @@ func (s *Service) CreateSessionForUser(ctx context.Context, w http.ResponseWrite
 	sessionID := "ses-" + uuid.NewString()
 
 	err = s.database.WithTx(ctx, func(tx *db.Tx) error {
-		var status string
-		if err := tx.QueryRow(ctx, `SELECT status FROM users WHERE id = ?`, userID).Scan(&status); err != nil {
+		var status, currentHash string
+		if err := tx.QueryRow(ctx, s.forUpdate("SELECT status,password_hash FROM users WHERE id=?"), userID).Scan(&status, &currentHash); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return errors.New("user not found")
 			}
 			return err
 		}
+		if verifiedHash != "" && currentHash != verifiedHash {
+			return invalidCredentialsError()
+		}
 		if status != "active" {
-			return errors.New("user is not active")
+			return invalidCredentialsError()
 		}
 		if priorHash != "" {
 			if _, err := tx.Exec(ctx, `UPDATE sessions SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL`, nowStr, priorHash); err != nil {
@@ -505,13 +514,7 @@ func (s *Service) GetUserByID(ctx context.Context, userID string) (*domain.User,
 	u.QuotaLimitBytes = domain.FormatBytesString(limit)
 	u.QuotaUsedBytes = domain.FormatBytesString(used)
 	u.QuotaReservedBytes = domain.FormatBytesString(reserved)
-	prefs := map[string]any{}
-	if strings.TrimSpace(preferencesJS) != "" {
-		if err := json.Unmarshal([]byte(preferencesJS), &prefs); err != nil || prefs == nil {
-			prefs = map[string]any{}
-		}
-	}
-	u.Preferences = prefs
+	u.Preferences = Preferences(preferencesJS)
 	return &u, nil
 }
 
@@ -543,4 +546,18 @@ func (s *Service) listIdentities(ctx context.Context, userID string) ([]Identity
 		return nil, internalError()
 	}
 	return identities, nil
+}
+
+// Preferences filters legacy data on read; stored keys survive partial updates.
+func Preferences(raw string) map[string]any {
+	var prefs map[string]any
+	if json.Unmarshal([]byte(raw), &prefs) != nil || prefs == nil {
+		return map[string]any{}
+	}
+	for k, v := range prefs {
+		if !validPreference(k, v) {
+			delete(prefs, k)
+		}
+	}
+	return prefs
 }

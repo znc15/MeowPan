@@ -1281,3 +1281,29 @@ func TestQuotaConcurrentReservationRaceAndAccounting(t *testing.T) {
 		t.Fatalf("zero-limit required_bytes = %q, want 5", got)
 	}
 }
+
+func TestPreferenceMergeAndLoginSync(t *testing.T) {
+	env := newTestEnv(t, nil)
+	user := register(t, env, "preferences@test.local", "Test", "valid-password")
+	patch := func(prefs map[string]any, want int) {
+		t.Helper()
+		res := doRequest(t, env.mux, "PATCH", "/api/v1/auth/me", map[string]any{"preferences": prefs}, []*http.Cookie{user.cookie}, map[string]string{"X-CSRF-Token": user.csrf})
+		requireStatus(t, res, want)
+		if want == 400 {
+			requireErrorCode(t, res, domain.CodeInvalidArgument)
+		}
+	}
+	patch(map[string]any{"theme": "system", "density": "compact", "shape": "standard", "seed": "sage", "rail_mode": true, "notifications": map[string]bool{"uploadDone": true}}, 200)
+	patch(map[string]any{"theme": "dark"}, 200)
+	patch(map[string]any{"theme": "auto"}, 400)
+	patch(map[string]any{"role": "admin"}, 400)
+	patch(map[string]any{"rail_mode": "true"}, 400)
+	other, _ := login(t, env, "preferences@test.local", "valid-password", false)
+	requireStatus(t, other, 200)
+	me := doRequest(t, env.mux, "GET", "/api/v1/auth/me", nil, []*http.Cookie{sessionCookie(t, other)}, nil)
+	requireStatus(t, me, 200)
+	prefs := dataMap(t, me)["user"].(map[string]any)["preferences"].(map[string]any)
+	if prefs["theme"] != "dark" || prefs["seed"] != "sage" || prefs["shape"] != "standard" || prefs["density"] != "compact" || prefs["rail_mode"] != true || prefs["notifications"].(map[string]any)["uploadDone"] != true {
+		t.Fatal("preference merge not persisted")
+	}
+}

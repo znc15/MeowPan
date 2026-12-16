@@ -139,7 +139,17 @@ func (s *Service) handleCreateUpload(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, apiErr)
 		return
 	}
-	if totalSize > s.policyMaxFileSize(policyInfo) {
+	st, err := db.Settings(r.Context(), s.database, s.cfg)
+	if err != nil {
+		httpwrap.WriteError(w, r, nil)
+		return
+	}
+	var groupMax int64
+	if err := s.database.QueryRow(r.Context(), `SELECT g.max_file_size_bytes FROM groups g JOIN users u ON u.group_id=g.id WHERE u.id=?`, p.UserID).Scan(&groupMax); err != nil {
+		httpwrap.WriteError(w, r, nil)
+		return
+	}
+	if totalSize > st.MaxUploadBytes || (groupMax > 0 && totalSize > groupMax) || totalSize > s.policyMaxFileSize(policyInfo) {
 		ae := domain.NewAPIError(http.StatusBadRequest, domain.CodeInvalidArgument, "文件大小超过存储策略上限", false)
 		ae.FieldErrors = map[string]string{"total_size_bytes": "超过策略允许的最大文件大小"}
 		httpwrap.WriteError(w, r, ae)
@@ -162,12 +172,9 @@ func (s *Service) handleCreateUpload(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, errStorageUnavailable("初始化分片上传失败"))
 		return
 	}
-	chunkSize := int64(8 * 1024 * 1024)
+	chunkSize := st.DefaultChunkBytes
 	ttl := 24 * time.Hour
 	if s.cfg != nil {
-		if s.cfg.DefaultChunkBytes > 0 {
-			chunkSize = s.cfg.DefaultChunkBytes
-		}
 		if s.cfg.UploadSessionTTL > 0 {
 			ttl = s.cfg.UploadSessionTTL
 		}

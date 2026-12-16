@@ -288,3 +288,100 @@ func TestWiredFullStackCoreJourney(t *testing.T) {
 		t.Fatalf("drive providers catalog status=%d body=%s", resp.StatusCode, body)
 	}
 }
+
+func TestAdminSettingsAcrossRestart(t *testing.T) {
+	cfg := config.Load()
+	cfg.DataDir = t.TempDir()
+	cfg.DatabaseURL = filepath.Join(cfg.DataDir, "console.db")
+	cfg.CookieSecure = false
+	cfg.AdminPasswordExplicit = false
+	cfg.Features.DriveEnabled = true
+	cfg.GoogleLogin.Enabled = true
+	cfg.GoogleLogin.ClientID = "local-test"
+	cfg.GoogleLogin.ClientSecret = "local-secret"
+	start := func() *httptest.Server {
+		app, err := BuildApp(t.Context(), cfg, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ts := httptest.NewServer(app.Handler)
+		t.Cleanup(func() { ts.Close(); app.DB.Close() })
+		return ts
+	}
+	ts := start()
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar}
+	csrf := ""
+	call := func(method, path string, body any, want int) map[string]any {
+		t.Helper()
+		resp, raw := doJSON(t, client, method, ts.URL+"/api/v1/"+path, csrf, body)
+		if resp.StatusCode != want {
+			t.Fatalf("%s %s: got %d want %d", method, path, resp.StatusCode, want)
+		}
+		if strings.Contains(string(raw), "local-secret") {
+			t.Fatalf("%s disclosed credentials", path)
+		}
+		if want >= 400 || want == 204 {
+			return nil
+		}
+		var result struct {
+			Data map[string]any `json:"data"`
+		}
+		if err := json.Unmarshal(raw, &result); err != nil {
+			t.Fatal(err)
+		}
+		return result.Data
+	}
+	admin := map[string]any{"email": "admin@site.test", "name": "Alice", "password": "Admin-Test-Password"}
+	csrf = call("POST", "auth/register", admin, 201)["csrf_token"].(string)
+	call("PATCH", "auth/me", map[string]any{"preferences": map[string]any{"theme": "light"}}, 200)
+	call("POST", "admin/policies", map[string]any{"id": "new-local", "name": "第二存储", "label": "本地", "driver": "local"}, 201)
+	group := call("POST", "admin/groups", map[string]any{"name": "Visitors", "default_policy_id": "new-local", "quota_limit_bytes": "1024"}, 201)
+	settings := map[string]any{"site_name": "云盘", "site_subtitle": "资料", "site_announcement": "欢迎", "registration_enabled": false, "default_group_id": group["id"], "default_policy_id": "new-local", "max_upload_bytes": "20", "default_chunk_bytes": "8", "public_share_enabled": false, "offline_enabled": true, "trash_retention_days": 12}
+	call("PATCH", "admin/settings", settings, 200)
+	call("PATCH", "admin/oauth-providers/webdav_drive", map[string]any{"enabled": false, "display_name": "私有盘", "description": "接入"}, 200)
+	call("PATCH", "admin/oauth-providers/google", map[string]any{"enabled": false}, 200)
+	ts.Close()
+	ts = start()
+	boot := call("GET", "bootstrap", nil, 200)
+	features := boot["features"].(map[string]any)
+	if boot["brand"] != "云盘" || boot["site_subtitle"] != "资料" || boot["site_announcement"] != "欢迎" || features["registration_enabled"] != false || features["offline_enabled"] != true || features["public_share_enabled"] != false {
+		t.Fatal("bootstrap settings")
+	}
+	if boot["user"].(map[string]any)["preferences"].(map[string]any)["theme"] != "light" {
+		t.Fatal("bootstrap preferences")
+	}
+	providers := boot["oauth_providers"].([]any)
+	if len(providers) != 9 {
+		t.Fatal("connector count")
+	}
+	for _, raw := range providers {
+		p := raw.(map[string]any)
+		if p["provider_key"] == "webdav_drive" && (p["enabled"] != false || p["display_name"] != "私有盘" || p["description"] != "接入") {
+			t.Fatal("webdav override")
+		}
+		if p["provider_key"] == "google" && p["enabled"] != false {
+			t.Fatal("login override")
+		}
+	}
+	call("POST", "drive/connections/webdav", map[string]any{}, 403)
+	call("POST", "oauth/google/start", map[string]any{"purpose": "login"}, 400)
+	call("POST", "uploads", map[string]any{"display_name": "too-big", "total_size_bytes": "21"}, 400)
+	up := call("POST", "uploads", map[string]any{"display_name": "small", "total_size_bytes": "12"}, 201)
+	if up["policy_id"] != "new-local" || up["chunk_size_bytes"] != "8" {
+		t.Fatal("upload settings")
+	}
+	call("POST", "shares", map[string]any{"node_id": "x"}, 403)
+	visitor := map[string]any{"email": "visitor@site.test", "password": "Visitor-Test-Password", "name": "V"}
+	call("POST", "auth/register", visitor, 403)
+	call("PATCH", "admin/settings", map[string]any{"registration_enabled": true}, 200)
+	call("DELETE", "admin/groups/"+group["id"].(string), nil, 409)
+	st := call("GET", "admin/settings", nil, 200)
+	if st["site_name"] != "云盘" || st["default_policy_id"] != "new-local" || st["registration_enabled"] != true {
+		t.Fatal("settings merge")
+	}
+	user := call("POST", "auth/register", visitor, 201)["user"].(map[string]any)
+	if user["group_id"] != group["id"] || user["quota_limit_bytes"] != "1024" || user["role"] != "user" {
+		t.Fatal("new user defaults")
+	}
+}

@@ -259,6 +259,13 @@ func (r *Runner) handleStreamJobs(w http.ResponseWriter, req *http.Request) {
 
 // handlePurgeObjects deletes objects whose ref_count has dropped to zero.
 func (r *Runner) handlePurgeObjects(ctx context.Context, payload map[string]any) error {
+	_, err := r.PurgeObjects(ctx, payload)
+	return err
+}
+
+// PurgeObjects returns the number actually removed, including partial success.
+func (r *Runner) PurgeObjects(ctx context.Context, payload map[string]any) (int, error) {
+	removed := 0
 	type objRef struct {
 		ID         string
 		PolicyID   string
@@ -288,56 +295,63 @@ func (r *Runner) handlePurgeObjects(ctx context.Context, payload map[string]any)
 	if len(objectIDs) > 0 {
 		for _, id := range objectIDs {
 			var o objRef
-			err := r.db.QueryRow(ctx, `SELECT id, policy_id, storage_key FROM objects WHERE id = ? AND ref_count <= 0`, id).Scan(&o.ID, &o.PolicyID, &o.StorageKey)
+			err := r.db.QueryRow(ctx, `SELECT id, policy_id, storage_key FROM objects WHERE id = ? AND ref_count <= 0 AND NOT EXISTS(SELECT 1 FROM nodes WHERE object_id=objects.id) AND NOT EXISTS(SELECT 1 FROM node_versions WHERE object_id=objects.id)`, id).Scan(&o.ID, &o.PolicyID, &o.StorageKey)
 			if err == sql.ErrNoRows {
 				continue
 			}
 			if err != nil {
-				return err
+				return removed, err
 			}
 			refs = append(refs, o)
 		}
 	} else {
-		rows, err := r.db.Query(ctx, `SELECT id, policy_id, storage_key FROM objects WHERE ref_count <= 0 ORDER BY created_at ASC LIMIT 500`)
+		rows, err := r.db.Query(ctx, `SELECT id, policy_id, storage_key FROM objects WHERE ref_count <= 0 AND NOT EXISTS(SELECT 1 FROM nodes WHERE object_id=objects.id) AND NOT EXISTS(SELECT 1 FROM node_versions WHERE object_id=objects.id) ORDER BY created_at ASC LIMIT 500`)
 		if err != nil {
-			return err
+			return removed, err
 		}
 		for rows.Next() {
 			var o objRef
 			if err := rows.Scan(&o.ID, &o.PolicyID, &o.StorageKey); err != nil {
 				_ = rows.Close()
-				return err
+				return removed, err
 			}
 			refs = append(refs, o)
 		}
 		if err := rows.Err(); err != nil {
 			_ = rows.Close()
-			return err
+			return removed, err
 		}
 		_ = rows.Close()
 	}
 	if len(refs) == 0 {
-		return nil
+		return removed, nil
 	}
 	if r.storageReg == nil {
-		return errors.New("storage registry unavailable")
+		return removed, errors.New("storage registry unavailable")
 	}
+	var cleanupErr error
 	for _, ref := range refs {
 		driver, _, apiErr := r.storageReg.DriverForPolicy(ctx, ref.PolicyID)
 		if apiErr != nil {
-			return fmt.Errorf("resolve policy %s: %s", ref.PolicyID, apiErr.Code)
+			cleanupErr = fmt.Errorf("resolve policy %s: %s", ref.PolicyID, apiErr.Code)
+			continue
 		}
 		if driver == nil {
-			return fmt.Errorf("storage driver unavailable for policy %s", ref.PolicyID)
+			cleanupErr = fmt.Errorf("storage driver unavailable for policy %s", ref.PolicyID)
+			continue
 		}
 		if err := driver.DeleteObject(ctx, ref.StorageKey); err != nil {
-			return err
+			cleanupErr = errors.New("storage object deletion failed")
+			continue
 		}
-		if _, err := r.db.Exec(ctx, `DELETE FROM objects WHERE id = ? AND ref_count <= 0`, ref.ID); err != nil {
-			return err
+		res, err := r.db.Exec(ctx, `DELETE FROM objects WHERE id = ? AND ref_count <= 0`, ref.ID)
+		if err != nil {
+			return removed, err
 		}
+		n, _ := res.RowsAffected()
+		removed += int(n)
 	}
-	return nil
+	return removed, cleanupErr
 }
 
 // handleCleanupExpiredUploads marks expired open uploads, aborts multipart
@@ -384,7 +398,7 @@ func (r *Runner) handleCleanupExpiredUploads(ctx context.Context, payload map[st
 		if u.DriverUploadID != "" && r.storageReg != nil {
 			if driver, _, apiErr := r.storageReg.DriverForPolicy(ctx, u.PolicyID); apiErr == nil && driver != nil {
 				if err := driver.AbortMultipart(ctx, u.StorageKey, u.DriverUploadID); err != nil {
-					r.logger.Warn("abort multipart failed", "upload_id", u.ID, "error", err)
+					r.logger.Warn("abort multipart failed", "upload_id", u.ID)
 				}
 			}
 		}

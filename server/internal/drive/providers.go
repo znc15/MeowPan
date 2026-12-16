@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"github.com/meowpan/server/internal/db"
 	"io"
 	"mime"
 	"net"
@@ -161,65 +162,65 @@ type driveProviderCatalogEntry struct {
 	Description string `json:"description"`
 }
 
-func (s *Service) providerCatalog() []driveProviderCatalogEntry {
-	enabled := func(key string) bool {
-		if key == providerWebDAV {
-			return true
-		}
-		if s.cfg == nil {
-			return false
-		}
-		switch key {
-		case providerGoogleDrive:
-			return s.cfg.GoogleDrive.Enabled
-		case providerOneDrive:
-			return s.cfg.OneDriveDrive.Enabled
-		case providerDropbox:
-			return s.cfg.DropboxDrive.Enabled
-		case providerBox:
-			return s.cfg.BoxDrive.Enabled
-		case providerYandexDisk:
-			return s.cfg.YandexDrive.Enabled
-		default:
-			return false
-		}
-	}
+func providerCatalog() []driveProviderCatalogEntry {
 	return []driveProviderCatalogEntry{
 		{
 			ProviderKey: providerGoogleDrive, DisplayName: "Google Drive", AuthType: "oauth2",
-			Enabled: enabled(providerGoogleDrive), ScopeLabel: providerScopeLabel(providerGoogleDrive),
+			ScopeLabel:  providerScopeLabel(providerGoogleDrive),
 			Description: "通过 Google Picker 仅访问你明确授权的文件（drive.file）",
 		},
 		{
 			ProviderKey: providerOneDrive, DisplayName: "Microsoft OneDrive", AuthType: "oauth2",
-			Enabled: enabled(providerOneDrive), ScopeLabel: providerScopeLabel(providerOneDrive),
+			ScopeLabel:  providerScopeLabel(providerOneDrive),
 			Description: "连接 Microsoft OneDrive 云端文件与目录",
 		},
 		{
 			ProviderKey: providerDropbox, DisplayName: "Dropbox", AuthType: "oauth2",
-			Enabled: enabled(providerDropbox), ScopeLabel: providerScopeLabel(providerDropbox),
+			ScopeLabel:  providerScopeLabel(providerDropbox),
 			Description: "连接 Dropbox 账户并管理文件",
 		},
 		{
 			ProviderKey: providerBox, DisplayName: "Box", AuthType: "oauth2",
-			Enabled: enabled(providerBox), ScopeLabel: providerScopeLabel(providerBox),
+			ScopeLabel:  providerScopeLabel(providerBox),
 			Description: "连接 Box 企业网盘并管理文件",
 		},
 		{
 			ProviderKey: providerYandexDisk, DisplayName: "Yandex Disk", AuthType: "oauth2",
-			Enabled: enabled(providerYandexDisk), ScopeLabel: providerScopeLabel(providerYandexDisk),
+			ScopeLabel:  providerScopeLabel(providerYandexDisk),
 			Description: "连接 Yandex Disk 网盘并管理文件",
 		},
 		{
 			ProviderKey: providerWebDAV, DisplayName: "WebDAV 个人网盘", AuthType: "webdav",
-			Enabled: enabled(providerWebDAV), ScopeLabel: providerScopeLabel(providerWebDAV),
+			ScopeLabel:  providerScopeLabel(providerWebDAV),
 			Description: "连接坚果云、Nextcloud、Alist 或自建 NAS 等 WebDAV 服务",
 		},
 	}
 }
 
 func (s *Service) handleListProviders(w http.ResponseWriter, r *http.Request) {
-	httpwrap.WriteJSON(w, r, http.StatusOK, s.providerCatalog())
+	user := domain.PrincipalFromContext(r.Context())
+	if user == nil {
+		httpwrap.WriteError(w, r, domain.NewAPIError(401, domain.CodeSessionExpired, "请先登录", false))
+		return
+	}
+	providers, err := db.Providers(r.Context(), s.db, s.cfg, false, user.UserID)
+	if err != nil {
+		httpwrap.WriteError(w, r, nil)
+		return
+	}
+	entries := providerCatalog()
+	for i, entry := range entries {
+		for _, p := range providers {
+			if entry.ProviderKey == p.ProviderKey {
+				entries[i].Enabled = p.Available
+				entries[i].DisplayName = p.DisplayName
+				if p.Description != "" {
+					entries[i].Description = p.Description
+				}
+			}
+		}
+	}
+	httpwrap.WriteJSON(w, r, http.StatusOK, entries)
 }
 
 type createWebDAVRequest struct {
@@ -302,6 +303,15 @@ func (s *Service) handleCreateWebDAVConnection(w http.ResponseWriter, r *http.Re
 		httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusUnauthorized, domain.CodeSessionExpired, "请先登录", false))
 		return
 	}
+	available, err := db.ProviderAvailable(r.Context(), s.db, s.cfg, providerWebDAV, principal.UserID)
+	if err != nil {
+		httpwrap.WriteError(w, r, nil)
+		return
+	}
+	if !available {
+		httpwrap.WriteError(w, r, domain.NewAPIError(403, domain.CodePermissionDenied, "WebDAV 连接已停用", false))
+		return
+	}
 	var req createWebDAVRequest
 	if apiErr := httpwrap.DecodeJSON(r, &req); apiErr != nil {
 		httpwrap.WriteError(w, r, apiErr)
@@ -357,7 +367,7 @@ func (s *Service) handleCreateWebDAVConnection(w http.ResponseWriter, r *http.Re
 
 	var existingID string
 	var oldVersion int
-	err := s.db.QueryRow(r.Context(), `
+	err = s.db.QueryRow(r.Context(), `
 		SELECT id, record_version FROM cloud_connections
 		WHERE user_id = ? AND provider_key = ? AND remote_subject = ?
 	`, principal.UserID, providerWebDAV, remoteSubject).Scan(&existingID, &oldVersion)

@@ -507,6 +507,20 @@ func (s *Service) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, statusErr(http.StatusUnauthorized, domain.CodeSessionExpired, "登录已过期", false))
 		return
 	}
+	st, err := db.Settings(r.Context(), s.database, s.cfg)
+	if err != nil {
+		httpwrap.WriteError(w, r, nil)
+		return
+	}
+	var allowed int
+	if err := s.database.QueryRow(r.Context(), `SELECT g.share_enabled FROM groups g JOIN users u ON u.group_id=g.id WHERE u.id=?`, p.UserID).Scan(&allowed); err != nil {
+		httpwrap.WriteError(w, r, nil)
+		return
+	}
+	if !st.PublicShareEnabled || allowed == 0 {
+		httpwrap.WriteError(w, r, errForbidden("公开分享已关闭，无法创建分享链接"))
+		return
+	}
 	var req struct {
 		NodeID        string `json:"node_id"`
 		Password      string `json:"password"`

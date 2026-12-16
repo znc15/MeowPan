@@ -295,6 +295,11 @@ func WriteError(w http.ResponseWriter, r *http.Request, err *domain.APIError) {
 	if err.RetryAfterSeconds != nil && *err.RetryAfterSeconds > 0 {
 		w.Header().Set("Retry-After", strconv.Itoa(*err.RetryAfterSeconds))
 	}
+	if err.HTTPStatus == http.StatusBadRequest && len(err.FieldErrors) == 0 {
+		copyErr := *err
+		copyErr.FieldErrors = map[string]string{"request": err.Message}
+		err = &copyErr
+	}
 	status := err.HTTPStatus
 	if status == 0 {
 		status = http.StatusInternalServerError

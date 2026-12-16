@@ -103,7 +103,7 @@ func (r *Registry) rowToInfo(row *policyRow) domain.StoragePolicyInfo {
 		Label:            row.Label,
 		Driver:           row.Driver,
 		Region:           row.Region,
-		Endpoint:         row.Endpoint,
+		Endpoint:         SafeEndpoint(row.Endpoint),
 		Bucket:           row.Bucket,
 		Prefix:           row.Prefix,
 		MaxFileSizeBytes: domain.FormatBytesString(row.MaxFileSizeBytes),

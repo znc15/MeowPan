@@ -5,7 +5,8 @@ info:
   description: >
     MeowPan 网盘开放与前端统一契约（Section 4.3）。
     所有响应包含 request_id；字节大小使用十进制整数字符串；时间使用 RFC 3339 UTC；
-    分页使用签名游标（默认 50，上限 100）。
+    普通列表和审计日志使用签名游标。管理端用户、文件、分享、回收站、任务使用 data.items 和页码（默认 1，每页 20，上限 100）。
+    /admin 下所有操作仅限会话角色 admin，写操作还须携带 X-CSRF-Token。
 servers:
   - url: /api/v1
     description: 同源 API 入口
@@ -20,6 +21,7 @@ tags:
   - name: GoogleDrive
   - name: Jobs
   - name: Admin
+    description: 仅管理员，未登录返回 401，普通用户和 operator 返回 403。
 paths:
   /openapi.yaml:
     get:
@@ -40,7 +42,11 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Envelope'
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Bootstrap' }
   /auth/register:
     post:
       operationId: registerUser
@@ -49,6 +55,8 @@ paths:
       responses:
         '201':
           description: 注册并建立会话
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
         '400':
           $ref: '#/components/responses/ErrorResponse'
         '409':
@@ -81,15 +89,45 @@ paths:
       responses:
         '200':
           description: 当前用户详情
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Me' }
         '401':
           $ref: '#/components/responses/ErrorResponse'
     patch:
       operationId: updateProfile
       tags: [Auth]
-      summary: 更新个人资料或偏好设置
+      summary: 更新个人资料或按键合并偏好设置
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ProfilePatch' }
       responses:
         '200':
           description: 更新后的用户资料
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/User' }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
   /auth/sessions:
     get:
       operationId: listSessions
@@ -280,10 +318,12 @@ paths:
     post:
       operationId: createUploadSession
       tags: [Uploads]
-      summary: 创建可恢复分片上传会话并原子预留配额（默认 8 MiB 分片，24 小时有效）
+      summary: 创建可恢复分片上传会话并原子预留配额（使用站点分片大小及所选或默认存储策略）
       responses:
         '201':
           description: 上传会话信息
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
         '409':
           $ref: '#/components/responses/ErrorResponse'
   /uploads/{id}:
@@ -356,6 +396,8 @@ paths:
       responses:
         '201':
           description: 新创建的分享记录
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
   /shares/{id}:
     delete:
       operationId: revokeShare
@@ -504,6 +546,14 @@ paths:
       responses:
         '200':
           description: 提供商列表
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { type: array, items: { $ref: '#/components/schemas/Provider' } }
   /oauth/{provider}/start:
     post:
       operationId: startOAuth
@@ -517,6 +567,8 @@ paths:
       responses:
         '200':
           description: 返回授权跳转 URL
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
   /drive/providers:
     get:
       operationId: listDriveProviders
@@ -541,6 +593,8 @@ paths:
       responses:
         '201':
           description: 已创建的 WebDAV 云盘连接
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
   /drive/connections/{id}/disconnect:
     post:
       operationId: disconnectDrive
@@ -770,102 +824,2151 @@ paths:
       responses:
         '200':
           description: 探测结果（延迟毫秒与健康状态）
+  /admin/overview:
+    get:
+      operationId: adminOverview
+      tags: [Admin]
+      summary: 系统汇总、任务状态与磁盘信息
+      security:
+        - sessionCookie: []
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Overview' }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
   /admin/users:
     get:
       operationId: adminListUsers
       tags: [Admin]
-      summary: 管理员列出用户、角色与配额
+      summary: 筛选用户并按页返回配额和最近登录时间
+      security:
+        - sessionCookie: []
+      parameters:
+        - { in: query, name: q, schema: { type: string } }
+        - { in: query, name: role, schema: { type: string, enum: [user, operator, admin] } }
+        - { in: query, name: status, schema: { type: string, enum: [active, disabled] } }
+        - { in: query, name: group_id, schema: { type: string } }
+        - {
+            in: query,
+            name: sort,
+            schema:
+              {
+                type: string,
+                enum: [created_at, last_login_at, quota_used_bytes, name],
+                default: created_at,
+              },
+          }
+        - { in: query, name: order, schema: { type: string, enum: [asc, desc], default: desc } }
+        - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+        - {
+            in: query,
+            name: limit,
+            schema: { type: integer, minimum: 1, maximum: 100, default: 20 },
+          }
       responses:
         '200':
-          description: 用户列表
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/AdminUserPage' }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+    post:
+      operationId: adminCreateUser
+      tags: [Admin]
+      summary: 创建用户
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateUser' }
+      responses:
+        '201':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/AdminUser' }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ErrorResponse'
   /admin/users/{id}:
     patch:
       operationId: adminUpdateUser
       tags: [Admin]
-      summary: 管理员变更角色、状态或群组（禁用时立即吊销全部会话）
+      summary: 编辑用户，禁用时立即撤销全部会话
+      security:
+        - sessionCookie: []
+          csrfToken: []
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema: { type: string }
+        - { in: path, name: id, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateUser' }
       responses:
         '200':
-          description: 更新后的用户
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/AdminUser' }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ErrorResponse'
+    delete:
+      operationId: adminDeleteUser
+      tags: [Admin]
+      summary: 删除用户及关联数据并排队清理无引用对象
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '204':
+          description: 操作成功
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ErrorResponse'
+  /admin/users/{id}/reset-password:
+    post:
+      operationId: adminResetPassword
+      tags: [Admin]
+      summary: 重置密码并撤销该用户所有会话
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ResetPassword' }
+      responses:
+        '204':
+          description: 操作成功
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ErrorResponse'
   /admin/users/quota-preview:
     post:
       operationId: adminPreviewQuotaChange
       tags: [Admin]
-      summary: 批量调整配额前预览影响人数、旧值和新值
+      summary: 预览批量调整配额
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/QuotaChange' }
       responses:
         '200':
-          description: 影响预览明细
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/QuotaPreview' }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ErrorResponse'
   /admin/users/quota-apply:
     post:
       operationId: adminApplyQuotaChange
       tags: [Admin]
-      summary: 在事务中批量应用用户配额调整并记录审计日志
+      summary: 批量更新配额
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/QuotaChange' }
       responses:
         '200':
-          description: 更新结果与人数
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/QuotaApplied' }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ErrorResponse'
   /admin/groups:
     get:
       operationId: adminListGroups
       tags: [Admin]
-      summary: 管理员列出群组与默认配额策略
+      summary: 列出用户组、成员数和权限
+      security:
+        - sessionCookie: []
       responses:
         '200':
-          description: 群组列表
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { type: array, items: { $ref: '#/components/schemas/Group' } }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+    post:
+      operationId: adminCreateGroup
+      tags: [Admin]
+      summary: 创建用户组
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateGroup' }
+      responses:
+        '201':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Group' }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ErrorResponse'
+  /admin/groups/{id}:
+    patch:
+      operationId: adminUpdateGroup
+      tags: [Admin]
+      summary: 编辑用户组和权限
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateGroup' }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Group' }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ErrorResponse'
+    delete:
+      operationId: adminDeleteGroup
+      tags: [Admin]
+      summary: 删除无成员的非默认用户组
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '204':
+          description: 操作成功
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ErrorResponse'
   /admin/policies:
+    get:
+      operationId: adminListPolicies
+      tags: [Admin]
+      summary: 列出全部存储策略及容量，包括停用项
+      security:
+        - sessionCookie: []
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { type: array, items: { $ref: '#/components/schemas/Policy' } }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
     post:
       operationId: adminCreatePolicy
       tags: [Admin]
-      summary: 管理员新增存储策略（支持全部 12 类 Cloudreve 兼容驱动）
+      summary: 创建存储策略
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreatePolicy' }
       responses:
         '201':
-          description: 已创建的存储策略
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Policy' }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ErrorResponse'
   /admin/policies/{id}:
     patch:
       operationId: adminUpdatePolicy
       tags: [Admin]
-      summary: 管理员修改存储策略配置、启停与默认状态
+      summary: 修改驱动参数、启停和默认策略
+      security:
+        - sessionCookie: []
+          csrfToken: []
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema: { type: string }
+        - { in: path, name: id, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdatePolicy' }
       responses:
         '200':
-          description: 更新后的存储策略
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Policy' }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ErrorResponse'
     delete:
       operationId: adminDeletePolicy
       tags: [Admin]
-      summary: 管理员删除未被引用的存储策略（保护默认本地策略）
+      summary: 删除未引用的非默认存储策略
+      security:
+        - sessionCookie: []
+          csrfToken: []
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema: { type: string }
+        - { in: path, name: id, required: true, schema: { type: string } }
       responses:
         '204':
-          description: 已删除
+          description: 操作成功
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ErrorResponse'
+  /admin/policies/{id}/probe:
+    post:
+      operationId: adminProbePolicy
+      tags: [Admin]
+      summary: 调用存储驱动探测连通性
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Probe' }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ErrorResponse'
+  /admin/files:
+    get:
+      operationId: adminListFiles
+      tags: [Admin]
+      summary: 按完整路径或名称搜索全部用户的文件及目录
+      security:
+        - sessionCookie: []
+      parameters:
+        - { in: query, name: q, schema: { type: string } }
+        - { in: query, name: owner_id, schema: { type: string } }
+        - { in: query, name: policy_id, schema: { type: string } }
+        - { in: query, name: kind, schema: { type: string, enum: [file, folder] } }
+        - { in: query, name: file_type, schema: { type: string } }
+        - {
+            in: query,
+            name: sort,
+            schema:
+              {
+                type: string,
+                enum: [updated_at, size_bytes, display_name, created_at],
+                default: updated_at,
+              },
+          }
+        - { in: query, name: order, schema: { type: string, enum: [asc, desc], default: desc } }
+        - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+        - {
+            in: query,
+            name: limit,
+            schema: { type: integer, minimum: 1, maximum: 100, default: 20 },
+          }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/AdminFilePage' }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+  /admin/files/{id}:
+    get:
+      operationId: adminGetFile
+      tags: [Admin]
+      summary: 获取节点、对象和关联数量
+      security:
+        - sessionCookie: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/FileDetail' }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/ErrorResponse'
+    patch:
+      operationId: adminUpdateFile
+      tags: [Admin]
+      summary: 重命名、移动或变更锁定状态
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateFile' }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/FileDetail' }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ErrorResponse'
+    delete:
+      operationId: adminDeleteFile
+      tags: [Admin]
+      summary: 默认移入回收站，永久删除时释放配额并清理对象引用
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+        - { in: query, name: permanent, schema: { type: boolean } }
+      responses:
+        '204':
+          description: 操作成功
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ErrorResponse'
+  /admin/shares:
+    get:
+      operationId: adminListShares
+      tags: [Admin]
+      summary: 按文件名、分享者或令牌前缀筛选分享
+      security:
+        - sessionCookie: []
+      parameters:
+        - { in: query, name: q, schema: { type: string } }
+        - { in: query, name: status, schema: { type: string, enum: [active, expired, revoked] } }
+        - { in: query, name: owner_id, schema: { type: string } }
+        - { in: query, name: has_password, schema: { type: boolean } }
+        - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+        - {
+            in: query,
+            name: limit,
+            schema: { type: integer, minimum: 1, maximum: 100, default: 20 },
+          }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/AdminSharePage' }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+  /admin/shares/{id}:
+    get:
+      operationId: adminGetShare
+      tags: [Admin]
+      summary: 读取分享有效状态与节点路径
+      security:
+        - sessionCookie: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/AdminShare' }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/ErrorResponse'
+    patch:
+      operationId: adminUpdateShare
+      tags: [Admin]
+      summary: 撤销、恢复或修改分享权限和有效期
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateShare' }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/AdminShare' }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ErrorResponse'
+    delete:
+      operationId: adminDeleteShare
+      tags: [Admin]
+      summary: 删除分享记录
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '204':
+          description: 操作成功
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ErrorResponse'
+  /admin/trash:
+    get:
+      operationId: adminListTrash
+      tags: [Admin]
+      summary: 按删除根项目分页，汇总全部筛选结果的可回收字节和过期数量
+      security:
+        - sessionCookie: []
+      parameters:
+        - { in: query, name: q, schema: { type: string } }
+        - { in: query, name: owner_id, schema: { type: string } }
+        - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+        - {
+            in: query,
+            name: limit,
+            schema: { type: integer, minimum: 1, maximum: 100, default: 20 },
+          }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/TrashItemPage' }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+  /admin/trash/{id}/restore:
+    post:
+      operationId: adminRestoreTrash
+      tags: [Admin]
+      summary: 还原子树，原目录失效时回退根目录，冲突自动改名
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/FileDetail' }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ErrorResponse'
+  /admin/trash/{id}:
+    delete:
+      operationId: adminPurgeTrash
+      tags: [Admin]
+      summary: 彻底清除回收站子树
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '204':
+          description: 操作成功
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ErrorResponse'
+  /admin/trash/purge-expired:
+    post:
+      operationId: adminPurgeExpired
+      tags: [Admin]
+      summary: 立即清理过期项目和零引用对象
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/PurgeResult' }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ErrorResponse'
+  /admin/settings:
+    get:
+      operationId: adminGetSettings
+      tags: [Admin]
+      summary: 读取站点设置
+      security:
+        - sessionCookie: []
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/SiteSettings' }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+    patch:
+      operationId: adminUpdateSettings
+      tags: [Admin]
+      summary: 部分更新并立即应用站点设置
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateSettings' }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/SiteSettings' }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ErrorResponse'
+  /admin/oauth-providers:
+    get:
+      operationId: adminListProviders
+      tags: [Admin]
+      summary: 查询登录和云盘接入配置与连接数
+      security:
+        - sessionCookie: []
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { type: array, items: { $ref: '#/components/schemas/AdminProvider' } }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+  /admin/oauth-providers/{provider_key}:
+    patch:
+      operationId: adminUpdateProvider
+      tags: [Admin]
+      summary: 修改接入开关、显示名或说明
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - {
+            in: path,
+            name: provider_key,
+            required: true,
+            schema:
+              {
+                type: string,
+                enum:
+                  [
+                    google,
+                    entra,
+                    github,
+                    google_drive,
+                    onedrive,
+                    dropbox,
+                    box,
+                    yandex_disk,
+                    webdav_drive,
+                  ],
+              },
+          }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateProvider' }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/AdminProvider' }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ErrorResponse'
+  /admin/jobs:
+    get:
+      operationId: adminListJobs
+      tags: [Admin]
+      summary: 查询全局任务队列
+      security:
+        - sessionCookie: []
+      parameters:
+        - { in: query, name: q, schema: { type: string } }
+        - {
+            in: query,
+            name: status,
+            schema: { type: string, enum: [queued, running, paused, succeeded, failed, canceled] },
+          }
+        - { in: query, name: kind, schema: { type: string } }
+        - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+        - {
+            in: query,
+            name: limit,
+            schema: { type: integer, minimum: 1, maximum: 100, default: 20 },
+          }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/AdminJobPage' }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+  /admin/jobs/{id}/retry:
+    post:
+      operationId: adminRetryJob
+      tags: [Admin]
+      summary: 重试失败、已取消或暂停的任务
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/AdminJob' }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ErrorResponse'
+  /admin/jobs/{id}/cancel:
+    post:
+      operationId: adminCancelJob
+      tags: [Admin]
+      summary: 取消排队、运行或暂停的任务
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/AdminJob' }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ErrorResponse'
   /admin/audit-logs:
     get:
       operationId: adminListAuditLogs
       tags: [Admin]
-      summary: 按时间范围、服务、存储端、级别和 request_id 查询脱敏审计日志
+      summary: 使用签名游标查询审计日志，since 默认为 1h，支持时长或 RFC 3339
+      security:
+        - sessionCookie: []
+      parameters:
+        - { in: query, name: since, schema: { type: string } }
+        - { in: query, name: service, schema: { type: string } }
+        - { in: query, name: storage_backend, schema: { type: string } }
+        - { in: query, name: level, schema: { type: string } }
+        - { in: query, name: request_id, schema: { type: string } }
+        - { in: query, name: cursor, schema: { type: string } }
+        - {
+            in: query,
+            name: limit,
+            schema: { type: integer, minimum: 1, maximum: 100, default: 50 },
+          }
       responses:
         '200':
-          description: 审计日志列表
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PagedEnvelope'
+                  - type: object
+                    properties:
+                      data: { type: array, items: { $ref: '#/components/schemas/AuditEvent' } }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
   /admin/metrics:
     get:
       operationId: adminGetMetrics
       tags: [Admin]
-      summary: 获取监控概览（P95 延迟、错误率、队列最老等待时长、剩余容量）
+      summary: 请求延迟、错误率、队列等待和存储监控
+      security:
+        - sessionCookie: []
       responses:
         '200':
-          description: 监控指标快照
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Metrics' }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
 components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: meowpan_session
+    csrfToken:
+      type: apiKey
+      in: header
+      name: X-CSRF-Token
   schemas:
+    PreferencePatch:
+      type: object
+      description: 按键合并，仅提交需要变更的偏好。
+      additionalProperties: false
+      properties:
+        theme: { type: string, enum: [light, dark, system] }
+        seed: { type: string }
+        shape: { type: string }
+        density: { type: string }
+        rail_mode: { type: boolean }
+        locale: { type: string }
+        compact: { type: boolean }
+        notifications: { type: object, additionalProperties: { type: boolean } }
+    Preferences:
+      type: object
+      properties:
+        theme: { type: string, enum: [light, dark, system] }
+        seed: { type: string }
+        shape: { type: string }
+        density: { type: string }
+        rail_mode: { type: boolean }
+        locale: { type: string }
+        compact: { type: boolean }
+        notifications: { type: object, additionalProperties: { type: boolean } }
+    ProfilePatch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        bio: { type: string }
+        avatar_bg: { type: string }
+        preferences: { $ref: '#/components/schemas/PreferencePatch' }
+        current_password: { type: string, writeOnly: true }
+        new_password: { type: string, minLength: 8, writeOnly: true }
+    User:
+      type: object
+      required:
+        [
+          id,
+          email,
+          name,
+          bio,
+          role,
+          status,
+          group_id,
+          quota_limit_bytes,
+          avatar_text,
+          avatar_bg,
+          group_name,
+          two_fa_enabled,
+          quota_used_bytes,
+          quota_reserved_bytes,
+          preferences,
+          last_ip,
+          created_at,
+          updated_at,
+        ]
+      properties:
+        id: { type: string }
+        email: { type: string, format: email }
+        name: { type: string, minLength: 1, maxLength: 120 }
+        bio: { type: string }
+        role: { type: string, enum: [user, operator, admin] }
+        status: { type: string, enum: [active, disabled] }
+        group_id: { type: string }
+        quota_limit_bytes: { type: string, pattern: '^[0-9]+$' }
+        avatar_text: { type: string }
+        avatar_bg: { type: string }
+        group_name: { type: string }
+        two_fa_enabled: { type: boolean }
+        quota_used_bytes: { type: string, pattern: '^[0-9]+$' }
+        quota_reserved_bytes: { type: string, pattern: '^[0-9]+$' }
+        preferences: { $ref: '#/components/schemas/Preferences' }
+        last_ip: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    AdminUser:
+      type: object
+      required:
+        [
+          id,
+          email,
+          name,
+          bio,
+          role,
+          status,
+          group_id,
+          quota_limit_bytes,
+          avatar_text,
+          avatar_bg,
+          group_name,
+          two_fa_enabled,
+          quota_used_bytes,
+          quota_reserved_bytes,
+          last_ip,
+          created_at,
+          updated_at,
+          last_login_at,
+        ]
+      properties:
+        id: { type: string }
+        email: { type: string, format: email }
+        name: { type: string, minLength: 1, maxLength: 120 }
+        bio: { type: string }
+        role: { type: string, enum: [user, operator, admin] }
+        status: { type: string, enum: [active, disabled] }
+        group_id: { type: string }
+        quota_limit_bytes: { type: string, pattern: '^[0-9]+$' }
+        avatar_text: { type: string }
+        avatar_bg: { type: string }
+        group_name: { type: string }
+        two_fa_enabled: { type: boolean }
+        quota_used_bytes: { type: string, pattern: '^[0-9]+$' }
+        quota_reserved_bytes: { type: string, pattern: '^[0-9]+$' }
+        last_ip: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        preferences: { $ref: '#/components/schemas/Preferences' }
+        last_login_at: { oneOf: [{ type: string, format: date-time }, { const: '' }] }
+    Me:
+      type: object
+      required: [user, csrf_token, identities]
+      properties:
+        user: { $ref: '#/components/schemas/User' }
+        csrf_token: { type: string }
+        identities: { type: array, items: { type: object } }
+    CreateUser:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      required: [email, name, password]
+      properties:
+        email: { type: string, format: email }
+        name: { type: string, minLength: 1, maxLength: 120 }
+        bio: { type: string }
+        role: { type: string, enum: [user, operator, admin] }
+        status: { type: string, enum: [active, disabled] }
+        group_id: { type: string }
+        quota_limit_bytes:
+          {
+            oneOf:
+              [{ type: string, pattern: '^[0-9]+$' }, { type: integer, minimum: 0, format: int64 }],
+          }
+        password: { type: string, minLength: 8, writeOnly: true }
+    UpdateUser:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        email: { type: string, format: email }
+        name: { type: string, minLength: 1, maxLength: 120 }
+        bio: { type: string }
+        role: { type: string, enum: [user, operator, admin] }
+        status: { type: string, enum: [active, disabled] }
+        group_id: { type: string }
+        quota_limit_bytes:
+          {
+            oneOf:
+              [{ type: string, pattern: '^[0-9]+$' }, { type: integer, minimum: 0, format: int64 }],
+          }
+    ResetPassword:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      required: [new_password]
+      properties:
+        new_password: { type: string, minLength: 8, writeOnly: true }
+    QuotaChange:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      required: [user_ids, new_quota_limit_bytes]
+      properties:
+        user_ids: { type: array, items: { type: string } }
+        new_quota_limit_bytes:
+          {
+            oneOf:
+              [{ type: string, pattern: '^[0-9]+$' }, { type: integer, minimum: 0, format: int64 }],
+          }
+    QuotaItem:
+      type: object
+      required: [user_id, email, name, old_quota_limit_bytes, new_quota_limit_bytes, used_bytes]
+      properties:
+        user_id: { type: string }
+        email: { type: string }
+        name: { type: string }
+        old_quota_limit_bytes: { type: string, pattern: '^[0-9]+$' }
+        new_quota_limit_bytes: { type: string, pattern: '^[0-9]+$' }
+        used_bytes: { type: string, pattern: '^[0-9]+$' }
+    QuotaPreview:
+      type: object
+      required: [impacted_count, items]
+      properties:
+        impacted_count: { type: integer }
+        items: { type: array, items: { $ref: '#/components/schemas/QuotaItem' } }
+    QuotaApplied:
+      type: object
+      required: [impacted_count, updated, items]
+      properties:
+        impacted_count: { type: integer }
+        updated: { type: integer }
+        items: { type: array, items: { $ref: '#/components/schemas/QuotaItem' } }
+    Group:
+      type: object
+      required:
+        [
+          id,
+          name,
+          default_policy_id,
+          quota_limit_bytes,
+          max_file_size_bytes,
+          trash_retention_days,
+          share_enabled,
+          drive_enabled,
+          webdav_enabled,
+          speed_limit_kbps,
+          allow_remote_download,
+          created_at,
+          member_count,
+          default_policy_name,
+        ]
+      properties:
+        id: { type: string }
+        name: { type: string, minLength: 1, maxLength: 120 }
+        default_policy_id: { type: string }
+        quota_limit_bytes: { type: string, pattern: '^[0-9]+$' }
+        max_file_size_bytes: { type: string, pattern: '^[0-9]+$' }
+        trash_retention_days: { type: integer, minimum: 0, maximum: 36500 }
+        share_enabled: { type: boolean }
+        drive_enabled: { type: boolean }
+        webdav_enabled: { type: boolean }
+        speed_limit_kbps: { type: integer, minimum: 0, maximum: 2147483647 }
+        allow_remote_download: { type: boolean }
+        created_at: { type: string, format: date-time }
+        member_count: { type: integer }
+        default_policy_name: { type: string }
+    CreateGroup:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        default_policy_id: { type: string }
+        quota_limit_bytes:
+          {
+            oneOf:
+              [{ type: string, pattern: '^[0-9]+$' }, { type: integer, minimum: 0, format: int64 }],
+          }
+        max_file_size_bytes:
+          {
+            oneOf:
+              [{ type: string, pattern: '^[0-9]+$' }, { type: integer, minimum: 0, format: int64 }],
+          }
+        trash_retention_days: { type: integer, minimum: 0, maximum: 36500 }
+        share_enabled: { type: boolean }
+        drive_enabled: { type: boolean }
+        webdav_enabled: { type: boolean }
+        speed_limit_kbps: { type: integer, minimum: 0, maximum: 2147483647 }
+        allow_remote_download: { type: boolean }
+    UpdateGroup:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        default_policy_id: { type: string }
+        quota_limit_bytes:
+          {
+            oneOf:
+              [{ type: string, pattern: '^[0-9]+$' }, { type: integer, minimum: 0, format: int64 }],
+          }
+        max_file_size_bytes:
+          {
+            oneOf:
+              [{ type: string, pattern: '^[0-9]+$' }, { type: integer, minimum: 0, format: int64 }],
+          }
+        trash_retention_days: { type: integer, minimum: 0, maximum: 36500 }
+        share_enabled: { type: boolean }
+        drive_enabled: { type: boolean }
+        webdav_enabled: { type: boolean }
+        speed_limit_kbps: { type: integer, minimum: 0, maximum: 2147483647 }
+        allow_remote_download: { type: boolean }
+    Policy:
+      type: object
+      description: 管理列表含 file_count 和 allowed_mime_types。options 移除凭据字段。
+      required:
+        [
+          id,
+          name,
+          label,
+          driver,
+          region,
+          endpoint,
+          max_file_size_bytes,
+          quota_total_bytes,
+          quota_used_bytes,
+          enabled,
+          is_default,
+          capabilities,
+        ]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        label: { type: string }
+        driver:
+          {
+            type: string,
+            enum: [local, s3, oss, cos, obs, r2, b2, qiniu, upyun, remote, webdav, onedrive],
+          }
+        region: { type: string }
+        endpoint: { type: string }
+        bucket: { type: string }
+        prefix: { type: string }
+        max_file_size_bytes: { type: string, pattern: '^[0-9]+$' }
+        quota_total_bytes: { type: string, pattern: '^[0-9]+$' }
+        enabled: { type: boolean }
+        is_default: { type: boolean }
+        allowed_mime_types: { type: array, items: { type: string } }
+        capabilities: { type: object, additionalProperties: { type: boolean } }
+        options: { type: object }
+        quota_used_bytes: { type: string, pattern: '^[0-9]+$' }
+        file_count: { type: integer }
+    CreatePolicy:
+      type: object
+      description: 驱动参数见 GET /storage/drivers。密钥只写入 options 或使用 secret_ref。
+      additionalProperties: false
+      minProperties: 1
+      required: [name, label, driver]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        label: { type: string }
+        driver:
+          {
+            type: string,
+            enum: [local, s3, oss, cos, obs, r2, b2, qiniu, upyun, remote, webdav, onedrive],
+          }
+        region: { type: string }
+        endpoint: { type: string }
+        bucket: { type: string }
+        prefix: { type: string }
+        max_file_size_bytes:
+          {
+            oneOf:
+              [{ type: string, pattern: '^[0-9]+$' }, { type: integer, minimum: 0, format: int64 }],
+          }
+        quota_total_bytes:
+          {
+            oneOf:
+              [{ type: string, pattern: '^[0-9]+$' }, { type: integer, minimum: 0, format: int64 }],
+          }
+        enabled: { type: boolean }
+        is_default: { type: boolean }
+        allowed_mime_types: { type: array, items: { type: string } }
+        capabilities: { type: object, additionalProperties: { type: boolean } }
+        options: { type: object }
+        secret_ref: { type: string, writeOnly: true }
+    UpdatePolicy:
+      type: object
+      description: options 按键合并，省略密钥保留原值。设为默认时自动切换旧默认。
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name: { type: string }
+        label: { type: string }
+        driver:
+          {
+            type: string,
+            enum: [local, s3, oss, cos, obs, r2, b2, qiniu, upyun, remote, webdav, onedrive],
+          }
+        region: { type: string }
+        endpoint: { type: string }
+        bucket: { type: string }
+        prefix: { type: string }
+        max_file_size_bytes:
+          {
+            oneOf:
+              [{ type: string, pattern: '^[0-9]+$' }, { type: integer, minimum: 0, format: int64 }],
+          }
+        quota_total_bytes:
+          {
+            oneOf:
+              [{ type: string, pattern: '^[0-9]+$' }, { type: integer, minimum: 0, format: int64 }],
+          }
+        enabled: { type: boolean }
+        is_default: { type: boolean }
+        allowed_mime_types: { type: array, items: { type: string } }
+        capabilities: { type: object, additionalProperties: { type: boolean } }
+        options: { type: object }
+        secret_ref: { type: string, writeOnly: true }
+    Probe:
+      type: object
+      required: [policy_id, driver, healthy, latency_ms, message, checked_at]
+      properties:
+        policy_id: { type: string }
+        driver: { type: string }
+        healthy: { type: boolean }
+        latency_ms: { type: integer }
+        message: { type: string }
+        checked_at: { type: string, format: date-time }
+    AdminFile:
+      type: object
+      required:
+        [
+          id,
+          display_name,
+          path,
+          kind,
+          file_type,
+          mime_type,
+          size_bytes,
+          owner_id,
+          owner_name,
+          owner_email,
+          policy_id,
+          policy_name,
+          parent_id,
+          starred,
+          locked,
+          created_at,
+          updated_at,
+        ]
+      properties:
+        id: { type: string }
+        display_name: { type: string }
+        path: { type: string }
+        kind: { type: string, enum: [file, folder] }
+        file_type: { type: string }
+        mime_type: { type: string }
+        size_bytes: { type: string, pattern: '^[0-9]+$' }
+        owner_id: { type: string }
+        owner_name: { type: string }
+        owner_email: { type: string }
+        policy_id: { type: string }
+        policy_name: { type: string }
+        parent_id: { type: string }
+        starred: { type: boolean }
+        locked: { type: boolean }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    FileDetail:
+      type: object
+      required:
+        [
+          id,
+          display_name,
+          path,
+          kind,
+          file_type,
+          mime_type,
+          size_bytes,
+          owner_id,
+          owner_name,
+          owner_email,
+          policy_id,
+          policy_name,
+          parent_id,
+          starred,
+          locked,
+          created_at,
+          updated_at,
+          object_id,
+          storage_key,
+          sha256,
+          version_count,
+          share_count,
+          child_count,
+        ]
+      properties:
+        id: { type: string }
+        display_name: { type: string }
+        path: { type: string }
+        kind: { type: string, enum: [file, folder] }
+        file_type: { type: string }
+        mime_type: { type: string }
+        size_bytes: { type: string, pattern: '^[0-9]+$' }
+        owner_id: { type: string }
+        owner_name: { type: string }
+        owner_email: { type: string }
+        policy_id: { type: string }
+        policy_name: { type: string }
+        parent_id: { type: string }
+        starred: { type: boolean }
+        locked: { type: boolean }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        object_id: { type: string }
+        storage_key: { type: string }
+        sha256: { type: string }
+        version_count: { type: integer }
+        share_count: { type: integer }
+        child_count: { type: integer }
+    UpdateFile:
+      type: object
+      description: parent_id 为同一所有者的目录 ID 或 root。
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        display_name: { type: string }
+        parent_id: { type: string }
+        locked: { type: boolean }
+    TrashItem:
+      type: object
+      required:
+        [
+          id,
+          display_name,
+          path,
+          kind,
+          file_type,
+          mime_type,
+          size_bytes,
+          owner_id,
+          owner_name,
+          owner_email,
+          policy_id,
+          policy_name,
+          parent_id,
+          starred,
+          locked,
+          created_at,
+          updated_at,
+          deleted_at,
+          purge_at,
+          original_parent_id,
+          subtree_count,
+          subtree_bytes,
+        ]
+      properties:
+        id: { type: string }
+        display_name: { type: string }
+        path: { type: string }
+        kind: { type: string, enum: [file, folder] }
+        file_type: { type: string }
+        mime_type: { type: string }
+        size_bytes: { type: string, pattern: '^[0-9]+$' }
+        owner_id: { type: string }
+        owner_name: { type: string }
+        owner_email: { type: string }
+        policy_id: { type: string }
+        policy_name: { type: string }
+        parent_id: { type: string }
+        starred: { type: boolean }
+        locked: { type: boolean }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        deleted_at: { type: string, format: date-time }
+        purge_at: { type: [string, 'null'], format: date-time }
+        original_parent_id: { type: string }
+        subtree_count: { type: integer }
+        subtree_bytes: { type: string, pattern: '^[0-9]+$' }
+    PurgeResult:
+      type: object
+      description: purged_count 按回收站根项目计数；cleanup_pending 表示仍需重试对象清理。
+      required: [purged_count, released_bytes, purged_objects, cleanup_pending]
+      properties:
+        purged_count: { type: integer }
+        released_bytes: { type: string, pattern: '^[0-9]+$' }
+        purged_objects: { type: integer }
+        cleanup_pending: { type: boolean }
+    AdminShare:
+      type: object
+      required:
+        [
+          id,
+          node_id,
+          node_name,
+          node_kind,
+          node_path,
+          owner_id,
+          owner_name,
+          owner_email,
+          token_prefix,
+          has_password,
+          allow_preview,
+          allow_download,
+          views,
+          downloads,
+          status,
+          expires_at,
+          revoked_at,
+          created_at,
+          updated_at,
+        ]
+      properties:
+        id: { type: string }
+        node_id: { type: string }
+        node_name: { type: string }
+        node_kind: { type: string, enum: [file, folder] }
+        node_path: { type: string }
+        owner_id: { type: string }
+        owner_name: { type: string }
+        owner_email: { type: string }
+        token_prefix: { type: string }
+        has_password: { type: boolean }
+        allow_preview: { type: boolean }
+        allow_download: { type: boolean }
+        views: { type: integer }
+        downloads: { type: integer }
+        status: { type: string, enum: [active, expired, revoked] }
+        expires_at: { type: [string, 'null'], format: date-time }
+        revoked_at: { type: [string, 'null'], format: date-time }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    UpdateShare:
+      type: object
+      description: expires_at 传 null 或空字符串可清除过期时间，省略时保留。
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        revoked: { type: boolean }
+        expires_at:
+          { oneOf: [{ type: string, format: date-time }, { const: '' }, { type: 'null' }] }
+        allow_preview: { type: boolean }
+        allow_download: { type: boolean }
+    SiteSettings:
+      type: object
+      required:
+        [
+          site_name,
+          site_subtitle,
+          site_announcement,
+          registration_enabled,
+          default_group_id,
+          default_policy_id,
+          max_upload_bytes,
+          default_chunk_bytes,
+          trash_retention_days,
+          public_share_enabled,
+          drive_enabled,
+          offline_enabled,
+        ]
+      properties:
+        site_name: { type: string }
+        site_subtitle: { type: string }
+        site_announcement: { type: string }
+        registration_enabled: { type: boolean }
+        default_group_id: { type: string }
+        default_policy_id: { type: string }
+        max_upload_bytes: { type: string, pattern: '^[0-9]+$' }
+        default_chunk_bytes: { type: string, pattern: '^[0-9]+$' }
+        trash_retention_days: { type: integer, minimum: 0, maximum: 36500 }
+        public_share_enabled: { type: boolean }
+        drive_enabled: { type: boolean }
+        offline_enabled: { type: boolean }
+    UpdateSettings:
+      type: object
+      description: 最大上传字节数和分片大小须大于零，分片最大 1 GiB。内置组跟随全局默认策略，单独配置的组保留自身策略。
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        site_name: { type: string }
+        site_subtitle: { type: string }
+        site_announcement: { type: string }
+        registration_enabled: { type: boolean }
+        default_group_id: { type: string }
+        default_policy_id: { type: string }
+        max_upload_bytes:
+          {
+            oneOf:
+              [{ type: string, pattern: '^[0-9]+$' }, { type: integer, minimum: 0, format: int64 }],
+          }
+        default_chunk_bytes:
+          {
+            oneOf:
+              [{ type: string, pattern: '^[0-9]+$' }, { type: integer, minimum: 0, format: int64 }],
+          }
+        trash_retention_days: { type: integer, minimum: 0, maximum: 36500 }
+        public_share_enabled: { type: boolean }
+        drive_enabled: { type: boolean }
+        offline_enabled: { type: boolean }
+    Provider:
+      type: object
+      description: enabled 为当前用户实际可用状态。
+      required: [provider_key, display_name, description, purpose, protocol, enabled]
+      properties:
+        provider_key:
+          {
+            type: string,
+            enum:
+              [
+                google,
+                entra,
+                github,
+                google_drive,
+                onedrive,
+                dropbox,
+                box,
+                yandex_disk,
+                webdav_drive,
+              ],
+          }
+        display_name: { type: string }
+        description: { type: string }
+        purpose: { type: string }
+        protocol: { type: string }
+        enabled: { type: boolean }
+    AdminProvider:
+      type: object
+      description: enabled 为管理员开关，available 为系统开关与环境配置共同决定的可用状态。
+      required:
+        [
+          provider_key,
+          display_name,
+          description,
+          purpose,
+          protocol,
+          enabled,
+          credentials_ready,
+          available,
+          redirect_uri,
+          connected_count,
+        ]
+      properties:
+        provider_key:
+          {
+            type: string,
+            enum:
+              [
+                google,
+                entra,
+                github,
+                google_drive,
+                onedrive,
+                dropbox,
+                box,
+                yandex_disk,
+                webdav_drive,
+              ],
+          }
+        display_name: { type: string }
+        description: { type: string }
+        purpose: { type: string }
+        protocol: { type: string }
+        enabled: { type: boolean }
+        credentials_ready: { type: boolean }
+        available: { type: boolean }
+        redirect_uri: { type: string }
+        connected_count: { type: integer }
+    UpdateProvider:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        enabled: { type: boolean }
+        display_name: { type: string }
+        description: { type: string }
+    Features:
+      type: object
+      required:
+        [
+          registration_enabled,
+          drive_enabled,
+          public_share_enabled,
+          offline_enabled,
+          billing_enabled,
+          download_enabled,
+        ]
+      properties:
+        registration_enabled: { type: boolean }
+        drive_enabled: { type: boolean }
+        public_share_enabled: { type: boolean }
+        offline_enabled: { type: boolean }
+        billing_enabled: { type: boolean }
+        download_enabled: { type: boolean }
+    Bootstrap:
+      type: object
+      required:
+        [
+          brand,
+          site_subtitle,
+          site_announcement,
+          features,
+          needs_setup,
+          web_mode,
+          authenticated,
+          oauth_providers,
+        ]
+      properties:
+        brand: { type: string }
+        site_subtitle: { type: string }
+        site_announcement: { type: string }
+        features: { $ref: '#/components/schemas/Features' }
+        needs_setup: { type: boolean }
+        web_mode: { type: string }
+        authenticated: { type: boolean }
+        oauth_providers: { type: array, items: { $ref: '#/components/schemas/Provider' } }
+        user: { $ref: '#/components/schemas/User' }
+        csrf_token: { type: string }
+        policies: { type: array, items: { $ref: '#/components/schemas/Policy' } }
+    AdminJob:
+      type: object
+      required:
+        [
+          id,
+          user_id,
+          user_name,
+          user_email,
+          kind,
+          status,
+          stage,
+          attempt,
+          max_attempts,
+          progress,
+          error_code,
+          error_message,
+          created_at,
+          updated_at,
+        ]
+      properties:
+        id: { type: string }
+        user_id: { type: string }
+        user_name: { type: string }
+        user_email: { type: string }
+        kind: { type: string }
+        status: { type: string, enum: [queued, running, paused, succeeded, failed, canceled] }
+        stage: { type: string }
+        attempt: { type: integer }
+        max_attempts: { type: integer }
+        progress: { type: integer }
+        error_code: { type: string }
+        error_message: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    AdminJobPage:
+      type: object
+      required: [items, total, page, limit, total_pages]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/AdminJob' } }
+        total: { type: integer }
+        page: { type: integer }
+        limit: { type: integer }
+        total_pages: { type: integer }
+    AdminUserPage:
+      type: object
+      required: [items, total, page, limit, total_pages]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/AdminUser' } }
+        total: { type: integer }
+        page: { type: integer }
+        limit: { type: integer }
+        total_pages: { type: integer }
+    AdminFilePage:
+      type: object
+      required: [items, total, page, limit, total_pages]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/AdminFile' } }
+        total: { type: integer }
+        page: { type: integer }
+        limit: { type: integer }
+        total_pages: { type: integer }
+    AdminSharePage:
+      type: object
+      required: [items, total, page, limit, total_pages]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/AdminShare' } }
+        total: { type: integer }
+        page: { type: integer }
+        limit: { type: integer }
+        total_pages: { type: integer }
+    TrashItemPage:
+      type: object
+      required: [items, total, page, limit, total_pages, reclaimable_bytes, expired_count]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/TrashItem' } }
+        total: { type: integer }
+        page: { type: integer }
+        limit: { type: integer }
+        total_pages: { type: integer }
+        reclaimable_bytes: { type: string, pattern: '^[0-9]+$' }
+        expired_count: { type: integer }
+    JobCounts:
+      type: object
+      required: [queued, running, paused, succeeded, failed, canceled]
+      properties:
+        queued: { type: integer }
+        running: { type: integer }
+        paused: { type: integer }
+        succeeded: { type: integer }
+        failed: { type: integer }
+        canceled: { type: integer }
+    Overview:
+      type: object
+      description: 文件、目录和 used_bytes 按未删除节点统计，回收站根项目与可回收逻辑字节单列。
+      required:
+        [
+          total_users,
+          active_users,
+          disabled_users,
+          total_groups,
+          total_policies,
+          enabled_policies,
+          total_files,
+          total_folders,
+          used_bytes,
+          active_shares,
+          trash_count,
+          reclaimable_bytes,
+          jobs,
+          audit_events_24h,
+          free_disk_bytes,
+          database_dialect,
+          updated_at,
+        ]
+      properties:
+        total_users: { type: integer }
+        active_users: { type: integer }
+        disabled_users: { type: integer }
+        total_groups: { type: integer }
+        total_policies: { type: integer }
+        enabled_policies: { type: integer }
+        total_files: { type: integer }
+        total_folders: { type: integer }
+        used_bytes: { type: string, pattern: '^[0-9]+$' }
+        active_shares: { type: integer }
+        trash_count: { type: integer }
+        reclaimable_bytes: { type: string, pattern: '^[0-9]+$' }
+        jobs: { $ref: '#/components/schemas/JobCounts' }
+        audit_events_24h: { type: integer }
+        free_disk_bytes: { type: [string, 'null'], pattern: '^[0-9]+$' }
+        database_dialect: { type: string }
+        updated_at: { type: string, format: date-time }
+    Metrics:
+      type: object
+      required:
+        [
+          latency_p95_ms,
+          error_rate,
+          total_requests,
+          oldest_queued_wait_seconds,
+          policies,
+          free_disk_bytes,
+          updated_at,
+        ]
+      properties:
+        latency_p95_ms: { type: number }
+        error_rate: { type: number }
+        total_requests: { type: integer }
+        oldest_queued_wait_seconds: { type: [number, 'null'] }
+        policies: { type: array, items: { $ref: '#/components/schemas/Policy' } }
+        free_disk_bytes: { type: [string, 'null'], pattern: '^[0-9]+$' }
+        updated_at: { type: string, format: date-time }
+    AuditEvent:
+      type: object
+      required:
+        [id, occurred_at, level, service, action, actor_id, actor_role, request_id, duration_ms]
+      properties:
+        id: { type: string }
+        occurred_at: { type: string, format: date-time }
+        level: { type: string }
+        service: { type: string }
+        storage_backend: { type: string }
+        action: { type: string }
+        actor_id: { type: string }
+        actor_role: { type: string }
+        target_type: { type: string }
+        target_id: { type: string }
+        request_id: { type: string }
+        trace_id: { type: string }
+        error_code: { type: string }
+        duration_ms: { type: integer }
+        details: { type: object }
     Envelope:
       type: object
       required: [data, request_id]

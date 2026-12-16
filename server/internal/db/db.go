@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -188,19 +189,43 @@ func (d *DB) WithTx(ctx context.Context, fn func(tx *Tx) error) error {
 
 // Migrate applies the embedded schema for the active dialect.
 func (d *DB) Migrate(ctx context.Context) error {
-	path := "sqlite/001_init.sql"
-	if d.Dialect == DialectPostgres {
-		path = "postgres/001_init.sql"
+	paths, err := fs.Glob(migrations.FS, string(d.Dialect)+"/*.sql")
+	if err != nil || len(paths) == 0 {
+		return fmt.Errorf("missing migrations for %s", d.Dialect)
 	}
-	raw, err := migrations.FS.ReadFile(path)
-	if err != nil {
-		return fmt.Errorf("read migration %s: %w", path, err)
-	}
-	_, err = d.SQL.ExecContext(ctx, string(raw))
-	if err != nil {
-		return fmt.Errorf("apply migration %s: %w", path, err)
-	}
-	return nil
+	return d.WithTx(ctx, func(tx *Tx) error {
+		if d.Dialect == DialectPostgres {
+			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(77656978)`); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations(version TEXT PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
+			return err
+		}
+		// Glob returns sorted filenames. Legacy installations can safely replay 001's IF NOT EXISTS.
+		for _, path := range paths {
+			version := filepath.Base(path)
+			res, err := tx.Exec(ctx, `INSERT INTO schema_migrations(version,applied_at) VALUES(?,?) ON CONFLICT(version) DO NOTHING`, version, domain.NowUTC())
+			if err != nil {
+				return err
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if n == 0 {
+				continue
+			}
+			raw, err := migrations.FS.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, string(raw)); err != nil {
+				return fmt.Errorf("apply migration %s: %w", path, err)
+			}
+		}
+		return nil
+	})
 }
 
 // HashPasswordArgon2id creates an Argon2id hash per Section 4.2 (64 MiB, 3 iterations, 1 thread).
@@ -226,31 +251,43 @@ func (d *DB) SeedDefaults(ctx context.Context, cfg *config.Config) error {
 		// 1. Default local storage policy
 		_, err := tx.Exec(ctx, `
 			INSERT INTO storage_policies (id, name, label, driver, region, endpoint, bucket, prefix, secret_ref, max_file_size_bytes, allowed_mime_types, capabilities_json, is_default, enabled, quota_total_bytes, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, 1, 1, ?, ?, ?)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, 0, 1, ?, ?, ?)
 			ON CONFLICT(id) DO NOTHING
 		`, "pol-local", "本地 SSD", "本地存储 NVMe SSD", "local", "local", filepath.Join(cfg.DataDir, "objects"), "", "", "", cfg.MaxUploadBytes, localCaps, int64(500)*1024*1024*1024, now, now)
 		if err != nil {
 			return fmt.Errorf("seed local policy: %w", err)
 		}
 
-		// Optional S3 policy (always present in catalog; enabled only when configured)
-		s3Enabled := 0
-		s3Endpoint := "s3.example.com"
-		s3Bucket := "meowpan-bucket"
-		s3Region := "auto"
-		if cfg.S3.Enabled {
-			s3Enabled = 1
-			s3Endpoint = cfg.S3.Endpoint
-			s3Bucket = cfg.S3.Bucket
-			s3Region = cfg.S3.Region
+		// The environment manages the built-in S3 entry until the administrator
+		// edits it. A removed entry must not reappear after a restart.
+		var managed bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM system_settings WHERE key='policy:pol-s3')`).Scan(&managed); err != nil {
+			return err
 		}
-		_, err = tx.Exec(ctx, `
+		if !managed {
+			s3Enabled := 0
+			s3Endpoint := "s3.example.com"
+			s3Bucket := "meowpan-bucket"
+			s3Region := "auto"
+			if cfg.S3.Enabled {
+				s3Enabled = 1
+				s3Endpoint = cfg.S3.Endpoint
+				s3Bucket = cfg.S3.Bucket
+				s3Region = cfg.S3.Region
+			}
+			_, err = tx.Exec(ctx, `
 			INSERT INTO storage_policies (id, name, label, driver, region, endpoint, bucket, prefix, secret_ref, max_file_size_bytes, allowed_mime_types, capabilities_json, is_default, enabled, quota_total_bytes, created_at, updated_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, 0, ?, ?, ?, ?)
-			ON CONFLICT(id) DO UPDATE SET endpoint = excluded.endpoint, bucket = excluded.bucket, region = excluded.region, enabled = excluded.enabled, updated_at = excluded.updated_at
+			ON CONFLICT(id) DO UPDATE SET endpoint=excluded.endpoint,bucket=excluded.bucket,region=excluded.region,
+ enabled=excluded.enabled,updated_at=excluded.updated_at WHERE storage_policies.is_default=0
 		`, "pol-s3", "S3 兼容存储", "S3 兼容对象存储", "s3", s3Region, s3Endpoint, s3Bucket, cfg.S3.Prefix, "env:MEOWPAN_S3", cfg.MaxUploadBytes, s3Caps, s3Enabled, int64(2000)*1024*1024*1024, now, now)
-		if err != nil {
-			return fmt.Errorf("seed s3 policy: %w", err)
+			if err != nil {
+				return fmt.Errorf("seed s3 policy: %w", err)
+			}
+		}
+
+		if _, err := tx.Exec(ctx, `UPDATE storage_policies SET enabled=1,is_default=1 WHERE id='pol-local' AND NOT EXISTS (SELECT 1 FROM storage_policies WHERE is_default=1 AND enabled=1)`); err != nil {
+			return err
 		}
 
 		// 2. Default groups
@@ -269,6 +306,12 @@ func (d *DB) SeedDefaults(ctx context.Context, cfg *config.Config) error {
 		`, int64(50)*1000*1000*1000, cfg.MaxUploadBytes, cfg.TrashRetentionDays, now)
 		if err != nil {
 			return fmt.Errorf("seed user group: %w", err)
+		}
+
+		// Repair legacy groups that referred to a disabled or deleted policy.
+		if _, err := tx.Exec(ctx, `UPDATE groups SET default_policy_id=(SELECT id FROM storage_policies WHERE is_default=1)
+ WHERE NOT EXISTS(SELECT 1 FROM storage_policies p WHERE p.id=groups.default_policy_id AND p.enabled=1)`); err != nil {
+			return err
 		}
 
 		// 3. Initial admin user: ONLY seed when MEOWPAN_ADMIN_PASSWORD is explicitly provided;
@@ -418,6 +461,13 @@ func (d *DB) SeedDefaults(ctx context.Context, cfg *config.Config) error {
 
 // RecordAudit writes a redacted audit event to audit_logs.
 func (d *DB) RecordAudit(ctx context.Context, ev domain.AuditEventDTO) {
+	_ = InsertAudit(ctx, d, ev)
+}
+
+// InsertAudit lets a mutation and its security event commit or roll back together.
+func InsertAudit(ctx context.Context, q interface {
+	Exec(context.Context, string, ...any) (sql.Result, error)
+}, ev domain.AuditEventDTO) error {
 	if ev.ID == "" {
 		ev.ID = "aud-" + uuid.NewString()
 	}
@@ -430,12 +480,13 @@ func (d *DB) RecordAudit(ctx context.Context, ev domain.AuditEventDTO) {
 	if ev.Service == "" {
 		ev.Service = "api"
 	}
-	sanitized := redactDetails(ev.Details)
+	sanitized := RedactDetails(ev.Details)
 	detailsBytes, _ := json.Marshal(sanitized)
-	_, _ = d.Exec(ctx, `
+	_, err := q.Exec(ctx, `
 		INSERT INTO audit_logs (id, occurred_at, level, service, storage_backend, action, actor_id, actor_role, target_type, target_id, request_id, trace_id, error_code, duration_ms, details_json)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, ev.ID, ev.OccurredAt, ev.Level, ev.Service, ev.StorageBackend, ev.Action, ev.ActorID, ev.ActorRole, ev.TargetType, ev.TargetID, ev.RequestID, ev.TraceID, ev.ErrorCode, ev.DurationMs, string(detailsBytes))
+	return err
 }
 
 // CheckRateLimit atomically increments a fixed-window counter across SQLite and PostgreSQL (P0-05).
@@ -484,8 +535,8 @@ func (d *DB) CheckRateLimit(ctx context.Context, bucketKey string, limit int, wi
 	return allowed, retryAfter
 }
 
-// redactDetails recursively strips sensitive keys from audit details before persistence (P1-13).
-func redactDetails(in map[string]any) map[string]any {
+// RedactDetails recursively strips sensitive keys from audit details before persistence (P1-13).
+func RedactDetails(in map[string]any) map[string]any {
 	if len(in) == 0 {
 		return map[string]any{}
 	}
@@ -493,7 +544,7 @@ func redactDetails(in map[string]any) map[string]any {
 }
 
 func redactMap(in map[string]any) map[string]any {
-	blocked := []string{"password", "token", "secret", "cookie", "extract_code", "authorization", "refresh", "code", "verifier", "signed_url", "access_key", "private_key"}
+	blocked := []string{"password", "token", "secret", "cookie", "extract_code", "authorization", "refresh", "code", "verifier", "signed_url", "access_key", "accesskey", "private_key", "privatekey", "api_key", "apikey", "passwd", "session_id", "storage_key"}
 	out := make(map[string]any, len(in))
 	for k, v := range in {
 		lk := strings.ToLower(k)

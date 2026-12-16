@@ -244,8 +244,9 @@ func TestAdminUsersListAndPatchDisableRevokesSessions(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("admin list users: %d %s", rec.Code, rec.Body.String())
 	}
-	var users []domain.User
-	decodeData(t, rec, &users)
+	var userPage page[domain.User]
+	decodeData(t, rec, &userPage)
+	users := userPage.Items
 	foundTarget := false
 	for _, u := range users {
 		if u.ID == "usr-target" {
@@ -472,7 +473,9 @@ func TestAdminAuditLogsFiltersCursorAndAccessAudited(t *testing.T) {
 	}
 	insertAudit("aud-filter", now.Add(-30*time.Second), "drive", "s3", "warn", "req-filter", "drive.upload")
 
-	// Operator can read audit logs; normal user cannot.
+	if rec := env.do("GET", "/api/v1/admin/audit-logs", nil, "op-1", domain.RoleOperator); rec.Code != 403 {
+		t.Fatalf("operator expected 403 got %d", rec.Code)
+	}
 	if rec := env.do(http.MethodGet, "/api/v1/admin/audit-logs", nil, "usr-normal", domain.RoleUser); rec.Code != http.StatusForbidden {
 		t.Fatalf("user audit-logs expected 403 got %d", rec.Code)
 	}
@@ -508,7 +511,7 @@ func TestAdminAuditLogsFiltersCursorAndAccessAudited(t *testing.T) {
 		if cursor != "" {
 			target += "&cursor=" + url.QueryEscape(cursor)
 		}
-		page := fetch(target, "op-1", domain.RoleOperator)
+		page := fetch(target, "usr-admin", domain.RoleAdmin)
 		for _, ev := range page.Data {
 			if seen[ev.ID] {
 				t.Fatalf("duplicate audit event across pages: %s", ev.ID)
@@ -538,17 +541,17 @@ func TestAdminAuditLogsFiltersCursorAndAccessAudited(t *testing.T) {
 	}
 
 	// Cursor is bound to filter scope: reusing with different filters is rejected.
-	first := fetch("/api/v1/admin/audit-logs?service=api&limit=2", "op-1", domain.RoleOperator)
+	first := fetch("/api/v1/admin/audit-logs?service=api&limit=2", "usr-admin", domain.RoleAdmin)
 	if first.Page.NextCursor == nil {
 		t.Fatal("expected next cursor from first page")
 	}
-	badRec := env.do(http.MethodGet, "/api/v1/admin/audit-logs?service=drive&limit=2&cursor="+url.QueryEscape(*first.Page.NextCursor), nil, "op-1", domain.RoleOperator)
+	badRec := env.do(http.MethodGet, "/api/v1/admin/audit-logs?service=drive&limit=2&cursor="+url.QueryEscape(*first.Page.NextCursor), nil, "usr-admin", domain.RoleAdmin)
 	if badRec.Code != http.StatusBadRequest || decodeErr(t, badRec).Code != domain.CodeCursorExpired {
 		t.Fatalf("cursor scope mismatch expected 400 CURSOR_EXPIRED, got %d %s", badRec.Code, badRec.Body.String())
 	}
 
 	// Explicit since duration includes old record.
-	oldPage := fetch("/api/v1/admin/audit-logs?service=api&since=3h&limit=50", "op-1", domain.RoleOperator)
+	oldPage := fetch("/api/v1/admin/audit-logs?service=api&since=3h&limit=50", "usr-admin", domain.RoleAdmin)
 	foundOld := false
 	for _, ev := range oldPage.Data {
 		if ev.ID == "aud-old" {
@@ -560,14 +563,14 @@ func TestAdminAuditLogsFiltersCursorAndAccessAudited(t *testing.T) {
 	}
 
 	// Combined filters: service, storage_backend, level, request_id.
-	filterPage := fetch("/api/v1/admin/audit-logs?service=drive&storage_backend=s3&level=warn&request_id=req-filter", "op-1", domain.RoleOperator)
+	filterPage := fetch("/api/v1/admin/audit-logs?service=drive&storage_backend=s3&level=warn&request_id=req-filter", "usr-admin", domain.RoleAdmin)
 	if len(filterPage.Data) != 1 || filterPage.Data[0].ID != "aud-filter" || filterPage.Data[0].Action != "drive.upload" {
 		t.Fatalf("unexpected filtered audit logs: %+v", filterPage.Data)
 	}
 
 	// Audit access itself is recorded (P19).
 	var readCount int
-	_ = env.db.QueryRow(context.Background(), `SELECT COUNT(*) FROM audit_logs WHERE action = 'audit.read' AND actor_id = 'op-1' AND actor_role = 'operator' AND target_type = 'audit_logs'`).Scan(&readCount)
+	_ = env.db.QueryRow(context.Background(), `SELECT COUNT(*) FROM audit_logs WHERE action = 'audit.read' AND actor_id = 'usr-admin' AND actor_role = 'admin' AND target_type = 'audit_logs'`).Scan(&readCount)
 	if readCount < 5 {
 		t.Fatalf("expected audit.read rows for each audit query, got %d", readCount)
 	}
@@ -588,13 +591,15 @@ func TestAdminMetricsAndRoleSeparation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Operator can read metrics; normal user cannot.
+	if rec := env.do("GET", "/api/v1/admin/metrics", nil, "op-1", domain.RoleOperator); rec.Code != 403 {
+		t.Fatalf("operator expected 403 got %d", rec.Code)
+	}
 	if rec := env.do(http.MethodGet, "/api/v1/admin/metrics", nil, "usr-normal", domain.RoleUser); rec.Code != http.StatusForbidden {
 		t.Fatalf("user metrics expected 403 got %d", rec.Code)
 	}
-	rec := env.do(http.MethodGet, "/api/v1/admin/metrics", nil, "op-1", domain.RoleOperator)
+	rec := env.do(http.MethodGet, "/api/v1/admin/metrics", nil, "usr-admin", domain.RoleAdmin)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("operator metrics: %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("admin metrics: %d %s", rec.Code, rec.Body.String())
 	}
 	var metricsResp struct {
 		LatencyP95Ms        float64                    `json:"latency_p95_ms"`
@@ -645,7 +650,7 @@ func TestAdminMetricsAndRoleSeparation(t *testing.T) {
 	if _, err := env.db.Exec(context.Background(), `UPDATE jobs SET status = 'succeeded' WHERE id = 'job-old-queued'`); err != nil {
 		t.Fatal(err)
 	}
-	rec = env.do(http.MethodGet, "/api/v1/admin/metrics", nil, "op-1", domain.RoleOperator)
+	rec = env.do(http.MethodGet, "/api/v1/admin/metrics", nil, "usr-admin", domain.RoleAdmin)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("metrics after queue drain: %d", rec.Code)
 	}
@@ -752,7 +757,10 @@ func TestAdminPoliciesCRUD(t *testing.T) {
 	if rec := env.do(http.MethodPatch, "/api/v1/admin/policies/pol-missing", []byte(`{"label":"x"}`), "usr-admin", domain.RoleAdmin); rec.Code != http.StatusNotFound {
 		t.Fatalf("patch missing policy expected 404 got %d", rec.Code)
 	}
-	patchBody := `{"label":"OSS 更新","endpoint":"https://oss-cn-shanghai.aliyuncs.com","bucket":"bucket-2","prefix":"p2/","quota_total_bytes":"2147483648","max_file_size_bytes":"2097152","options":{"force_path_style":true},"enabled":false}`
+	if rec := env.do("PATCH", "/api/v1/admin/policies/"+created.ID, []byte(`{"enabled":false}`), "usr-admin", domain.RoleAdmin); rec.Code != 409 {
+		t.Fatalf("disable default: %d", rec.Code)
+	}
+	patchBody := `{"label":"OSS 更新","endpoint":"https://oss-cn-shanghai.aliyuncs.com","bucket":"bucket-2","prefix":"p2/","quota_total_bytes":"2147483648","max_file_size_bytes":"2097152","options":{"force_path_style":true},"enabled":true}`
 	rec = env.do(http.MethodPatch, "/api/v1/admin/policies/"+created.ID, []byte(patchBody), "usr-admin", domain.RoleAdmin)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("patch policy: %d %s", rec.Code, rec.Body.String())
@@ -764,7 +772,7 @@ func TestAdminPoliciesCRUD(t *testing.T) {
 	decodeData(t, rec, &updated)
 	if updated.Label != "OSS 更新" || updated.Endpoint != "https://oss-cn-shanghai.aliyuncs.com" || updated.Bucket != "bucket-2" ||
 		updated.Prefix != "p2/" || updated.QuotaTotalBytes != "2147483648" || updated.MaxFileSizeBytes != "2097152" ||
-		updated.Enabled || !updated.IsDefault {
+		!updated.Enabled || !updated.IsDefault {
 		t.Fatalf("unexpected patched policy: %+v", updated)
 	}
 	if v, ok := updated.Options["force_path_style"]; !ok || v != true {

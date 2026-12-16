@@ -1,0 +1,93 @@
+# MeowPan 管理端 API 对接
+
+前缀为 `/api/v1/admin`。完整字段、必填项与枚举见 [OpenAPI 3.1](openapi.yaml) 的 `components.schemas`。表中的响应类型指解包后的 `data`，默认状态码为 200。
+
+- 使用现有会话，管理入口只向 `user.role === 'admin'` 展示。服务端根据会话查询角色，匿名 401，`user` 和 `operator` 均为 403，包括审计和监控。
+- POST、PATCH、DELETE 发送 `X-CSRF-Token`，取自 `/api/v1/bootstrap` 或 `/api/v1/auth/me` 的 `data.csrf_token`。成功响应为 `{data, request_id}`；204 无响应体。失败为 `{request_id, error: {code, message, retryable, field_errors?}}`。400 按 `field_errors` 展示字段提示，409 提示冲突。
+- `Page<T>` 为 `{items: T[], total, page, limit, total_pages}`。查询 `page` 从 1 起，`limit` 默认 20、上限 100。时间采用 RFC 3339 UTC，字节响应为十进制字符串，写入优先传字符串，避免 JavaScript 大整数精度损失。
+- 接入时先改 `app/src/lib/api.ts` 的管理用户列表：原 `UserDTO[]` 改为 `Page<AdminUser>`，从 `data.items` 取当前页。用户组、策略和接入配置仍为数组，审计日志保留顶层游标分页。
+
+## 账号与权限
+
+| 方法和相对路径 | 查询或 JSON 请求 | 响应 |
+| --- | --- | --- |
+| GET /overview | 无 | Overview：用户、组、策略、文件、目录、分享、回收站、详细任务状态、24h 审计数、可用磁盘字节与数据库方言 |
+| GET /users | q、role、status、group_id、sort、order、page、limit | `Page<AdminUser>` |
+| POST /users | email、name、password 必填；可传 bio、role、status、group_id、quota_limit_bytes | 201 AdminUser |
+| PATCH /users/{id} | 上述字段中除 password 外的变更项 | AdminUser |
+| POST /users/{id}/reset-password | `{new_password}`，至少 8 个字符 | 204，目标用户全部会话失效 |
+| DELETE /users/{id} | 无 | 204 |
+| POST /users/quota-preview | `{user_ids, new_quota_limit_bytes}` | `{impacted_count, items: QuotaItem[]}` |
+| POST /users/quota-apply | 同预览 | `{updated, impacted_count, items: QuotaItem[]}` |
+| GET /groups | 无 | Group[] |
+| POST /groups | name 必填，其他字段见下 | 201 Group |
+| PATCH /groups/{id} | 用户组变更项 | Group |
+| DELETE /groups/{id} | 无 | 204，内置组、注册默认组、有成员的组返回 409 |
+
+用户排序键为 `created_at`、`last_login_at`、`quota_used_bytes`、`name`；`order` 为 `asc` 或 `desc`，默认创建时间倒序。`last_login_at` 来源为最近会话认证时间，无记录返回空字符串。用户含 `group_name` 及 `quota_limit_bytes`、`quota_used_bytes`、`quota_reserved_bytes`。角色为 `admin / operator / user`，状态为 `active / disabled`。
+
+Group 可写字段：`name, default_policy_id, quota_limit_bytes, max_file_size_bytes, trash_retention_days, share_enabled, drive_enabled, webdav_enabled, speed_limit_kbps, allow_remote_download`。只读字段含 `id, default_policy_name, member_count, created_at`。
+
+## 策略、文件、分享与回收站
+
+| 方法和相对路径 | 查询或 JSON 请求 | 响应 |
+| --- | --- | --- |
+| GET /policies | 无 | Policy[]，含停用项、file_count、容量、脱敏 options |
+| POST /policies | name、label、driver 必填，其他字段见下 | 201 Policy |
+| PATCH /policies/{id} | 策略变更项；设默认传 `{is_default: true}` | Policy |
+| DELETE /policies/{id} | 无 | 204，默认、内置本地或有引用的策略返回 409 |
+| POST /policies/{id}/probe | 无 | `{policy_id, driver, healthy, latency_ms, message, checked_at}` |
+| GET /files | q、owner_id、policy_id、kind、file_type、sort、order、page、limit | `Page<AdminFile>`，含完整 path、所有者、策略、字节与时间 |
+| GET /files/{id} | 无 | FileDetail，附 object_id、storage_key、sha256、version_count、share_count、child_count |
+| PATCH /files/{id} | display_name、parent_id、locked，按需传入 | FileDetail |
+| DELETE /files/{id} | permanent 默认 false | 204 |
+| GET /shares | q、status、owner_id、has_password、page、limit | `Page<AdminShare>` |
+| GET /shares/{id} | 无 | AdminShare，含 node_path、token_prefix、has_password、访问量、下载量与状态 |
+| PATCH /shares/{id} | revoked、expires_at、allow_preview、allow_download，按需传入 | AdminShare |
+| DELETE /shares/{id} | 无 | 204 |
+| GET /trash | q、owner_id、page、limit | `Page<TrashItem>` 加 reclaimable_bytes、expired_count，汇总覆盖全部筛选结果 |
+| POST /trash/{id}/restore | 无 | FileDetail，原目录缺失回退 root，同名自动改名 |
+| DELETE /trash/{id} | 无 | 204 |
+| POST /trash/purge-expired | 无 | `{purged_count, released_bytes, purged_objects, cleanup_pending}` |
+
+- 策略配置：`name, label, driver, endpoint, region, bucket, prefix, secret_ref, options, capabilities, allowed_mime_types, quota_total_bytes, max_file_size_bytes, enabled, is_default`。驱动表单使用 `GET /api/v1/storage/drivers`。保留密钥时省略对应键。切换默认策略会同步跟随旧默认值的内置组。上传策略优先级为显式指定、用户组默认、全局默认。
+- 文件排序键为 `updated_at`、`size_bytes`、`display_name`、`created_at`，默认更新时间倒序。`parent_id` 为同一用户目录 ID 或 `root`。移入回收站撤销子树分享并保留配额；永久删除释放配额，零引用对象进入 `purge_objects` 任务。`cleanup_pending=true` 表示物理清理尚有待重试项。
+- 分享状态为 `active / expired / revoked`。`revoked: false` 恢复授权，过期分享还需更新有效期。`expires_at` 传 `null` 或空字符串表示永久，省略保留原值。
+
+## 设置、接入与运维
+
+| 方法和相对路径 | 查询或 JSON 请求 | 响应 |
+| --- | --- | --- |
+| GET /settings | 无 | SiteSettings |
+| PATCH /settings | 仅传改动的设置键 | SiteSettings |
+| GET /oauth-providers | 无 | AdminProvider[] |
+| PATCH /oauth-providers/{provider_key} | enabled、display_name、description，按需传入 | AdminProvider |
+| GET /jobs | status、kind、q、page、limit | `Page<AdminJob>`，含用户、stage、progress、attempt、max_attempts、error_code、error_message |
+| POST /jobs/{id}/retry | 无，允许 failed、paused、canceled | AdminJob |
+| POST /jobs/{id}/cancel | 无，允许 queued、running、paused | AdminJob |
+| GET /audit-logs | since（默认 1h）、service、storage_backend、level、request_id、cursor、limit（默认 50） | `{data: AuditEvent[], page: {has_more, next_cursor}, request_id}` |
+| GET /metrics | 无 | Metrics：latency_p95_ms、error_rate、total_requests、oldest_queued_wait_seconds、policies、free_disk_bytes、updated_at |
+
+SiteSettings 键：`site_name, site_subtitle, site_announcement, registration_enabled, default_group_id, default_policy_id, max_upload_bytes, default_chunk_bytes, trash_retention_days, public_share_enabled, drive_enabled, offline_enabled`。
+
+连接器键：`google, entra, github, google_drive, onedrive, dropbox, box, yandex_disk, webdav_drive`。管理端 `enabled` 为持久化开关，`credentials_ready` 表示环境凭据齐备，`available` 表示入口可用；另含 `redirect_uri, connected_count, purpose, protocol`。前台 `oauth_providers[].enabled` 为实际入口状态。
+
+## 主题与启动数据
+
+`GET /api/v1/bootstrap` 返回 `brand, site_subtitle, site_announcement, features, oauth_providers`。登录后从 `data.user.preferences` 初始化外观，`GET /api/v1/auth/me` 也返回同一对象。前端状态 `railMode` 映射为 `rail_mode`。
+
+`PATCH /api/v1/auth/me` 按键合并偏好，可同时传 `name` 和 `bio`；响应为 `data: User`。只发送发生变化的键，例如：
+
+```json
+{
+  "preferences": {
+    "theme": "system",
+    "seed": "sage",
+    "shape": "standard",
+    "density": "compact",
+    "rail_mode": true
+  }
+}
+```
+
+`theme` 支持 `light / dark / system`，并保留 `locale, compact, notifications` 偏好键。

@@ -20,6 +20,7 @@ const (
 
 // FeatureFlags exposes M0-M3 gated capabilities to the frontend bootstrap contract.
 type FeatureFlags struct {
+	PublicShareEnabled  bool `json:"public_share_enabled"`
 	RegistrationEnabled bool `json:"registration_enabled"`
 	OfflineEnabled      bool `json:"offline_enabled"`
 	BillingEnabled      bool `json:"billing_enabled"`

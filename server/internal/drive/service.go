@@ -164,6 +164,16 @@ func (s *Service) getOwnedConnection(ctx context.Context, r *http.Request) (*con
 	if conn.UserID != principal.UserID {
 		return nil, domain.NewAPIError(http.StatusNotFound, domain.CodeResourceNotFound, "连接不存在或无权访问", false)
 	}
+	// Disconnect stays accessible even when this provider is administratively disabled.
+	if r.Pattern != "POST /api/v1/drive/connections/{id}/disconnect" {
+		allowed, err := db.DriveAllowed(ctx, s.db, s.cfg, conn.ProviderKey, principal.UserID)
+		if err != nil {
+			return nil, domain.NewAPIError(500, domain.CodeInternalError, "读取云盘设置失败", true)
+		}
+		if !allowed {
+			return nil, domain.NewAPIError(403, domain.CodePermissionDenied, "此云盘接入已停用", false)
+		}
+	}
 	return conn, nil
 }
 
