@@ -37,17 +37,11 @@ export default function Sidebar() {
 
   const isAdmin = state.user.role === 'admin';
   const offlineEnabled = state.features.offline_enabled;
-  const driveEnabled = state.features.drive_enabled;
   const billingEnabled = state.features.billing_enabled;
 
   const badgeShares = state.shares.length;
   const badgeTasks = state.backendJobs.length;
   const badgeTrash = state.trash.length;
-
-  const connectedDrives = state.driveConnections.filter((c) => c.status === 'connected');
-  const reauthDrives = state.driveConnections.filter((c) => c.status === 'reauth_required');
-  const driveStatusLabel =
-    connectedDrives.length > 0 ? '已连接' : reauthDrives.length > 0 ? '需重新授权' : '去连接';
 
   const hasLimit = state.quotaLimitBytes > 0;
   const usedGB = state.quotaUsedBytes / 1e9;
@@ -165,6 +159,29 @@ export default function Sidebar() {
             </div>
           </button>
           <button
+            id="menu-upload-directory"
+            type="button"
+            className="md-btn-text md-ripple flex w-full items-center gap-3 rounded-[10px] px-3 py-2.5 text-left text-[13px]"
+            onClick={() => {
+              set('activePopover', null);
+              document.getElementById('hidden-directory-input')?.click();
+            }}
+          >
+            <div
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px]"
+              style={{
+                backgroundColor: 'var(--md-primary-container)',
+                color: 'var(--md-on-primary-container)',
+              }}
+            >
+              <Icon name="folder" className="h-4 w-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="font-semibold leading-tight md-text">上传文件夹</div>
+              <div className="mt-0.5 text-[12px] leading-tight md-text-variant">保留目录结构</div>
+            </div>
+          </button>
+          <button
             id="menu-new-folder"
             type="button"
             className="md-btn-text md-ripple flex w-full items-center gap-3 rounded-[10px] px-3 py-2.5 text-left text-[13px]"
@@ -173,7 +190,7 @@ export default function Sidebar() {
               openModal(<NewFolderDialog />);
             }}
           >
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] bg-amber-500/15 text-amber-600 dark:text-amber-400">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] bg-[var(--rx-amber-3)] text-[var(--rx-amber-11)]">
               <Icon name="folder-plus" className="h-4 w-4" />
             </div>
             <div className="min-w-0">
@@ -190,7 +207,7 @@ export default function Sidebar() {
               openModal(<NewMarkdownDialog />);
             }}
           >
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] bg-indigo-500/15 text-indigo-600 dark:text-indigo-400">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] md-container-high md-text-variant">
               <Icon name="file-plus-2" className="h-4 w-4" />
             </div>
             <div className="min-w-0">
@@ -208,18 +225,26 @@ export default function Sidebar() {
                 openModal(<OfflineTaskDialog />);
               }}
             >
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] bg-[var(--rx-green-3)] text-[var(--rx-green-11)]">
                 <Icon name="magnet" className="h-4 w-4" />
               </div>
               <div className="min-w-0">
                 <div className="font-semibold leading-tight md-text">离线下载</div>
                 <div className="mt-0.5 text-[12px] leading-tight md-text-variant">
-                  磁力链 / HTTP
+                  HTTP / HTTPS / Magnet
                 </div>
               </div>
             </button>
           ) : null}
         </div>
+        <input
+          id="hidden-directory-input"
+          type="file"
+          multiple
+          className="hidden"
+          {...{ webkitdirectory: '' }}
+          onChange={handleUploadFiles}
+        />
         <input
           ref={fileInputRef}
           id="hidden-file-input"
@@ -281,14 +306,14 @@ export default function Sidebar() {
               {badgeShares}
             </span>
           </button>
-          {offlineEnabled || badgeTasks > 0 ? (
+          {offlineEnabled ? (
             <button
               data-nav="tasks"
               type="button"
               className={`md-nav-pill md-ripple flex h-10 w-full items-center justify-between px-3 text-[13px] leading-none${
                 state.nav === 'tasks' ? ' active' : ''
               }`}
-              title={offlineEnabled ? '离线下载' : '任务中心'}
+              title="任务中心"
               onClick={() => {
                 goNav('tasks');
                 set('selectedIds', new Set<string>());
@@ -296,7 +321,7 @@ export default function Sidebar() {
             >
               <span className="flex items-center gap-3">
                 <Icon name="git-branch" className="h-[18px] w-[18px]" />
-                <span className="rail-hide">{offlineEnabled ? '离线下载' : '任务中心'}</span>
+                <span className="rail-hide">任务中心</span>
               </span>
               <span
                 id="badge-tasks"
@@ -334,56 +359,29 @@ export default function Sidebar() {
           ))}
         </div>
 
-        {driveEnabled ? (
-          <div className="space-y-1">
-            <div className="rail-hide px-3 pb-1 text-[12px] font-semibold tracking-wide md-text-variant">
-              已连接的云盘
-            </div>
-            <button
-              data-nav="drive"
-              type="button"
-              className={`md-nav-pill md-ripple flex h-10 w-full items-center justify-between px-3 text-[13px] leading-none${
-                state.nav === 'drive' ? ' active' : ''
-              }`}
-              title="多云云盘与已授权文件"
-              onClick={() => {
-                goNav('drive');
-                set('selectedIds', new Set<string>());
-              }}
-            >
-              <span className="flex min-w-0 items-center gap-3">
-                <Icon name="cloud" className="h-[18px] w-[18px]" />
-                <span className="rail-hide min-w-0 truncate">云盘连接</span>
-              </span>
-              <span className="rail-hide flex shrink-0 items-center gap-1.5 text-[12px] font-medium">
-                <span
-                  className="h-2 w-2 rounded-full"
-                  style={{
-                    backgroundColor:
-                      connectedDrives.length > 0
-                        ? 'var(--rx-green-9)'
-                        : reauthDrives.length > 0
-                          ? 'var(--rx-amber-9)'
-                          : 'var(--md-outline)',
-                  }}
-                />
-                {driveStatusLabel}
-              </span>
-            </button>
-          </div>
-        ) : null}
-
         <div className="space-y-1">
           <div className="rail-hide px-3 pb-1 text-[12px] font-semibold tracking-wide md-text-variant">
             系统
           </div>
+          <button
+            className={
+              'md-nav-pill flex h-10 w-full items-center gap-3 px-3 text-[13px]' +
+              (state.nav === 'profile' ? ' active' : '')
+            }
+            title="个人中心"
+            data-nav="profile"
+            onClick={() => goNav('profile')}
+          >
+            <Icon name="user-round" className="h-[18px] w-[18px]" />
+            <span className="rail-hide">个人中心</span>
+          </button>
           <button
             data-nav="settings"
             type="button"
             className={`md-nav-pill md-ripple flex h-10 w-full items-center justify-between px-3 text-[13px] leading-none${
               state.nav === 'settings' ? ' active' : ''
             }`}
-            title="存储与设置"
+            title="设置"
             onClick={() => {
               goNav('settings');
               set('selectedIds', new Set<string>());
@@ -391,7 +389,7 @@ export default function Sidebar() {
           >
             <span className="flex items-center gap-3">
               <Icon name="sliders-horizontal" className="h-[18px] w-[18px]" />
-              <span className="rail-hide">存储与设置</span>
+              <span className="rail-hide">设置</span>
             </span>
           </button>
           {isAdmin ? (
@@ -464,12 +462,12 @@ export default function Sidebar() {
             type="button"
             className="md-btn-tonal md-ripple flex h-9 items-center justify-center gap-1 rounded-[10px] text-[12px] font-semibold leading-none"
             onClick={() => {
-              goNav('settings');
-              set('settingsTab', 'policies');
+              set('profileTab', 'dav');
+              goNav('profile');
             }}
           >
             <Icon name="network" className="h-3.5 w-3.5" />
-            <span>存储与连接</span>
+            <span>WebDAV</span>
           </button>
         </div>
       </div>

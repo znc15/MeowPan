@@ -2,7 +2,6 @@ import ThemeButton from '../ui/ThemeButton';
 import { useEffect } from 'react';
 import { Icon } from '../ui/Icon';
 import { useApp, type AppState } from '../../lib/store';
-import { driveProviderLabel } from '../../lib/connectors';
 import { MobileCreatePanel } from '../../features/FileCreateDialogs';
 
 type PopoverKey = 'search-filter' | 'policy' | 'palette' | 'account';
@@ -86,9 +85,7 @@ export default function Topbar() {
     (t) => t.status === 'queued' || t.status === 'uploading',
   ).length;
   const isAdmin = state.user.role === 'admin';
-  const driveConns = state.driveConnections.filter(
-    (c) => c.status === 'connected' || c.status === 'reauth_required',
-  );
+
   const roleLabel = ROLE_LABEL[state.user.role ?? 'user'] ?? state.user.group;
 
   const handlePolicyPick = (value: string) => {
@@ -246,7 +243,7 @@ export default function Topbar() {
 
       {/* Right Controls */}
       <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-        {/* Storage Policy Switcher (live policies + connected cloud drives) */}
+        {/* Storage Policy Switcher (available policies) */}
         <div className="relative">
           <button
             id="policy-dropdown-btn"
@@ -315,59 +312,6 @@ export default function Topbar() {
                 </button>
               );
             })}
-            {state.features.drive_enabled ? (
-              <>
-                <div className="my-1 mp-hairline-t" />
-                <div className="px-3 pb-1 pt-1 text-[12px] font-semibold md-text-variant">
-                  已连接的云盘
-                </div>
-                {driveConns.length > 0 ? (
-                  driveConns.map((conn) => (
-                    <button
-                      key={conn.id}
-                      type="button"
-                      data-drive-option={conn.id}
-                      className="md-btn-text md-ripple flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left"
-                      onClick={() => {
-                        set('activeDriveConnectionId', conn.id);
-                        set('activePopover', null);
-                        goNav('drive');
-                      }}
-                    >
-                      <span className="flex min-w-0 items-center gap-2 text-[13px] font-semibold">
-                        <Icon name="cloud" className="h-4 w-4 shrink-0" />
-                        <span className="truncate">
-                          {driveProviderLabel(conn.provider_key)}
-                          {conn.remote_email || conn.remote_name
-                            ? ` / ${conn.remote_email || conn.remote_name}`
-                            : ''}
-                        </span>
-                      </span>
-                      <span
-                        className={`shrink-0 rounded-[6px] px-1.5 py-0.5 text-[12px] font-semibold ${
-                          conn.status === 'connected' ? 'mp-status-success' : 'mp-status-warn'
-                        }`}
-                      >
-                        {conn.status === 'connected' ? '已连接' : '需重新授权'}
-                      </span>
-                    </button>
-                  ))
-                ) : (
-                  <button
-                    type="button"
-                    data-drive-option="connect"
-                    className="md-btn-text md-ripple flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-[13px] font-semibold"
-                    onClick={() => {
-                      set('activePopover', null);
-                      goNav('drive');
-                    }}
-                  >
-                    <Icon name="cloud" className="h-4 w-4 shrink-0" />
-                    <span>连接云盘</span>
-                  </button>
-                )}
-              </>
-            ) : null}
           </div>
         </div>
 
@@ -624,7 +568,9 @@ export default function Topbar() {
                 <span className="mp-status-info rounded-[6px] px-2 py-0.5 text-[12px] font-semibold">
                   {roleLabel}
                 </span>
-                <span className="truncate text-[12px] md-text-variant">{state.user.group}</span>
+                {state.user.group !== roleLabel && (
+                  <span className="truncate text-[12px] md-text-variant">{state.user.group}</span>
+                )}
               </div>
             </div>
             <div className="space-y-0.5">
@@ -688,7 +634,7 @@ export default function Topbar() {
                 }}
               >
                 <Icon name="sliders-horizontal" className="h-4 w-4" />
-                <span>存储与设置</span>
+                <span>设置</span>
               </button>
               {isAdmin ? (
                 <button
@@ -716,20 +662,16 @@ export default function Topbar() {
                 <Icon name="trash-2" className="h-4 w-4" />
                 <span>回收站</span>
               </button>
-              {state.features.drive_enabled ? (
+              {state.features.billing_enabled && (
                 <button
-                  id="acc-go-drive"
-                  type="button"
-                  className="md-btn-text md-ripple flex w-full items-center gap-2.5 rounded-[10px] px-3 py-2 text-[13px] font-medium"
-                  onClick={() => {
-                    set('activePopover', null);
-                    goNav('drive');
-                  }}
+                  id="acc-go-billing"
+                  className="md-btn-text flex w-full items-center gap-2.5 rounded-[10px] px-3 py-2 text-[13px] font-medium"
+                  onClick={() => goNav('billing')}
                 >
-                  <Icon name="cloud" className="h-4 w-4" />
-                  <span>云盘连接</span>
+                  <Icon name="crown" className="h-4 w-4" />
+                  会员扩容
                 </button>
-              ) : null}
+              )}
               <div className="my-1 mp-hairline-t" />
               <button
                 id="acc-logout"

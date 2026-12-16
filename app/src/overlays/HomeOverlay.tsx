@@ -9,7 +9,7 @@ const STAGE_ORDER: StageKey[] = ['local', 's3', 'drive'];
 const STAGE_LABELS: Record<StageKey, string> = {
   local: '本地卷',
   s3: 'S3 兼容',
-  drive: 'Google Drive',
+  drive: '多云存储',
 };
 const STAGE_DETAILS: Record<
   StageKey,
@@ -28,26 +28,24 @@ const STAGE_DETAILS: Record<
     tags: ['S3 兼容', '可恢复分片上传'],
   },
   drive: {
-    title: 'Google Drive',
-    endpoint: 'drive.file 授权范围',
-    description: '仅管理经用户选择或本应用创建的已授权文件。',
-    tags: ['已授权文件', '独立连接管理'],
+    title: '云盘与协议',
+    endpoint: '站点统一管理',
+    description: '通过同一个文件工作台访问分配给你的云盘与 WebDAV 存储。',
+    tags: ['多云存储', '统一授权'],
   },
 };
-
-const BLOCK_THEMES = ['mdui-block-secondary', 'mdui-block-solid', 'mdui-block-tertiary'];
-const CNY_FORMATTER = new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY' });
 
 export default function HomeOverlay() {
   const { state, set, openOverlay, goNav } = useApp();
   const [stageNode, setStageNode] = useState<StageKey>('local');
-  const driveEnabled = state.features.drive_enabled;
+
   const billingEnabled = state.features.billing_enabled;
   const downloadEnabled = state.features.download_enabled;
   const registrationEnabled = state.features.registration_enabled;
-  const activeStageKey: StageKey = stageNode === 'drive' && !driveEnabled ? 'local' : stageNode;
+  const activeStageKey = stageNode;
+  const action = state.authenticated ? '进入控制台' : registrationEnabled ? '登录 / 注册' : '登录';
   const stage = STAGE_DETAILS[activeStageKey];
-  const visibleStageKeys = STAGE_ORDER.filter((key) => key !== 'drive' || driveEnabled);
+  const visibleStageKeys = STAGE_ORDER;
 
   const openAuth = (mode: 'login' | 'register') => {
     set('authMode', mode);
@@ -76,7 +74,7 @@ export default function HomeOverlay() {
       className="md-shell cv-overlay-enter fixed inset-0 z-50 flex flex-col overflow-x-hidden overflow-y-auto scroll-smooth"
     >
       <header
-        className="sticky top-0 z-30 border-b md-border-subtle backdrop-blur-md"
+        className="sticky top-0 z-30 mp-hairline-b backdrop-blur-md"
         style={{ backgroundColor: 'color-mix(in srgb, var(--md-surface) 86%, transparent)' }}
       >
         <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-2 px-4 sm:gap-3 sm:px-6 lg:px-8">
@@ -166,27 +164,15 @@ export default function HomeOverlay() {
               id="home-theme-btn"
               className="md-btn-text md-ripple flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
             />
-            {!state.authenticated ? (
-              <button
-                id="home-login-btn"
-                type="button"
-                onClick={() => openAuth('login')}
-                className="md-btn-tonal md-ripple hidden h-9 shrink-0 items-center justify-center whitespace-nowrap rounded-full px-4 text-[15px] font-semibold sm:inline-flex"
-              >
-                登录
-              </button>
-            ) : null}
+
             <button
               id="home-enter-btn"
               type="button"
               onClick={enterWorkspace}
-              aria-label="进入工作台"
+              aria-label={action}
               className="md-btn-filled md-ripple inline-flex h-9 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[15px] font-semibold sm:px-4"
             >
-              <span id="home-enter-label">
-                <span className="sm:hidden">进入</span>
-                <span className="hidden sm:inline">进入工作台</span>
-              </span>
+              <span id="home-enter-label">{action}</span>
               <Icon name="arrow-right" className="hidden h-4 w-4 shrink-0 sm:block" />
             </button>
           </div>
@@ -223,8 +209,8 @@ export default function HomeOverlay() {
                 className="cv-stagger mt-5 max-w-xl text-[15px] leading-relaxed md-text-variant"
                 style={{ '--d': '160ms' } as CSSProperties}
               >
-                本地卷与 S3 兼容存储、可恢复分片上传、外链与提取码权限、回收站保护
-                {driveEnabled ? '、Google Drive 已授权文件工作区' : ''}与审计监控。
+                本地存储、对象存储和多云网盘，支持 16
+                种后端存储策略。文件可分片上传、在线编辑，也可通过外链或 WebDAV 访问。
               </p>
 
               <div
@@ -238,21 +224,8 @@ export default function HomeOverlay() {
                   className="md-btn-filled md-ripple inline-flex h-12 items-center justify-center gap-2 rounded-full px-7 text-[15px] font-semibold shadow-sm"
                 >
                   <Icon name="layout-dashboard" className="h-4 w-4" />
-                  <span id="home-hero-primary-label">进入工作台</span>
+                  <span id="home-hero-primary-label">{action}</span>
                 </button>
-                {!state.authenticated ? (
-                  <button
-                    id="home-hero-auth"
-                    type="button"
-                    onClick={() => openAuth('login')}
-                    className="md-btn-tonal md-ripple inline-flex h-12 items-center justify-center gap-2 rounded-full px-6 text-[15px] font-semibold"
-                  >
-                    <Icon name="log-in" className="h-4 w-4" />
-                    <span id="home-hero-auth-label">
-                      {registrationEnabled ? '登录 / 注册' : '登录'}
-                    </span>
-                  </button>
-                ) : null}
               </div>
 
               <div
@@ -260,7 +233,7 @@ export default function HomeOverlay() {
                 style={{ '--d': '320ms' } as CSSProperties}
               >
                 <div className="mdui-block-primary mdui-shape-pill-sm min-w-0 px-4 py-3.5">
-                  <div className="truncate font-mono text-[24px] font-bold leading-none">2 类</div>
+                  <div className="truncate font-mono text-[24px] font-bold leading-none">16 种</div>
                   <div id="home-stat-1" className="mt-1.5 text-[12px] font-medium opacity-85">
                     存储驱动
                   </div>
@@ -463,15 +436,15 @@ export default function HomeOverlay() {
                     <Icon name="hard-drive" className="h-5 w-5" />
                   </span>
                   <span className="mdui-pill-chip rounded-full px-3 py-1 text-[12px] font-bold">
-                    {driveEnabled ? 'Google Drive' : '审计监控'}
+                    多云存储
                   </span>
                 </div>
                 <div className="mt-4">
                   <div id="stage-mid-title" className="text-[15px] font-bold">
-                    {driveEnabled ? '已授权文件工作区' : '审计与监控'}
+                    统一的文件工作台
                   </div>
                   <div id="stage-mid-sub" className="mt-1 text-[12px] opacity-80">
-                    {driveEnabled ? '仅管理经用户授权的文件' : '审计日志与监控指标'}
+                    上传时可切换存储策略
                   </div>
                 </div>
                 <div className="mt-4 flex flex-col gap-2">
@@ -482,15 +455,6 @@ export default function HomeOverlay() {
                     className="mdui-pill-chip md-ripple flex items-center justify-between rounded-[14px] px-3.5 py-2.5 text-[12px] font-semibold"
                   >
                     <span id="stage-jump-tasks">查看开发文档</span>
-                    <Icon name="arrow-up-right" className="h-4 w-4" />
-                  </button>
-                  <button
-                    type="button"
-                    data-home-jump="files"
-                    onClick={enterWorkspace}
-                    className="mdui-pill-chip md-ripple flex items-center justify-between rounded-[14px] px-3.5 py-2.5 text-[12px] font-semibold"
-                  >
-                    <span id="stage-jump-files">进入工作台</span>
                     <Icon name="arrow-up-right" className="h-4 w-4" />
                   </button>
                 </div>
@@ -514,7 +478,7 @@ export default function HomeOverlay() {
               围绕文件存取的核心能力
             </h2>
             <p id="home-feat-sub" className="mt-3 text-[15px] leading-relaxed md-text-variant">
-              从本地卷与 S3 兼容存储，到外链权限、回收站保护和审计监控，能力与真实接口一一对应。
+              从本地卷与 S3 兼容存储，到外链权限、回收站保护和审计监控，统一管理文件。
             </p>
           </div>
 
@@ -533,13 +497,10 @@ export default function HomeOverlay() {
                   </span>
                 </div>
                 <h3 id="home-f1-t" className="mt-6 text-[24px] font-bold tracking-tight">
-                  本地卷与 S3 兼容存储
+                  16 种后端存储策略
                 </h3>
                 <p id="home-f1-d" className="mt-3 max-w-xl text-[15px] leading-relaxed opacity-85">
-                  站点可配置本地卷与 S3 兼容存储策略，上传按策略写入；
-                  {driveEnabled
-                    ? '用户也可连接 Google Drive，仅管理经授权的文件。'
-                    : '文件列表、预览与下载统一读取真实节点数据。'}
+                  管理员按用户组分配默认策略，文件可存入本地、远程节点、对象存储或云盘。
                 </p>
               </div>
               <div className="mt-7 flex flex-wrap items-center gap-2.5">
@@ -549,11 +510,9 @@ export default function HomeOverlay() {
                 <span className="mdui-pill-chip rounded-full px-3.5 py-1.5 text-[12px] font-semibold">
                   S3 兼容存储
                 </span>
-                {driveEnabled ? (
-                  <span className="mdui-pill-chip rounded-full px-3.5 py-1.5 text-[12px] font-semibold">
-                    Google Drive 已授权文件
-                  </span>
-                ) : null}
+                <span className="mdui-pill-chip rounded-full px-3.5 py-1.5 text-[12px] font-semibold">
+                  云盘与协议
+                </span>
               </div>
             </div>
 
@@ -640,26 +599,17 @@ export default function HomeOverlay() {
                   回收站保护与审计监控
                 </h3>
                 <p id="home-f4-d" className="mt-3 max-w-xl text-[15px] leading-relaxed opacity-85">
-                  删除的文件进入回收站，保留期内可还原；管理员可查看用户、配额、任务与审计日志，监控指标来自真实后端接口。
+                  删除的文件进入回收站，保留期内可还原；管理员可查看用户、配额、任务与审计日志。
                 </p>
               </div>
               <div className="mt-7 flex flex-wrap items-center gap-2.5">
-                <button
-                  type="button"
-                  id="home-bento-auth"
-                  onClick={enterWorkspace}
-                  className="mdui-pill-chip md-ripple inline-flex items-center gap-2 rounded-full px-4 py-2.5 text-[12px] font-semibold"
-                >
-                  <span>进入工作台</span>
-                  <Icon name="arrow-right" className="h-4 w-4" />
-                </button>
                 <button
                   type="button"
                   data-home-jump="settings"
                   onClick={() => goWorkspace('settings')}
                   className="mdui-pill-chip md-ripple inline-flex items-center gap-2 rounded-full px-4 py-2.5 text-[12px] font-semibold"
                 >
-                  <span>查看存储与连接</span>
+                  <span>查看存储策略</span>
                   <Icon name="sliders-horizontal" className="h-4 w-4" />
                 </button>
               </div>
@@ -733,20 +683,18 @@ export default function HomeOverlay() {
             >
               <div className="min-w-0">
                 <span className="mdui-pill-chip mdui-shape-badge inline-flex h-11 w-11 items-center justify-center">
-                  <Icon name={driveEnabled ? 'hard-drive' : 'activity'} className="h-5 w-5" />
+                  <Icon name="activity" className="h-5 w-5" />
                 </span>
                 <h3 id="home-sc3-t" className="mt-5 text-[24px] font-bold">
-                  {driveEnabled ? 'Google Drive 已授权文件工作区' : '审计与监控'}
+                  审计与监控
                 </h3>
                 <p id="home-sc3-d" className="mt-2.5 text-[15px] leading-relaxed opacity-85">
-                  {driveEnabled
-                    ? '用户主动连接 Google Drive 后，仅管理已授权选择的文件；断开连接不影响本地网盘使用。'
-                    : '管理员可查看审计日志与监控指标，敏感操作留痕。'}
+                  管理员可查看审计日志与监控指标，敏感操作留痕。
                 </p>
               </div>
               <div className="mt-6 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[12px] opacity-80">
-                <span>{driveEnabled ? 'drive.file 最小授权' : '审计日志'}</span>
-                <span>{driveEnabled ? '独立连接管理' : '监控指标'}</span>
+                <span>审计日志</span>
+                <span>监控指标</span>
               </div>
             </div>
           </div>
@@ -782,67 +730,6 @@ export default function HomeOverlay() {
                 <Icon name="chevron-right" className="h-4 w-4" />
               </button>
             </div>
-            {state.plans.length > 0 ? (
-              <div
-                id="home-plans-grid"
-                className="cv-reveal is-visible mt-8 grid grid-cols-1 gap-5 md:grid-cols-3"
-                style={{ '--rd': '80ms' } as CSSProperties}
-              >
-                {state.plans.map((plan, idx) => {
-                  const isCurrent = plan.id === state.membership.tierId;
-                  const isFeatured = plan.id === 'pro';
-                  const themeCls = BLOCK_THEMES[idx % BLOCK_THEMES.length];
-                  const priceStr =
-                    plan.monthlyCNY === 0 ? '免费' : `${CNY_FORMATTER.format(plan.monthlyCNY)}/月`;
-                  const perks = plan.perksZh.slice(0, 3);
-                  return (
-                    <div
-                      key={plan.id}
-                      className={`${themeCls} mdui-block-card flex min-w-0 flex-col justify-between p-7`}
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[24px] font-bold">{plan.nameZh}</span>
-                          {isFeatured ? (
-                            <span className="mdui-pill-chip rounded-full px-3 py-1 text-[12px] font-bold">
-                              推荐方案
-                            </span>
-                          ) : null}
-                        </div>
-                        <div className="mt-4 flex flex-wrap items-baseline gap-2">
-                          <span className="font-mono text-[24px] font-bold tracking-tight">
-                            {priceStr}
-                          </span>
-                          <span className="text-[12px] opacity-80">
-                            {plan.quotaGB >= 1024
-                              ? `${plan.quotaGB / 1024} TB`
-                              : `${plan.quotaGB} GB`}
-                          </span>
-                        </div>
-                        <ul className="mt-5 space-y-2.5 text-[15px] opacity-90">
-                          {perks.map((pk) => (
-                            <li key={pk} className="flex items-center gap-2">
-                              <Icon name="check-circle-2" className="h-4 w-4 shrink-0" />
-                              <span>{pk}</span>
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                      <button
-                        type="button"
-                        data-home-plan={plan.id}
-                        onClick={() => goWorkspace('billing')}
-                        className="mdui-pill-chip md-ripple mt-7 flex h-11 w-full items-center justify-center rounded-full text-[15px] font-bold"
-                      >
-                        {isCurrent ? '当前方案，前往管理' : '选择此方案'}
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            ) : (
-              <p className="mt-8 text-[15px] md-text-variant">暂无可用方案</p>
-            )}
           </section>
         ) : null}
       </main>
@@ -857,7 +744,7 @@ export default function HomeOverlay() {
               <Icon name="cloud" className="h-5 w-5" />
             </div>
             <div className="min-w-0">
-              <div className="text-[15px] font-bold md-text">MeowPan</div>
+              <div className="text-[15px] font-bold md-text">{state.brand}</div>
               <div id="home-footer-note" className="mt-0.5 text-[12px] md-text-variant">
                 Material Design 3 私有网盘
               </div>
@@ -870,7 +757,7 @@ export default function HomeOverlay() {
               onClick={enterWorkspace}
               className="md-btn-filled md-ripple rounded-full px-4 py-2 text-[12px] font-semibold"
             >
-              进入工作台
+              {action}
             </button>
             {downloadEnabled ? (
               <button
@@ -888,28 +775,6 @@ export default function HomeOverlay() {
             >
               开发文档
             </button>
-            {!state.authenticated ? (
-              <>
-                <button
-                  type="button"
-                  id="home-foot-login"
-                  onClick={() => openAuth('login')}
-                  className="md-btn-text md-ripple rounded-full px-4 py-2 text-[12px] font-semibold"
-                >
-                  登录
-                </button>
-                {registrationEnabled ? (
-                  <button
-                    type="button"
-                    id="home-foot-register"
-                    onClick={() => openAuth('register')}
-                    className="md-btn-text md-ripple rounded-full px-4 py-2 text-[12px] font-semibold"
-                  >
-                    注册
-                  </button>
-                ) : null}
-              </>
-            ) : null}
           </div>
         </div>
       </footer>

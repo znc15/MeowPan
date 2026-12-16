@@ -1,3 +1,4 @@
+import Select from '../../components/ui/Select';
 import {
   createContext,
   useContext,
@@ -22,13 +23,17 @@ const units = {
 };
 type Unit = keyof typeof units;
 
-function normalizeBytes(data: FormData) {
+export function normalizeBytes(data: FormData) {
   const errors: Record<string, string> = {};
   for (const [field, unit] of data) {
     if (!field.startsWith('unit:')) continue;
     const name = field.slice(5);
     const raw = value(data, name);
     if (!raw) continue;
+    if (!/^\d+(?:\.\d+)?$/.test(raw)) {
+      errors[name] = '请输入非负数';
+      continue;
+    }
     const [whole, fraction = ''] = raw.split('.');
     const factor = 10n ** BigInt(fraction.length);
     const n = BigInt(whole + fraction) * units[unit as Unit];
@@ -196,14 +201,13 @@ export function Choice({
 }: { initial?: string; items: Record<string, string>; optional?: string } & Props) {
   return (
     <Field name={name} label={label}>
-      <select name={name} defaultValue={initial ?? ''} required={!optional}>
-        {optional && <option value="">{optional}</option>}
-        {Object.entries(items).map(([id, text]) => (
-          <option key={id} value={id}>
-            {text}
-          </option>
-        ))}
-      </select>
+      <Select
+        name={name}
+        label={label}
+        defaultValue={initial || (optional ? '' : undefined)}
+        options={{ ...(optional ? { '': optional } : {}), ...items }}
+        required={!optional}
+      />
     </Field>
   );
 }
@@ -212,8 +216,14 @@ export function Size({
   label,
   initial,
   placeholder,
+  onUnitChange,
   required = true,
-}: Props & { initial?: string; placeholder?: string; required?: boolean }) {
+}: Props & {
+  initial?: string;
+  placeholder?: string;
+  onUnitChange?: () => void;
+  required?: boolean;
+}) {
   const n = BigInt(initial || 0);
   const keys = Object.keys(units) as Unit[];
   const unit =
@@ -237,11 +247,13 @@ export function Size({
           required={required}
           defaultValue={initial === undefined ? '' : String(n / units[unit])}
         />
-        <select name={'unit:' + name} aria-label={label + '单位'} defaultValue={unit}>
-          {keys.map((k) => (
-            <option key={k}>{k}</option>
-          ))}
-        </select>
+        <Select
+          name={'unit:' + name}
+          label={label + '单位'}
+          defaultValue={unit}
+          onChange={onUnitChange}
+          options={Object.fromEntries(keys.map((k) => [k, k]))}
+        />
       </span>
     </Field>
   );

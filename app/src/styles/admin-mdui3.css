@@ -24,7 +24,7 @@
 [data-tone='settings'] {
   --tone: light-dark(#008573, #0bd8b6);
 }
-[data-tone='oauth'] {
+[data-tone='billing'] {
   --tone: light-dark(#00749e, #75c7f0);
 }
 [data-tone='tasks'] {
@@ -571,7 +571,7 @@
 .adm-tools > .adm-icon {
   margin-left: auto;
 }
-.adm :is(input:not([type='checkbox']), select, textarea),
+.adm :is(input:not([type='checkbox'], [type='hidden']), .mp-select, textarea),
 .adm-search {
   min-width: 0;
   max-width: 100%;
@@ -591,7 +591,7 @@
   height: 16px;
   vertical-align: middle;
 }
-.adm select {
+.adm .mp-select {
   cursor: pointer;
 }
 .adm .adm-field textarea {
@@ -763,7 +763,7 @@
 .adm-pager > span:first-child {
   margin-right: auto;
 }
-.adm-pager select {
+.adm-pager .mp-select {
   height: 34px;
 }
 .adm-dialog,
@@ -807,7 +807,7 @@
   padding: 14px 20px;
 }
 .adm-dialog-body {
-  padding: 20px;
+  padding: 24px;
 }
 .adm-dialog-body .adm-tools {
   padding: 0 0 12px;
@@ -837,12 +837,12 @@
   color: var(--muted);
   min-width: 0;
 }
-.adm-field :is(input, textarea, select) {
+.adm-field :is(input, textarea, .mp-select) {
   width: 100%;
   font-size: 14px;
   font-weight: 400;
 }
-.adm-field.invalid :is(input, textarea, select) {
+.adm-field.invalid :is(input, textarea, .mp-select) {
   border-color: var(--rx-red-9);
 }
 .adm-check {
@@ -855,7 +855,7 @@
   display: flex;
   gap: 6px;
 }
-.adm-size select {
+.adm-size .mp-select {
   width: 84px;
   flex: none;
 }
@@ -910,7 +910,7 @@
   padding: 32px;
 }
 .adm-empty {
-  padding-block: 60px;
+  padding-block: clamp(36px, 9vh, 84px);
   color: var(--muted);
 }
 .adm-art {
@@ -1050,7 +1050,7 @@
     grid-template-columns: minmax(0, 1fr);
     gap: 14px;
   }
-  .adm :is(.adm-tools, .adm-actions) :is(select, button) {
+  .adm :is(.adm-tools, .adm-actions) :is(.mp-select, button) {
     min-height: 40px;
   }
   .adm-tools > .adm-search {

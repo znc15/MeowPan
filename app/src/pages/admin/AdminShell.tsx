@@ -21,7 +21,7 @@ import Files from './Files';
 import Shares from './Shares';
 import Trash from './Trash';
 import Settings from './Settings';
-import OAuth from './OAuth';
+import Billing from './Billing';
 import Tasks from './Tasks';
 import Logs from './Logs';
 
@@ -34,7 +34,7 @@ const pages = {
   shares: Shares,
   trash: Trash,
   settings: Settings,
-  oauth: OAuth,
+  billing: Billing,
   tasks: Tasks,
   logs: Logs,
 };

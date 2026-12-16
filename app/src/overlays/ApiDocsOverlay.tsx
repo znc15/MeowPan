@@ -46,7 +46,7 @@ const ERROR_DICTIONARY: ErrorDoc[] = [
   { status: '409', code: 'NAME_CONFLICT', handling: '改名或选择其他位置，禁止静默覆盖' },
   { status: '409', code: 'QUOTA_EXCEEDED', handling: '释放空间或调整配额后重试' },
   { status: '412', code: 'VERSION_CONFLICT', handling: '刷新版本后使用新 If-Match 重试' },
-  { status: '409', code: 'DRIVE_REAUTH_REQUIRED', handling: '在存储与连接中重新授权 Google Drive' },
+  { status: '409', code: 'DRIVE_REAUTH_REQUIRED', handling: '请管理员在存储管理中重新授权' },
   { status: '429', code: 'RATE_LIMITED', handling: '按 retry_after_seconds 等待后重试' },
   { status: '502', code: 'PROVIDER_ERROR', handling: '显示安全摘要与追踪号，可重试' },
   { status: '503', code: 'STORAGE_UNAVAILABLE', handling: '检查存储配置或稍后重试' },
@@ -360,8 +360,8 @@ export default function ApiDocsOverlay() {
               MeowPan API 文档
             </h1>
             <p className="mt-2.5 max-w-2xl text-[15px] leading-relaxed opacity-85">
-              同源 REST API，覆盖启动配置、认证、文件与分片上传、外链分享、回收站、OAuth、Google
-              Drive 已授权文件、任务与管理接口。
+              同源 REST
+              API，覆盖启动配置、认证、文件与分片上传、外链分享、回收站、OAuth、多云存储、任务与管理接口。
             </p>
             <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="mdui-pill-chip min-w-0 rounded-[16px] p-4">

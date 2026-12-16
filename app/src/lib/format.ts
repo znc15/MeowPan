@@ -22,44 +22,44 @@ export interface FileMeta {
 const FILE_META: Record<string, FileMeta> = {
   folder: {
     icon: 'folder',
-    bg: 'bg-amber-500/15',
-    text: 'text-amber-700 dark:text-amber-300',
+    bg: 'bg-[var(--rx-amber-3)]',
+    text: 'text-[var(--rx-amber-11)]',
     label: '文件夹',
   },
   image: {
     icon: 'image',
-    bg: 'bg-sky-500/15',
-    text: 'text-sky-700 dark:text-sky-300',
+    bg: 'bg-[var(--rx-blue-3)]',
+    text: 'text-[var(--rx-blue-11)]',
     label: '图片',
   },
   pdf: {
     icon: 'file-text',
-    bg: 'bg-rose-500/15',
-    text: 'text-rose-700 dark:text-rose-300',
+    bg: 'bg-[var(--rx-red-3)]',
+    text: 'text-[var(--rx-red-11)]',
     label: 'PDF 文档',
   },
   doc: {
     icon: 'file-spreadsheet',
-    bg: 'bg-emerald-500/15',
-    text: 'text-emerald-700 dark:text-emerald-300',
+    bg: 'bg-[var(--rx-green-3)]',
+    text: 'text-[var(--rx-green-11)]',
     label: '办公文档',
   },
   code: {
     icon: 'file-code-2',
-    bg: 'bg-indigo-500/15',
-    text: 'text-indigo-700 dark:text-indigo-300',
+    bg: 'md-container-high',
+    text: 'md-text-variant',
     label: '代码 / 配置',
   },
   video: {
     icon: 'film',
-    bg: 'bg-violet-500/15',
-    text: 'text-violet-700 dark:text-violet-300',
+    bg: 'md-container-high',
+    text: 'md-text-variant',
     label: '影音媒体',
   },
   archive: {
     icon: 'archive',
-    bg: 'bg-zinc-500/15',
-    text: 'text-zinc-700 dark:text-zinc-300',
+    bg: 'md-container-high',
+    text: 'md-text-variant',
     label: '镜像 / 压缩包',
   },
 };
@@ -68,8 +68,8 @@ export function getFileMeta(type: FileType | string): FileMeta {
   return (
     FILE_META[type] ?? {
       icon: 'file',
-      bg: 'bg-zinc-500/15',
-      text: 'text-zinc-700 dark:text-zinc-300',
+      bg: 'md-container-high',
+      text: 'md-text-variant',
       label: '文件',
     }
   );

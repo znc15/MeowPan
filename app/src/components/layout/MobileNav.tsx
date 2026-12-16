@@ -7,7 +7,6 @@ const MOB_MAP: Partial<Record<NavKey, number>> = {
   images: 0,
   docs: 0,
   media: 0,
-  drive: 0,
   admin: 0,
   tasks: 1,
   shares: 2,
@@ -28,7 +27,7 @@ export default function MobileNav() {
     { key: 'files', label: '文件', icon: 'hard-drive' },
     {
       key: 'tasks',
-      label: offlineEnabled ? '离线' : '传输',
+      label: offlineEnabled ? '任务' : '传输',
       icon: offlineEnabled ? 'git-branch' : 'arrow-up-down',
     },
     { key: 'shares', label: '分享', icon: 'share-2' },

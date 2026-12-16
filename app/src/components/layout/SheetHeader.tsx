@@ -13,7 +13,7 @@ const SORT_LABELS: Record<AppState['sortBy'], string> = {
 const SETTINGS_TABS: Array<{ id: AppState['settingsTab']; label: string; icon: string }> = [
   { id: 'account', label: '账户资料', icon: 'user-cog' },
   { id: 'notifications', label: '通知偏好', icon: 'bell' },
-  { id: 'policies', label: '存储与连接', icon: 'database' },
+  { id: 'policies', label: '存储策略', icon: 'database' },
   { id: 'appearance', label: '语言与主题', icon: 'palette' },
 ];
 
@@ -37,10 +37,7 @@ export default function SheetHeader() {
     };
   }, [state.activePopover, set]);
 
-  const rawPath = getBreadcrumbPath(state);
-  const path = rawPath.map((seg) =>
-    seg.id === 'tasks' && !offlineEnabled ? { ...seg, name: '任务中心' } : seg,
-  );
+  const path = getBreadcrumbPath(state);
   const countLabel = getCountLabel(state);
   const showSort = ['files', 'images', 'docs', 'media'].includes(state.nav);
   const isFiles = state.nav === 'files';
@@ -80,9 +77,9 @@ export default function SheetHeader() {
 
   const taskTabs: Array<{ id: AppState['taskFilter']; label: string; count: number }> = [
     { id: 'all', label: '全部任务', count: cntAll },
-    { id: 'active', label: '进行中 / 暂停', count: cntAct },
+    { id: 'active', label: '未完成', count: cntAct },
     { id: 'completed', label: '已完成', count: cntDone },
-    { id: 'failed', label: '失败', count: cntFail },
+    { id: 'failed', label: '失败 / 已取消', count: cntFail },
   ];
 
   const handleSortPick = (field: AppState['sortBy']) => {
@@ -413,7 +410,7 @@ export default function SheetHeader() {
                 onClick={() => openModal(<OfflineTaskDialog />)}
               >
                 <Icon name="plus" className="h-4 w-4" />
-                添加离线任务
+                离线下载
               </button>
             ) : null}
           </div>

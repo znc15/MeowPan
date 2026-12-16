@@ -1,3 +1,4 @@
+import Picker from '../../components/ui/Select';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { AlertCircle, ChevronLeft, ChevronRight, Inbox, RefreshCw, Search, X } from 'lucide-react';
 import type { AdminPage } from '../../lib/api';
@@ -85,17 +86,12 @@ export function Pager({ page, filters }: { page: AdminPage<unknown>; filters: Fi
   return (
     <div className="adm-pager mp-hairline-t">
       <span>共 {page.total} 条</span>
-      <select
-        aria-label="每页条数"
-        value={page.limit}
-        onChange={(e) => filters.change('limit', e.target.value)}
-      >
-        {[10, 20, 50, 100].map((n) => (
-          <option key={n} value={n}>
-            {n} 条 / 页
-          </option>
-        ))}
-      </select>
+      <Picker
+        label="每页条数"
+        value={String(page.limit)}
+        options={Object.fromEntries([10, 20, 50, 100].map((n) => [n, n + ' 条 / 页']))}
+        onChange={(v) => filters.change('limit', v)}
+      />
       <button
         className="adm-icon"
         aria-label="上一页"
@@ -196,18 +192,12 @@ export function Select({
   required?: boolean;
 }) {
   return (
-    <select
-      aria-label={label}
+    <Picker
+      label={label}
       value={filters.params[name] ?? ''}
-      onChange={(e) => filters.change(name, e.target.value)}
-    >
-      {!required && <option value="">{label}</option>}
-      {Object.entries(items).map(([v, k]) => (
-        <option value={v} key={v}>
-          {k}
-        </option>
-      ))}
-    </select>
+      onChange={(v) => filters.change(name, v)}
+      options={{ ...(!required ? { '': label } : {}), ...items }}
+    />
   );
 }
 export function Sort({ filters, items }: { filters: Filters; items: Record<string, string> }) {

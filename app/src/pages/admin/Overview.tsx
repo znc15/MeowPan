@@ -51,7 +51,7 @@ export function Metrics({ metrics: m }: { metrics: AdminMetricsDTO }) {
         <Activity size={19} />
         请求总量<strong>{count(m.total_requests)}</strong>
       </div>
-      <div data-tone="oauth">
+      <div data-tone="billing">
         <Gauge size={19} />
         P95 延迟
         <strong>{m.latency_p95_ms == null ? '暂无数据' : count(m.latency_p95_ms) + ' ms'}</strong>

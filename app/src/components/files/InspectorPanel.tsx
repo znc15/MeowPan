@@ -1,3 +1,4 @@
+import { DirectLinks } from './FileExtras';
 import { useEffect, useMemo, useState, type CSSProperties, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { api, formatApiErrorMessage, type AuditEventDTO, type NodeDTO } from '../../lib/api';
@@ -126,7 +127,7 @@ export default function InspectorPanel() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [inspectedId, detailReload]);
+  }, [inspectedId, detailReload, item?.version]);
 
   useEffect(() => {
     if (isWide) return;
@@ -176,7 +177,6 @@ export default function InspectorPanel() {
     const visible = getVisibleFiles(state);
     const totalSize = visible.reduce((acc, f) => acc + (f.size || 0), 0);
     const pageName = getBreadcrumbPath(state).slice(-1)[0]?.name ?? '我的文件';
-    const connectedDrives = state.driveConnections.filter((c) => c.status === 'connected').length;
 
     const content = (
       <>
@@ -225,12 +225,6 @@ export default function InspectorPanel() {
               {state.policies.filter((p) => p.enabled !== false).length} 个
             </span>
           </div>
-          {state.features.drive_enabled ? (
-            <div className="flex justify-between gap-2">
-              <span className="md-text-variant">已连接云盘</span>
-              <span className="font-semibold md-text">{connectedDrives} 个</span>
-            </div>
-          ) : null}
         </div>
       </>
     );
@@ -464,14 +458,22 @@ export default function InspectorPanel() {
           </button>
         </div>
         {item.type !== 'folder' ? (
-          <a
-            href={api.files.downloadUrl(item.id)}
-            download={item.name}
-            className="md-btn-tonal md-ripple mt-1.5 flex h-9 items-center justify-center gap-1.5 rounded-[10px] text-[12px] font-semibold no-underline"
-          >
-            <Icon name="download" className="h-3.5 w-3.5" />
-            <span>下载</span>
-          </a>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              className="md-btn-tonal mt-1.5 rounded-[10px] text-xs font-semibold"
+              onClick={() => openModal(<DirectLinks file={item} />)}
+            >
+              获取直链
+            </button>
+            <a
+              href={api.files.downloadUrl(item.id)}
+              download={item.name}
+              className="md-btn-tonal md-ripple mt-1.5 flex h-9 items-center justify-center gap-1.5 rounded-[10px] text-[12px] font-semibold no-underline"
+            >
+              <Icon name="download" className="h-3.5 w-3.5" />
+              <span>下载</span>
+            </a>
+          </div>
         ) : null}
       </div>
 

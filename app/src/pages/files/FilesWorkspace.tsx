@@ -1,3 +1,4 @@
+import { selectionClass } from '../../lib/select';
 import type {
   CSSProperties,
   KeyboardEvent as ReactKeyboardEvent,
@@ -71,6 +72,7 @@ export default function FilesWorkspace() {
   };
 
   const selectCheckbox = (id: string, checked: boolean) => {
+    if (checked) set('inspectedId', id);
     set('selectedIds', (prev) => {
       const next = new Set(prev);
       if (checked) next.add(id);
@@ -296,7 +298,7 @@ export default function FilesWorkspace() {
                         data-select-id={f.id}
                         checked={isSelected}
                         aria-label={`选择 ${f.name}`}
-                        className="md-checkbox"
+                        className={selectionClass(isSelected, state.selectedIds.size)}
                         onClick={(e) => e.stopPropagation()}
                         onChange={(e) => selectCheckbox(f.id, e.target.checked)}
                       />
@@ -360,11 +362,14 @@ export default function FilesWorkspace() {
                         {f.starred ? (
                           <Icon
                             name="star"
-                            className="h-3.5 w-3.5 shrink-0 fill-amber-500 text-amber-500"
+                            className="h-3.5 w-3.5 shrink-0 fill-[var(--rx-amber-9)] text-[var(--rx-amber-11)]"
                           />
                         ) : null}
                         {f.locked ? (
-                          <Icon name="lock" className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                          <Icon
+                            name="lock"
+                            className="h-3.5 w-3.5 shrink-0 text-[var(--rx-amber-11)]"
+                          />
                         ) : null}
                       </div>
                       <div className="flex shrink-0 items-center gap-1" data-no-open="true">
@@ -373,7 +378,7 @@ export default function FilesWorkspace() {
                           data-select-id={f.id}
                           checked={isSelected}
                           aria-label={`选择 ${f.name}`}
-                          className="md-checkbox"
+                          className={selectionClass(isSelected, state.selectedIds.size)}
                           onClick={(e) => e.stopPropagation()}
                           onChange={(e) => selectCheckbox(f.id, e.target.checked)}
                         />
@@ -419,7 +424,7 @@ export default function FilesWorkspace() {
                         </div>
                       )}
                       <div
-                        className="md-sheet absolute bottom-2 right-2 hidden items-center gap-0.5 rounded-[10px] p-1 opacity-0 shadow-md transition-all duration-150 group-hover:opacity-100 group-focus-within:opacity-100 sm:flex"
+                        className="md-sheet absolute bottom-2 right-2 hidden items-center gap-0.5 rounded-[10px] p-1 opacity-0 mp-hairline pointer-events-none transition-opacity duration-150 group-hover:pointer-events-auto group-focus-within:pointer-events-auto group-hover:opacity-100 group-focus-within:opacity-100 sm:flex"
                         data-no-open="true"
                       >
                         <button
@@ -433,12 +438,12 @@ export default function FilesWorkspace() {
                             void toggleStar(f);
                           }}
                           className={`md-btn-text flex h-7 w-7 items-center justify-center rounded-[7px] ${
-                            f.starred ? 'text-amber-500' : ''
+                            f.starred ? 'text-[var(--rx-amber-11)]' : ''
                           }`}
                         >
                           <Icon
                             name="star"
-                            className={`h-3.5 w-3.5 ${f.starred ? 'fill-amber-500 text-amber-500' : ''}`}
+                            className={`h-3.5 w-3.5 ${f.starred ? 'fill-[var(--rx-amber-9)] text-[var(--rx-amber-11)]' : ''}`}
                           />
                         </button>
                         <button
@@ -543,7 +548,7 @@ export default function FilesWorkspace() {
       >
         <table className="w-full min-w-[640px] border-collapse text-left text-[13px]">
           <thead>
-            <tr className="border-b md-border-subtle text-[12px] font-semibold md-text-variant">
+            <tr className="mp-hairline-b text-[12px] font-semibold md-text-variant">
               <th className="w-12 py-3.5 pl-4 pr-1 align-middle">
                 <input
                   type="checkbox"
@@ -577,7 +582,7 @@ export default function FilesWorkspace() {
               <th className="w-40 whitespace-nowrap py-3.5 pr-4 text-right">操作</th>
             </tr>
           </thead>
-          <tbody className="divide-y md-border-subtle">
+          <tbody className="divide-y-[0.5px] md-border-subtle">
             {files.map((f, idx) => {
               const meta = getFileMeta(f.type);
               const isSelected = state.selectedIds.has(f.id);
@@ -602,7 +607,7 @@ export default function FilesWorkspace() {
                       data-select-id={f.id}
                       checked={isSelected}
                       aria-label={`选择 ${f.name}`}
-                      className="md-checkbox"
+                      className={selectionClass(isSelected, state.selectedIds.size)}
                       onClick={(e) => e.stopPropagation()}
                       onChange={(e) => selectCheckbox(f.id, e.target.checked)}
                     />
@@ -622,11 +627,14 @@ export default function FilesWorkspace() {
                           {f.starred ? (
                             <Icon
                               name="star"
-                              className="h-3.5 w-3.5 shrink-0 fill-amber-500 text-amber-500"
+                              className="h-3.5 w-3.5 shrink-0 fill-[var(--rx-amber-9)] text-[var(--rx-amber-11)]"
                             />
                           ) : null}
                           {f.locked ? (
-                            <Icon name="lock" className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                            <Icon
+                              name="lock"
+                              className="h-3.5 w-3.5 shrink-0 text-[var(--rx-amber-11)]"
+                            />
                           ) : null}
                           <div className="hidden shrink-0 items-center gap-1 sm:flex">
                             {f.tags.map((t) => (
@@ -703,7 +711,7 @@ export default function FilesWorkspace() {
                       >
                         <Icon
                           name="star"
-                          className={`h-4 w-4 ${f.starred ? 'fill-amber-500 text-amber-500' : ''}`}
+                          className={`h-4 w-4 ${f.starred ? 'fill-[var(--rx-amber-9)] text-[var(--rx-amber-11)]' : ''}`}
                         />
                       </button>
                       {f.type !== 'folder' ? (

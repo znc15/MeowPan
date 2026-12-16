@@ -28,6 +28,7 @@ export default function CommandPalette() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (document.querySelector('#modal-root:not(.hidden)')) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setOpen((prev) => {
@@ -59,22 +60,22 @@ export default function CommandPalette() {
       { id: 'docs', icon: 'file-text', label: '文档', sub: '文档中心' },
       { id: 'media', icon: 'film', label: '视频与音频', sub: '视频与音频' },
     ];
-    if (state.features.drive_enabled) {
-      list.push({ id: 'drive', icon: 'cloud', label: '云盘连接', sub: '多云云盘与已授权文件' });
-    }
     list.push({ id: 'shares', icon: 'share-2', label: '我的分享', sub: '外链管理' });
     if (state.features.offline_enabled) {
-      list.push({ id: 'tasks', icon: 'git-branch', label: '离线下载', sub: '离线下载任务' });
-    } else if (state.backendJobs.length > 0) {
-      list.push({ id: 'tasks', icon: 'git-branch', label: '任务中心', sub: '异步任务队列' });
+      list.push({ id: 'tasks', icon: 'git-branch', label: '任务中心', sub: '离线下载任务' });
     }
     if (state.features.billing_enabled) {
-      list.push({ id: 'billing', icon: 'crown', label: '会员与存储', sub: '会员与容量扩容' });
+      list.push({ id: 'billing', icon: 'crown', label: '会员扩容', sub: '会员与容量扩容' });
     }
     list.push(
-      { id: 'trash', icon: 'trash-2', label: '回收站', sub: '回收站' },
-      { id: 'profile', icon: 'user-round', label: '个人中心', sub: '个人中心' },
-      { id: 'settings', icon: 'sliders-horizontal', label: '存储与设置', sub: '存储与连接' },
+      { id: 'trash', icon: 'trash-2', label: '回收站', sub: '还原或清理文件' },
+      {
+        id: 'profile',
+        icon: 'user-round',
+        label: '个人中心',
+        sub: '账号安全、API Token 与 WebDAV',
+      },
+      { id: 'settings', icon: 'sliders-horizontal', label: '设置', sub: '存储策略与外观' },
     );
     if (state.user.role === 'admin') {
       list.push({
@@ -85,13 +86,7 @@ export default function CommandPalette() {
       });
     }
     return list;
-  }, [
-    state.features.drive_enabled,
-    state.features.offline_enabled,
-    state.features.billing_enabled,
-    state.backendJobs.length,
-    state.user.role,
-  ]);
+  }, [state.features.offline_enabled, state.features.billing_enabled, state.user.role]);
 
   const quickActions = useMemo<
     Array<{ act: QuickActionId; icon: string; label: string; sub: string; kbd?: string }>

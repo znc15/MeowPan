@@ -12,15 +12,6 @@ const JOB_STATUS_META: Record<JobDTO['status'], { label: string; cls: string }> 
   canceled: { label: '已取消', cls: 'mp-hairline md-container md-text-variant' },
 };
 
-const JOB_STATUS_ORDER: JobDTO['status'][] = [
-  'queued',
-  'running',
-  'paused',
-  'succeeded',
-  'failed',
-  'canceled',
-];
-
 const PIPELINE_STAGES: Array<{ key: string; label: string; icon: string }> = [
   { key: 'parse', label: '解析来源', icon: 'link-2' },
   { key: 'fetch', label: '节点拉取', icon: 'server' },
@@ -68,7 +59,7 @@ function JobPipeline({ job }: { job: JobDTO }) {
   const current = getJobStageIndex(job);
   return (
     <div className="overflow-x-auto pb-1">
-      <div className="flex min-w-[460px] items-center gap-1 rounded-[12px] md-sheet p-2">
+      <div className="flex items-center gap-1 rounded-[12px] md-sheet p-2">
         {PIPELINE_STAGES.map((stage, idx) => {
           const passed = job.status === 'succeeded' ? true : idx < current;
           const isCurrent = job.status !== 'succeeded' && idx === current;
@@ -90,14 +81,14 @@ function JobPipeline({ job }: { job: JobDTO }) {
           return (
             <div key={stage.key} className="flex flex-1 items-center">
               <div
-                className={`flex shrink-0 items-center gap-1.5 rounded-[10px] px-2.5 py-1.5 text-[12px] font-semibold ${nodeCls}`}
+                className={`flex shrink-0 flex-col sm:flex-row items-center gap-1.5 rounded-[10px] px-1 sm:px-2.5 py-1.5 text-[12px] font-semibold ${nodeCls}`}
               >
                 <Icon name={iconName} className="h-3.5 w-3.5" />
                 <span>{stage.label}</span>
               </div>
               {idx < PIPELINE_STAGES.length - 1 ? (
                 <div
-                  className="mx-1 h-[2px] min-w-[12px] flex-1 rounded-full"
+                  className="sm:mx-1 h-[2px] min-w-[3px] flex-1 rounded-full"
                   style={{
                     backgroundColor:
                       idx < current ? 'var(--rx-green-8)' : 'var(--md-outline-variant)',
@@ -113,14 +104,16 @@ function JobPipeline({ job }: { job: JobDTO }) {
 }
 
 export default function TasksPage() {
-  const { state, set, toast, refreshJobs } = useApp();
+  const { state, set, toast, refreshJobs, goNav, patch, refreshUser, refreshFiles } = useApp();
   const animCls = state.animateEntrance ? 'md-stagger' : '';
+  const [disconnected, offline] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [actionId, setActionId] = useState<string | null>(null);
 
   useEffect(() => {
-    void refreshJobs();
-    const es = new EventSource(api.jobs.streamUrl());
+    const es = new EventSource(api.jobs.streamUrl(), { withCredentials: true });
+    es.onopen = () => offline(false);
+    es.onerror = () => offline(true);
     const onSnapshot = (event: Event) => {
       const raw = (event as MessageEvent<string>).data;
       try {
@@ -153,7 +146,29 @@ export default function TasksPage() {
       es.removeEventListener('job', onJob);
       es.close();
     };
-  }, [refreshJobs, set]);
+  }, [set]);
+  async function locate(id: string) {
+    try {
+      const { node } = await api.files.get(id);
+      await Promise.all([refreshFiles(), refreshUser()]);
+      goNav('files');
+      patch({
+        currentFolderId: node.parent_id || 'root',
+        selectedIds: new Set([id]),
+        inspectedId: id,
+        search: '',
+        activeTag: '全部',
+        advType: 'all',
+        advSize: 'all',
+        advPolicy: 'all',
+      });
+      requestAnimationFrame(() =>
+        document.querySelector<HTMLElement>('[data-file-id="' + CSS.escape(id) + '"]')?.focus(),
+      );
+    } catch (e) {
+      toast(formatApiErrorMessage(e), 'error');
+    }
+  }
 
   const jobs = state.backendJobs;
   const visibleJobs = jobs.filter((job) => {
@@ -164,14 +179,6 @@ export default function TasksPage() {
     if (state.taskFilter === 'failed') return job.status === 'failed' || job.status === 'canceled';
     return true;
   });
-  const counts = JOB_STATUS_ORDER.reduce<Record<JobDTO['status'], number>>(
-    (acc, status) => {
-      acc[status] = jobs.filter((job) => job.status === status).length;
-      return acc;
-    },
-    { queued: 0, running: 0, paused: 0, succeeded: 0, failed: 0, canceled: 0 },
-  );
-
   const handleRefresh = async () => {
     setRefreshing(true);
     try {
@@ -209,38 +216,27 @@ export default function TasksPage() {
 
   return (
     <div className={`${animCls} md-view-enter space-y-4 pb-8`}>
-      <div className="md-container rounded-[16px] p-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="mp-chip-strip">
-            {JOB_STATUS_ORDER.map((status) => {
-              const meta = JOB_STATUS_META[status];
-              return (
-                <span
-                  key={status}
-                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-[8px] px-2.5 py-1 text-[12px] font-semibold ${meta.cls}`}
-                >
-                  <span>{meta.label}</span>
-                  <span className="tabular-nums">{counts[status]}</span>
-                </span>
-              );
-            })}
-          </div>
-          <button
-            type="button"
-            id="refresh-jobs-btn"
-            disabled={refreshing}
-            onClick={() => void handleRefresh()}
-            className="md-btn-tonal md-ripple flex shrink-0 items-center gap-1.5 rounded-[10px] px-3.5 py-2 text-[12px] font-semibold disabled:opacity-50"
-          >
-            <Icon name="refresh-cw" className="h-3.5 w-3.5" />
-            {refreshing ? '刷新中...' : '刷新'}
-          </button>
-        </div>
+      <div className="mp-row justify-end">
+        {disconnected && (
+          <span role="status" className="mp-status-warn mp-pill">
+            正在重新连接
+          </span>
+        )}{' '}
+        <button
+          type="button"
+          id="refresh-jobs-btn"
+          disabled={refreshing}
+          onClick={() => void handleRefresh()}
+          className="md-btn-tonal md-ripple flex shrink-0 items-center gap-1.5 rounded-[10px] px-3.5 py-2 text-[12px] font-semibold disabled:opacity-50"
+        >
+          <Icon name="refresh-cw" className="h-3.5 w-3.5" />
+          {refreshing ? '刷新中...' : '刷新'}
+        </button>
       </div>
 
       {jobs.length === 0 ? (
         <div className="md-container rounded-[16px] p-10 text-center text-[13px] md-text-variant">
-          暂无后台任务
+          暂无下载任务
         </div>
       ) : visibleJobs.length === 0 ? (
         <div className="md-container rounded-[16px] p-10 text-center">
@@ -272,6 +268,8 @@ export default function TasksPage() {
                       ? 'var(--md-outline)'
                       : 'var(--md-primary)';
             const busy = actionId === job.id;
+            const own = job.kind === 'offline_download' && job.user_id === state.user.id;
+            const node = job.result?.node_id;
             return (
               <div
                 key={job.id}
@@ -290,14 +288,14 @@ export default function TasksPage() {
                       >
                         <Icon name="git-branch" className="h-4 w-4" />
                       </span>
-                      <span className="truncate text-[15px] font-semibold md-text">{job.kind}</span>
+                      <span className="truncate text-[15px] font-semibold md-text">
+                        {job.kind === 'offline_download'
+                          ? String(job.payload?.filename || '离线下载')
+                          : job.kind}
+                      </span>
                       <JobStatusPill status={job.status} />
                     </div>
                     <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[12px] md-text-variant">
-                      <span className="truncate" title={job.id}>
-                        {job.id}
-                      </span>
-                      <span>阶段 {job.stage || '—'}</span>
                       <span className="tabular-nums">
                         尝试 {job.attempt}/{job.max_attempts}
                       </span>
@@ -306,7 +304,12 @@ export default function TasksPage() {
                     </div>
                   </div>
                   <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                    {job.status === 'failed' ? (
+                    {job.status === 'succeeded' && typeof node === 'string' && (
+                      <button className="mp-tonal" onClick={() => void locate(node)}>
+                        打开所在位置
+                      </button>
+                    )}
+                    {own && (job.status === 'failed' || job.status === 'canceled') ? (
                       <button
                         type="button"
                         data-retry-job={job.id}
@@ -317,7 +320,7 @@ export default function TasksPage() {
                         {busy ? '提交中...' : '重试'}
                       </button>
                     ) : null}
-                    {job.status === 'queued' || job.status === 'running' ? (
+                    {own && (job.status === 'queued' || job.status === 'running') ? (
                       <button
                         type="button"
                         data-cancel-job={job.id}
@@ -331,7 +334,12 @@ export default function TasksPage() {
                   </div>
                 </div>
 
-                <div className="md-sheet mt-3 h-2 w-full overflow-hidden rounded-[6px]">
+                <div
+                  role="progressbar"
+                  aria-label="下载进度"
+                  aria-valuenow={progress}
+                  className="md-sheet mt-3 h-2 w-full overflow-hidden rounded-[6px]"
+                >
                   <div
                     className={`h-full ${job.status === 'running' ? 'md-progress-active' : ''}`}
                     style={{ width: `${progress}%`, backgroundColor: barColor }}
@@ -339,25 +347,20 @@ export default function TasksPage() {
                 </div>
 
                 <div className="mt-3">
-                  <JobPipeline job={job} />
+                  {own && <JobPipeline job={job} />}
+                  {own && job.status === 'succeeded' && !node && (
+                    <p className="mp-sub">文件已保存到 Aria2 节点</p>
+                  )}
                 </div>
 
                 {job.error_message || job.error_code ? (
                   <div className="mp-status-error mt-2.5 flex items-start gap-2 rounded-[10px] px-3 py-2 text-[12px]">
                     <Icon name="alert-circle" className="mt-0.5 h-4 w-4 shrink-0" />
                     <span className="break-all">
-                      {job.error_code ? `${job.error_code}: ` : ''}
-                      {job.error_message || meta.label}
+                      {job.error_message || job.error_code || meta.label}
                     </span>
                   </div>
                 ) : null}
-
-                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 font-mono text-[12px] md-text-variant">
-                  <span className="truncate" title={job.request_id || ''}>
-                    {job.request_id ? `request_id ${job.request_id}` : ''}
-                  </span>
-                  <span>创建于 {formatDateTime(job.created_at)}</span>
-                </div>
               </div>
             );
           })}

@@ -290,7 +290,11 @@ function Quota({ ids, close, done }: { ids: string[]; close: () => void; done: (
       }}
     >
       <div className="wide" onChange={() => setPreview(undefined)}>
-        <Size name="new_quota_limit_bytes" label="新配额" />
+        <Size
+          onUnitChange={() => setPreview(undefined)}
+          name="new_quota_limit_bytes"
+          label="新配额"
+        />
       </div>
       {preview && (
         <div className="wide">

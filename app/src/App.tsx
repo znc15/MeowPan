@@ -8,29 +8,28 @@ import MobileNav from './components/layout/MobileNav';
 import SheetHeader from './components/layout/SheetHeader';
 import TransferWidget from './components/layout/TransferWidget';
 import SelectionBar from './components/files/SelectionBar';
-import InspectorPanel from './components/files/InspectorPanel';
 import FilesWorkspace from './pages/files/FilesWorkspace';
-import ImagesPage from './pages/categories/ImagesPage';
-import DocLibraryPage from './pages/categories/DocLibraryPage';
-import MediaPage from './pages/categories/MediaPage';
-import SharesPage from './pages/SharesPage';
-import TasksPage from './pages/TasksPage';
-import BillingPage from './pages/BillingPage';
-import TrashPage from './pages/TrashPage';
-import SettingsPage from './pages/SettingsPage';
-import ProfilePage from './pages/ProfilePage';
-import DrivePage from './pages/DrivePage';
 import { AdminGate, AdminSkeleton } from './pages/admin/AdminGate';
 import HomeOverlay from './overlays/HomeOverlay';
 import AuthOverlay from './overlays/AuthOverlay';
-import DownloadOverlay from './overlays/DownloadOverlay';
-import ApiDocsOverlay from './overlays/ApiDocsOverlay';
-import ShareOverlay from './overlays/ShareOverlay';
 import CommandPalette from './components/CommandPalette';
 import { NewFolderDialog } from './features/FileCreateDialogs';
 import { useUploadQueue } from './features/upload';
 import { Icon } from './components/ui/Icon';
 
+const InspectorPanel = lazy(() => import('./components/files/InspectorPanel'));
+const ImagesPage = lazy(() => import('./pages/categories/ImagesPage'));
+const DocLibraryPage = lazy(() => import('./pages/categories/DocLibraryPage'));
+const MediaPage = lazy(() => import('./pages/categories/MediaPage'));
+const SharesPage = lazy(() => import('./pages/SharesPage'));
+const TasksPage = lazy(() => import('./pages/TasksPage'));
+const BillingPage = lazy(() => import('./pages/BillingPage'));
+const TrashPage = lazy(() => import('./pages/TrashPage'));
+const SettingsPage = lazy(() => import('./pages/SettingsPage'));
+const ProfilePage = lazy(() => import('./pages/ProfilePage'));
+const DownloadOverlay = lazy(() => import('./overlays/DownloadOverlay'));
+const ApiDocsOverlay = lazy(() => import('./overlays/ApiDocsOverlay'));
+const ShareOverlay = lazy(() => import('./overlays/ShareOverlay'));
 const AdminShell = lazy(() => import('./pages/admin/AdminShell'));
 function PageBody() {
   const { state } = useApp();
@@ -55,18 +54,17 @@ function PageBody() {
       return <SettingsPage />;
     case 'profile':
       return <ProfilePage />;
-    case 'drive':
-      return <DrivePage />;
     case 'admin':
       return null;
   }
 }
 
 function Shell() {
-  const { state, patch, set, toast, openModal } = useApp();
+  const { state, patch, set, openModal } = useApp();
   const { startUploads } = useUploadQueue();
   const filesNav = state.nav === 'files';
-  const inspectorSupported = !['settings', 'profile', 'billing', 'admin', 'drive'].includes(
+  const selectable = filesNav || ['images', 'docs', 'media'].includes(state.nav);
+  const inspectorSupported = !['settings', 'profile', 'billing', 'admin', 'tasks'].includes(
     state.nav,
   );
   const showInspector = state.inspectorOpen && inspectorSupported;
@@ -74,9 +72,7 @@ function Shell() {
 
   // R4: Isolate guest / unauthenticated overlays from underlying workspace DOM & focus
   const isolateOverlayOnly =
-    state.overlay === 'share' ||
-    state.overlay === 'auth' ||
-    (!state.authenticated && state.overlay !== null);
+    state.overlay === 'share' || state.overlay === 'auth' || !state.authenticated;
 
   useEffect(() => {
     document.body.dataset.ready = '1';
@@ -110,7 +106,7 @@ function Shell() {
       const typing =
         target?.tagName === 'INPUT' ||
         target?.tagName === 'TEXTAREA' ||
-        target?.tagName === 'SELECT' ||
+        target?.getAttribute('role') === 'combobox' ||
         target?.isContentEditable;
       if (typing) return;
       if (document.querySelector('#modal-root:not(.hidden)')) return;
@@ -179,7 +175,6 @@ function Shell() {
                   const dropped = Array.from(event.dataTransfer.files);
                   if (dropped.length === 0) return;
                   startUploads(dropped);
-                  toast(`已加入上传队列 ${dropped.length} 个文件`);
                 }}
               >
                 <SheetHeader />
@@ -197,7 +192,15 @@ function Shell() {
                       key={`${state.nav}:${state.currentFolderId}:${state.viewMode}`}
                       className={state.animateEntrance ? 'md-view-enter md-stagger' : ''}
                     >
-                      <PageBody />
+                      <Suspense
+                        fallback={
+                          <div role="status" className="mp-empty">
+                            加载中…
+                          </div>
+                        }
+                      >
+                        <PageBody />
+                      </Suspense>
                     </div>
                   </div>
                 </div>
@@ -224,7 +227,7 @@ function Shell() {
                   <p className="mt-1 text-xs opacity-80">将上传至「{state.defaultPolicy}」</p>
                 </div>
 
-                {filesNav ? <SelectionBar /> : null}
+                {selectable ? <SelectionBar /> : null}
               </main>
 
               {inspectorSupported ? (
@@ -240,7 +243,9 @@ function Shell() {
                     id="inspector-content"
                     className="flex w-[320px] shrink-0 flex-1 flex-col p-5"
                   >
-                    <InspectorPanel />
+                    <Suspense fallback={null}>
+                      <InspectorPanel />
+                    </Suspense>
                   </div>
                 </aside>
               ) : null}
@@ -253,11 +258,13 @@ function Shell() {
         </>
       ) : null}
 
-      {state.overlay === 'home' ? <HomeOverlay /> : null}
-      {state.overlay === 'share' ? <ShareOverlay /> : null}
-      {state.overlay === 'auth' ? <AuthOverlay /> : null}
-      {state.overlay === 'download' ? <DownloadOverlay /> : null}
-      {state.overlay === 'docs' ? <ApiDocsOverlay /> : null}
+      <Suspense fallback={<div aria-busy="true" className="md-shell fixed inset-0 z-50" />}>
+        {state.overlay === 'home' ? <HomeOverlay /> : null}
+        {state.overlay === 'share' ? <ShareOverlay /> : null}
+        {state.overlay === 'auth' ? <AuthOverlay /> : null}
+        {state.overlay === 'download' ? <DownloadOverlay /> : null}
+        {state.overlay === 'docs' ? <ApiDocsOverlay /> : null}
+      </Suspense>
     </div>
   );
 }

@@ -18,6 +18,38 @@ export default function SelectionBar() {
 
   const ids = Array.from(state.selectedIds);
 
+  async function archive() {
+    setBusy(true);
+    try {
+      const filename = 'MeowPan.zip';
+      const picker = (
+        window as Window & {
+          showSaveFilePicker?: (options: {
+            suggestedName: string;
+          }) => Promise<{ createWritable: () => Promise<WritableStream<Uint8Array>> }>;
+        }
+      ).showSaveFilePicker;
+      const destination = picker
+        ? await picker.call(window, { suggestedName: filename })
+        : undefined;
+      const response = await api.files.downloadArchive(ids, filename);
+      if (destination && response.body)
+        await response.body.pipeTo(await destination.createWritable());
+      else {
+        const href = URL.createObjectURL(await response.blob());
+        const a = document.createElement('a');
+        a.href = href;
+        a.download = filename;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(href), 60000);
+      }
+    } catch (e) {
+      if (!(e instanceof DOMException && e.name === 'AbortError'))
+        toast(formatApiErrorMessage(e), 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
   const handleStar = async () => {
     if (busy) return;
     const anyUnstarred = ids.some((id) => {
@@ -93,6 +125,18 @@ export default function SelectionBar() {
       >
         已选 {count} 项
       </span>
+      {state.features.download_enabled && (
+        <button
+          type="button"
+          id="batch-archive-btn"
+          className={BTN_CLASS}
+          disabled={busy}
+          onClick={() => void archive()}
+        >
+          <Icon name="archive" className="h-4 w-4" />
+          打包下载
+        </button>
+      )}
       <button
         id="batch-download-btn"
         type="button"

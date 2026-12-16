@@ -1,35 +1,12 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Icon } from '../components/ui/Icon';
-import {
-  ApiError,
-  api,
-  formatApiErrorMessage,
-  type CloudConnectionDTO,
-  type ProbeResultDTO,
-} from '../lib/api';
+import { api, formatApiErrorMessage, type ProbeResultDTO } from '../lib/api';
 import { useApp } from '../lib/store';
-import { CloudProviderGrid, WebDAVConnectDialog } from '../components/drive/CloudDrivePanels';
-import {
-  driveProviderInfo,
-  normalizeDriveProviders,
-  storageDriverLabel,
-  type DriveProviderInfo,
-} from '../lib/connectors';
-
-const GOOGLE_PERMISSIONS_URL = 'https://myaccount.google.com/permissions';
-
+import { storageDriverLabel } from '../lib/connectors';
 type ProbeState =
   | { status: 'loading' }
   | { status: 'done'; result: ProbeResultDTO }
   | { status: 'error'; message: string };
-
-const DRIVE_STATUS_META: Record<string, { label: string; cls: string }> = {
-  connected: { label: '已连接', cls: 'mp-status-success' },
-  reauth_required: { label: '需重新授权', cls: 'mp-status-warn' },
-  disconnecting: { label: '断开中', cls: 'mp-status-info' },
-  disconnected: { label: '已断开', cls: 'mp-status-info' },
-  pending: { label: '已断开', cls: 'mp-status-info' },
-};
 
 const SEEDS = [
   { id: 'blue' as const, zh: '海蓝', hex: '#0b57d0' },
@@ -59,369 +36,14 @@ function formatCapacityGB(gb: number): string {
   return `${gb.toFixed(2)} GB`;
 }
 
-function DriveDisconnectDialog({
-  conn,
-  providerName,
-  isGoogle,
-}: {
-  conn: CloudConnectionDTO;
-  providerName: string;
-  isGoogle: boolean;
-}) {
-  const { toast, closeModal, refreshDrive } = useApp();
-  const [phase, setPhase] = useState<'confirm' | 'busy' | 'result'>('confirm');
-  const [result, setResult] = useState<{
-    status: string;
-    local_disconnected: boolean;
-    remote_revoked: boolean;
-    manage_url: string;
-  } | null>(null);
-  const [error, setError] = useState('');
-
-  const confirmDisconnect = async () => {
-    setPhase('busy');
-    setError('');
-    try {
-      const res = await api.drive.disconnect(conn.id);
-      setResult(res);
-      setPhase('result');
-      await refreshDrive();
-      toast(`${providerName} 连接已断开`);
-    } catch (err) {
-      setError(formatApiErrorMessage(err));
-      setPhase('confirm');
-    }
-  };
-
-  const manageUrl = result?.manage_url || (isGoogle ? GOOGLE_PERMISSIONS_URL : '');
-
-  return (
-    <>
-      <div className="flex items-center justify-between px-6 pt-5 pb-2">
-        <h2 className="text-[15px] font-semibold md-text">
-          {phase === 'result' ? '连接已断开' : `断开 ${providerName} 连接`}
-        </h2>
-        <button
-          type="button"
-          aria-label="关闭"
-          onClick={closeModal}
-          className="md-btn-text flex h-8 w-8 items-center justify-center rounded-[8px]"
-        >
-          <Icon name="x" className="h-5 w-5" />
-        </button>
-      </div>
-      {phase === 'result' ? (
-        <div className="space-y-3 px-6 pb-6 pt-2 text-[13px]">
-          <div className="md-container rounded-[12px] px-3.5 py-3">
-            <div className="truncate text-[13px] font-semibold md-text">
-              {conn.remote_email || conn.remote_name || conn.remote_subject}
-            </div>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <span
-              className={`rounded-[6px] px-2 py-0.5 text-[12px] font-semibold ${
-                result?.local_disconnected ? 'mp-status-success' : 'mp-status-warn'
-              }`}
-            >
-              {result?.local_disconnected ? '本地已断开' : '本地断开处理中'}
-            </span>
-            {isGoogle ? (
-              <span
-                className={`rounded-[6px] px-2 py-0.5 text-[12px] font-semibold ${
-                  result?.remote_revoked ? 'mp-status-success' : 'mp-status-warn'
-                }`}
-              >
-                {result?.remote_revoked ? '远端授权已撤销' : '远端撤销待重试'}
-              </span>
-            ) : null}
-          </div>
-          {isGoogle && !result?.remote_revoked ? (
-            <div className="md-container rounded-[12px] px-3.5 py-3 text-[12px] md-text-variant">
-              远端授权撤销尚未确认，可在 Google 账号权限页手动撤销。
-            </div>
-          ) : null}
-          {manageUrl ? (
-            <a
-              href={manageUrl}
-              target="_blank"
-              rel="noreferrer noopener"
-              className="inline-flex items-center gap-1.5 text-[12px] font-semibold"
-              style={{ color: 'var(--md-primary)' }}
-            >
-              <Icon name="external-link" className="h-3.5 w-3.5" />
-              {isGoogle ? '管理 Google 账号授权' : '管理云盘授权'}
-            </a>
-          ) : null}
-          <div className="flex justify-end pt-1">
-            <button
-              type="button"
-              onClick={closeModal}
-              className="md-btn-filled md-ripple rounded-[10px] px-4 py-2 text-[12px] font-semibold"
-            >
-              完成
-            </button>
-          </div>
-        </div>
-      ) : (
-        <div className="space-y-4 px-6 pb-6 pt-2 text-[13px]">
-          <div className="md-container rounded-[12px] px-3.5 py-3">
-            <div className="truncate font-semibold md-text">
-              {conn.remote_email || conn.remote_name || conn.remote_subject}
-            </div>
-          </div>
-          <div className="md-text leading-relaxed">
-            断开后，本地已同步的文件保留不变，远端云盘中的原文件不受影响。
-          </div>
-          {error ? (
-            <div className="mp-status-error flex items-start gap-2 rounded-[12px] px-3.5 py-2.5 text-[12px]">
-              <Icon name="alert-circle" className="mt-0.5 h-4 w-4 shrink-0" />
-              <span>{error}</span>
-            </div>
-          ) : null}
-          <div className="flex items-center justify-end gap-2">
-            <button
-              type="button"
-              disabled={phase === 'busy'}
-              onClick={closeModal}
-              className="md-btn-text md-ripple rounded-[10px] px-4 py-2 text-[12px] font-semibold disabled:opacity-50"
-            >
-              取消
-            </button>
-            <button
-              type="button"
-              disabled={phase === 'busy'}
-              onClick={() => void confirmDisconnect()}
-              className="md-ripple rounded-[10px] px-4 py-2 text-[12px] font-semibold text-white disabled:opacity-50"
-              style={{ backgroundColor: 'var(--rx-red-9)' }}
-            >
-              {phase === 'busy' ? '断开中...' : '断开连接'}
-            </button>
-          </div>
-        </div>
-      )}
-    </>
-  );
-}
-
-function CloudDrivesSection() {
-  const { state, set, toast, openModal, goNav, refreshDrive } = useApp();
-  const [providers, setProviders] = useState<DriveProviderInfo[]>(() =>
-    normalizeDriveProviders(undefined),
-  );
-  const [busyKey, setBusyKey] = useState<string | null>(null);
-  const [webdavOpen, setWebdavOpen] = useState(false);
-
-  useEffect(() => {
-    if (!state.features.drive_enabled) return;
-    let active = true;
-    void api.drive
-      .listProviders()
-      .then((raw) => {
-        if (active) setProviders(normalizeDriveProviders(raw));
-      })
-      .catch(() => undefined);
-    return () => {
-      active = false;
-    };
-  }, [state.features.drive_enabled]);
-
-  if (!state.features.drive_enabled) return null;
-
-  const startOAuth = async (provider: DriveProviderInfo) => {
-    if (provider.auth === 'webdav') {
-      setWebdavOpen(true);
-      return;
-    }
-    if (busyKey) return;
-    setBusyKey(provider.provider_key);
-    try {
-      const res = await api.oauth.start(provider.provider_key, {
-        purpose: 'drive',
-        return_to: '/drive',
-      });
-      window.location.assign(res.authorize_url);
-    } catch (err) {
-      let message = formatApiErrorMessage(err);
-      if (err instanceof ApiError) {
-        const text = `${err.code} ${err.message}`.toLowerCase();
-        if (
-          err.status === 404 ||
-          err.status === 503 ||
-          err.status === 400 ||
-          text.includes('config') ||
-          text.includes('配置') ||
-          text.includes('未启用') ||
-          text.includes('credential') ||
-          text.includes('client')
-        ) {
-          message = `${provider.display_name} 尚未在服务端配置 OAuth 凭据，请联系管理员完成配置后再试`;
-        }
-      }
-      toast(message, 'error');
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
-  const handleWebDAVConnected = async (connId?: string) => {
-    setWebdavOpen(false);
-    await refreshDrive();
-    if (connId) set('activeDriveConnectionId', connId);
-    toast('WebDAV 个人网盘已连接', 'success');
-  };
-
-  const connections = state.driveConnections;
-
-  return (
-    <section className="md-container rounded-[16px] p-5">
-      <div className="flex min-w-0 items-start gap-3">
-        <div className="md-container-high flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] md-text">
-          <Icon name="cloud" className="h-5 w-5" />
-        </div>
-        <div className="min-w-0">
-          <h2 className="text-[15px] font-semibold md-text">云盘连接</h2>
-          <p className="mt-1 text-[12px] leading-relaxed md-text-variant">
-            接入 Google Drive、OneDrive、Dropbox、Box、Yandex Disk 与 WebDAV
-            个人网盘，每个云盘独立展示容量与连接状态。
-          </p>
-        </div>
-      </div>
-
-      <div className="mt-4">
-        <CloudProviderGrid
-          providers={providers}
-          busyKey={busyKey}
-          onConnect={(provider) => void startOAuth(provider)}
-          onWebDAV={() => setWebdavOpen(true)}
-        />
-      </div>
-
-      <div className="mt-6 mb-2 flex items-center justify-between gap-2">
-        <h3 className="text-[13px] font-semibold md-text">已连接云盘</h3>
-        <span className="tabular-nums text-[12px] md-text-variant">
-          {connections.length} 个连接
-        </span>
-      </div>
-
-      {connections.length === 0 ? (
-        <div className="md-sheet mp-hairline rounded-[12px] p-4 text-[13px] md-text-variant">
-          尚未连接云盘
-        </div>
-      ) : (
-        <div className="space-y-3">
-          {connections.map((conn) => {
-            const provider = driveProviderInfo(conn.provider_key);
-            const isWebDAV = provider.auth === 'webdav';
-            const isGoogle = provider.provider_key === 'google_drive';
-            const status = DRIVE_STATUS_META[conn.status] ?? {
-              label: conn.status,
-              cls: 'mp-status-info',
-            };
-            const canOpen = conn.status === 'connected';
-            const account =
-              conn.remote_email || conn.remote_name || conn.remote_subject || provider.display_name;
-            return (
-              <div key={conn.id} className="md-sheet mp-hairline rounded-[12px] p-4">
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="flex min-w-0 items-start gap-3">
-                    <div className="md-container-high flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] md-text">
-                      <Icon name={provider.icon} className="h-4 w-4" />
-                    </div>
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="mp-status-info rounded-[6px] px-2 py-0.5 text-[12px] font-semibold">
-                          {provider.display_name}
-                        </span>
-                        <span
-                          className={`rounded-[6px] px-2 py-0.5 text-[12px] font-semibold ${status.cls}`}
-                        >
-                          {status.label}
-                        </span>
-                      </div>
-                      <div className="mt-1 break-all text-[13px] font-semibold md-text">
-                        {account}
-                      </div>
-                      <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] md-text-variant">
-                        {conn.remote_name && conn.remote_email ? (
-                          <span>{conn.remote_name}</span>
-                        ) : null}
-                        {conn.endpoint ? (
-                          <span className="break-all font-mono">{conn.endpoint}</span>
-                        ) : null}
-                        {isGoogle ? (
-                          <span className="mp-hairline md-container rounded-[6px] px-2 py-0.5">
-                            仅已授权文件
-                          </span>
-                        ) : null}
-                        {conn.last_error_code ? (
-                          <span className="text-[var(--rx-red-11)]">{conn.last_error_code}</span>
-                        ) : null}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-                <div className="mt-3 flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={!canOpen}
-                    onClick={() => {
-                      set('activeDriveConnectionId', conn.id);
-                      goNav('drive');
-                    }}
-                    className="md-btn-tonal md-ripple rounded-[10px] px-3 py-1.5 text-[12px] font-semibold disabled:opacity-50"
-                  >
-                    打开云盘
-                  </button>
-                  {!canOpen ? (
-                    <button
-                      type="button"
-                      disabled={busyKey !== null}
-                      onClick={() => (isWebDAV ? setWebdavOpen(true) : void startOAuth(provider))}
-                      className="md-btn-text md-ripple rounded-[10px] border border-[var(--md-outline-variant)] px-3 py-1.5 text-[12px] font-semibold disabled:opacity-50"
-                    >
-                      重新连接
-                    </button>
-                  ) : null}
-                  {conn.status !== 'disconnected' ? (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        openModal(
-                          <DriveDisconnectDialog
-                            conn={conn}
-                            providerName={provider.display_name}
-                            isGoogle={isGoogle}
-                          />,
-                        )
-                      }
-                      className="md-ripple rounded-[10px] px-3 py-1.5 text-[12px] font-semibold text-[var(--rx-red-11)] hover:bg-[var(--rx-red-3)]"
-                    >
-                      断开连接
-                    </button>
-                  ) : null}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      {webdavOpen ? (
-        <WebDAVConnectDialog onClose={() => setWebdavOpen(false)} onDone={handleWebDAVConnected} />
-      ) : null}
-    </section>
-  );
-}
-
 function StoragePoliciesTab() {
-  const { state, refreshUser, refreshDrive } = useApp();
+  const { state, refreshUser } = useApp();
   const availablePolicies = state.policies.filter((p) => p.enabled !== false);
   const [probes, setProbes] = useState<Record<string, ProbeState>>({});
 
   useEffect(() => {
     void refreshUser();
-    void refreshDrive();
-  }, [refreshUser, refreshDrive]);
+  }, [refreshUser]);
 
   const runProbe = async (policyId: string) => {
     setProbes((prev) => ({ ...prev, [policyId]: { status: 'loading' } }));
@@ -561,8 +183,6 @@ function StoragePoliciesTab() {
           })}
         </div>
       )}
-
-      <CloudDrivesSection />
     </div>
   );
 }
@@ -618,7 +238,7 @@ function AccountTab() {
     setPwdBusy(true);
     setPwdError('');
     try {
-      await api.auth.updateProfile({
+      await api.auth.changePassword({
         current_password: currentPassword,
         new_password: newPassword,
       });

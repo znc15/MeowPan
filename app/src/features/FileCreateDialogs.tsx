@@ -282,10 +282,24 @@ export function MobileCreatePanel() {
             triggerFilePicker();
           }}
         >
-          <span className="flex h-10 w-10 items-center justify-center rounded-[10px] bg-blue-500/15 text-blue-600 dark:text-blue-400">
+          <span className="flex h-10 w-10 items-center justify-center rounded-[10px] bg-[var(--rx-blue-3)] text-[var(--rx-blue-11)]">
             <Icon name="upload-cloud" className="h-5 w-5" />
           </span>
           <span>上传文件</span>
+        </button>
+        <button
+          type="button"
+          id="mob-act-directory"
+          className="md-container md-ripple flex flex-col items-center gap-2 rounded-[14px] p-4 font-semibold md-text"
+          onClick={() => {
+            closeModal();
+            triggerFilePicker(true);
+          }}
+        >
+          <span className="flex h-10 w-10 items-center justify-center rounded-[10px] bg-[var(--rx-blue-3)] text-[var(--rx-blue-11)]">
+            <Icon name="folder" className="h-5 w-5" />
+          </span>
+          <span>上传文件夹</span>
         </button>
         <button
           type="button"
@@ -296,7 +310,7 @@ export function MobileCreatePanel() {
             openModal(<NewFolderDialog />);
           }}
         >
-          <span className="flex h-10 w-10 items-center justify-center rounded-[10px] bg-amber-500/15 text-amber-600 dark:text-amber-400">
+          <span className="flex h-10 w-10 items-center justify-center rounded-[10px] bg-[var(--rx-amber-3)] text-[var(--rx-amber-11)]">
             <Icon name="folder-plus" className="h-5 w-5" />
           </span>
           <span>新建文件夹</span>
@@ -310,7 +324,7 @@ export function MobileCreatePanel() {
             openModal(<NewMarkdownDialog />);
           }}
         >
-          <span className="flex h-10 w-10 items-center justify-center rounded-[10px] bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+          <span className="flex h-10 w-10 items-center justify-center rounded-[10px] bg-[var(--rx-green-3)] text-[var(--rx-green-11)]">
             <Icon name="file-plus-2" className="h-5 w-5" />
           </span>
           <span>新建文档</span>
@@ -325,7 +339,7 @@ export function MobileCreatePanel() {
               openModal(<OfflineTaskDialog />);
             }}
           >
-            <span className="flex h-10 w-10 items-center justify-center rounded-[10px] bg-violet-500/15 text-violet-600 dark:text-violet-400">
+            <span className="flex h-10 w-10 items-center justify-center rounded-[10px] md-container-high md-text-variant">
               <Icon name="magnet" className="h-5 w-5" />
             </span>
             <span>离线下载</span>

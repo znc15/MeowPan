@@ -1,3 +1,4 @@
+import './storageCallback';
 import {
   loadPrefs,
   parsePrefs,
@@ -25,7 +26,6 @@ import { storageDriverLabel } from './connectors';
 import {
   api,
   formatApiErrorMessage,
-  type CloudConnectionDTO,
   type FeatureFlags,
   type IdentityDTO,
   type JobDTO,
@@ -41,19 +41,13 @@ import type {
   FileItem,
   MenuItem,
   NavKey,
-  OfflineTask,
-  Order,
   OverlayKey,
-  Plan,
-  PurchasedPack,
   SessionRecord,
   Share,
-  StoragePack,
   StoragePolicy,
   Transfer,
   TrashItem,
   UserProfile,
-  WebdavAccount,
 } from './types';
 
 export interface AppState extends Appearance {
@@ -69,8 +63,6 @@ export interface AppState extends Appearance {
   oauthProviders: OAuthProviderDTO[];
   policies: StoragePolicy[];
   identities: IdentityDTO[];
-  driveConnections: CloudConnectionDTO[];
-  activeDriveConnectionId: string | null;
   backendJobs: JobDTO[];
   guestShareToken: string | null;
   loadingFiles: boolean;
@@ -81,9 +73,7 @@ export interface AppState extends Appearance {
 
   files: FileItem[];
   shares: Share[];
-  tasks: OfflineTask[];
   trash: TrashItem[];
-  webdavAccounts: WebdavAccount[];
   user: UserProfile;
   sessions: SessionRecord[];
 
@@ -111,6 +101,7 @@ export interface AppState extends Appearance {
   mediaFilter: 'all' | 'video' | 'audio';
   shareFilter: 'all' | 'private' | 'public';
   taskFilter: 'all' | 'active' | 'completed' | 'failed';
+  profileTab: 'overview' | 'security' | 'tokens' | 'dav' | 'events';
   settingsTab: 'account' | 'notifications' | 'policies' | 'appearance';
   authMode: 'login' | 'register';
 
@@ -125,12 +116,6 @@ export interface AppState extends Appearance {
 
   quotaUsedGB: number;
   quotaTotalGB: number;
-  membership: { tierId: string; expiresAt: string; daysLeft: number; autoRenew: boolean };
-  plans: Plan[];
-  storagePacks: StoragePack[];
-  purchasedPacks: PurchasedPack[];
-  orders: Order[];
-  billingCycle: 'monthly' | 'yearly';
   notifications: {
     uploadDone: boolean;
     taskStatus: boolean;
@@ -186,9 +171,7 @@ function parseInitialLocation(): {
   if (path === '/admin' || path.startsWith('/admin/')) {
     return { overlay: null, nav: 'admin', guestShareToken: null };
   }
-  if (path === '/drive') {
-    return { overlay: null, nav: 'drive', guestShareToken: null };
-  }
+  if (path === '/profile') return { overlay: null, nav: 'profile', guestShareToken: null };
   return { overlay: 'home', nav: 'files', guestShareToken: null };
 }
 
@@ -240,7 +223,11 @@ export function mapPolicyDTO(p: PolicyDTO): StoragePolicy {
     meta: isLocal
       ? '本地存储 卷内直读'
       : `${storageDriverLabel(p.driver)}${p.region ? ` ${p.region}` : ''}`,
-    dot: !p.enabled ? 'bg-zinc-400' : isLocal ? 'bg-blue-500' : 'bg-amber-500',
+    dot: !p.enabled
+      ? 'bg-[var(--md-outline)]'
+      : isLocal
+        ? 'bg-[var(--rx-blue-9)]'
+        : 'bg-[var(--rx-green-9)]',
     usedGB,
     totalGB,
     endpoint: p.endpoint,
@@ -264,7 +251,7 @@ export function mapUserDTO(u: UserDTO): UserProfile {
     avatarBg: u.avatar_bg || '#0B57D0',
     twoFA: u.two_fa_enabled,
     joinedAt: formatShortTime(u.created_at),
-    lastIp: u.last_ip || '127.0.0.*',
+    lastIp: u.last_ip || '',
   };
 }
 
@@ -320,6 +307,7 @@ export function mapSessionDTO(s: SessionDTO): SessionRecord {
 }
 
 const savedPrefs = loadPrefs();
+if (location.pathname === '/admin/oauth') history.replaceState({}, '', '/admin/settings');
 const initLoc = parseInitialLocation();
 
 const EMPTY_USER: UserProfile = {
@@ -349,29 +337,11 @@ const initialState: AppState = {
     offline_enabled: false,
     billing_enabled: false,
     download_enabled: false,
-    drive_enabled: true,
+    drive_enabled: false,
   },
   oauthProviders: [],
-  policies: [
-    {
-      id: 'pol-local',
-      value: '本地 SSD',
-      label: '本地存储 NVMe SSD',
-      driver: 'local',
-      region: 'local',
-      meta: '本地存储 卷内直读',
-      dot: 'bg-blue-500',
-      usedGB: 0,
-      totalGB: 500,
-      endpoint: './data/objects',
-      direct: false,
-      enabled: true,
-      isDefault: true,
-    },
-  ],
+  policies: [],
   identities: [],
-  driveConnections: [],
-  activeDriveConnectionId: null,
   backendJobs: [],
   guestShareToken: initLoc.guestShareToken,
   loadingFiles: false,
@@ -382,9 +352,7 @@ const initialState: AppState = {
 
   files: [],
   shares: [],
-  tasks: [],
   trash: [],
-  webdavAccounts: [],
   user: EMPTY_USER,
   sessions: [],
 
@@ -412,6 +380,8 @@ const initialState: AppState = {
   mediaFilter: 'all',
   shareFilter: 'all',
   taskFilter: 'all',
+  profileTab:
+    location.hash === '#dav' ? 'dav' : location.hash === '#security' ? 'security' : 'overview',
   settingsTab: 'policies',
   authMode: location.pathname === '/register' ? 'register' : 'login',
 
@@ -422,17 +392,11 @@ const initialState: AppState = {
   ...savedPrefs,
   theme: resolved(savedPrefs.themeMode),
   animateEntrance: true,
-  defaultPolicy: '本地 SSD',
-  defaultPolicyId: 'pol-local',
+  defaultPolicy: '',
+  defaultPolicyId: '',
 
   quotaUsedGB: 0,
   quotaTotalGB: 50,
-  membership: { tierId: 'free', expiresAt: '', daysLeft: 0, autoRenew: false },
-  plans: [],
-  storagePacks: [],
-  purchasedPacks: [],
-  orders: [],
-  billingCycle: 'monthly',
   notifications: {
     uploadDone: true,
     taskStatus: true,
@@ -477,7 +441,6 @@ interface AppContextValue {
   refreshShares: () => Promise<void>;
   refreshTrash: () => Promise<void>;
   refreshJobs: () => Promise<void>;
-  refreshDrive: () => Promise<void>;
   refreshUser: () => Promise<void>;
   refreshAll: () => Promise<void>;
   logout: () => Promise<void>;
@@ -579,7 +542,25 @@ export function AppProvider({ children }: { children: ReactNode }) {
   // R7: Esc closes ONLY topmost layer (menu -> modal -> popover -> overlay) and restores focus
   useEffect(() => {
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
+      if (event.key === 'Tab' && modal) {
+        const focusable = Array.from(
+          document.querySelectorAll<HTMLElement>(
+            '#modal-box :is(input,button,a[href],textarea,[tabindex]):not([disabled],[tabindex="-1"])',
+          ),
+        ).filter((el) => el.getClientRects().length);
+        const first = focusable[0],
+          last = focusable.at(-1);
+        if (
+          first &&
+          last &&
+          (!document.getElementById('modal-box')?.contains(document.activeElement) ||
+            document.activeElement === (event.shiftKey ? first : last))
+        ) {
+          event.preventDefault();
+          (event.shiftKey ? last : first).focus();
+        }
+      }
+      if (event.defaultPrevented || event.key !== 'Escape') return;
       if (menu) {
         setMenu(null);
         return;
@@ -669,6 +650,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const syncLocation = useCallback(() => {
     const loc = parseInitialLocation();
+    if (location.pathname === '/admin/oauth') history.replaceState({}, '', '/admin/settings');
     const path = location.pathname;
     setMenu(null);
     setModal(null);
@@ -676,6 +658,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       ...prev,
       ...loc,
       adminPath: path,
+      profileTab:
+        location.hash === '#dav'
+          ? 'dav'
+          : location.hash === '#security'
+            ? 'security'
+            : prev.profileTab,
       activePopover: null,
       authMode: path === '/register' || prev.needsSetup ? 'register' : 'login',
       overlay:
@@ -710,14 +698,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   useEffect(() => {
-    if (!state.authReady || state.authenticated || state.nav !== 'admin') return;
+    if (!state.authReady || state.authenticated || !['admin', 'profile'].includes(state.nav))
+      return;
     const target = location.pathname + location.search + location.hash;
     history.replaceState({}, '', '/login?redirect=' + encodeURIComponent(target));
     syncLocation();
   }, [state.authReady, state.authenticated, state.nav, state.adminPath, syncLocation]);
 
   const applyUserQuota = useCallback((u: UserDTO) => {
-    const limit = Number(u.quota_limit_bytes ?? 50 * 1e9);
+    const limit = Number(u.quota_limit_bytes);
     const used = Number(u.quota_used_bytes) || 0;
     const reserved = Number(u.quota_reserved_bytes) || 0;
     return {
@@ -730,17 +719,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  const fileRequest = useRef(0);
   const refreshFiles = useCallback(async () => {
+    const request = ++fileRequest.current;
     setState((prev) => ({ ...prev, loadingFiles: true, filesError: null }));
     try {
       const allNodes: NodeDTO[] = [];
       let cursor: string | undefined;
-      for (let page = 0; page < 20; page++) {
+      do {
         const res = await api.files.list({ scope: 'all', limit: 100, cursor });
         allNodes.push(...res.data);
         if (!res.page?.has_more || !res.page.next_cursor) break;
+        if (cursor === res.page.next_cursor) throw Error('文件列表分页异常，请刷新后重试');
+        if (fileRequest.current !== request) return;
         cursor = res.page.next_cursor;
-      }
+      } while (cursor);
+      if (fileRequest.current !== request) return;
       const mapped = allNodes.map((n) => mapNodeDTO(n, policiesRef.current));
       setState((prev) => ({
         ...prev,
@@ -753,6 +747,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
             : (mapped[0]?.id ?? null),
       }));
     } catch (err) {
+      if (fileRequest.current !== request) return;
       setState((prev) => ({
         ...prev,
         loadingFiles: false,
@@ -773,7 +768,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const refreshTrash = useCallback(async () => {
     try {
       const list = await api.trash.list();
-      setState((prev) => ({ ...prev, trash: list.map(mapTrashDTO) }));
+      setState((prev) => ({
+        ...prev,
+        trash: list.map(mapTrashDTO),
+        selectedIds:
+          prev.nav === 'trash'
+            ? new Set(list.filter((t) => prev.selectedIds.has(t.id)).map((t) => t.id))
+            : prev.selectedIds,
+      }));
     } catch {
       // Ignore if unauthenticated
     }
@@ -785,22 +787,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setState((prev) => ({ ...prev, backendJobs: list }));
     } catch {
       // Ignore if unauthenticated
-    }
-  }, []);
-
-  const refreshDrive = useCallback(async () => {
-    try {
-      const conns = await api.drive.listConnections();
-      setState((prev) => ({
-        ...prev,
-        driveConnections: conns,
-        activeDriveConnectionId:
-          prev.activeDriveConnectionId && conns.some((c) => c.id === prev.activeDriveConnectionId)
-            ? prev.activeDriveConnectionId
-            : (conns.find((c) => c.status === 'connected')?.id ?? conns[0]?.id ?? null),
-      }));
-    } catch {
-      // Ignore if Drive disabled or unauthenticated
     }
   }, []);
 
@@ -845,14 +831,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const refreshAll = useCallback(async () => {
     await refreshUser();
-    await Promise.all([
-      refreshFiles(),
-      refreshShares(),
-      refreshTrash(),
-      refreshJobs(),
-      refreshDrive(),
-    ]);
-  }, [refreshUser, refreshFiles, refreshShares, refreshTrash, refreshJobs, refreshDrive]);
+    await Promise.all([refreshFiles(), refreshShares(), refreshTrash(), refreshJobs()]);
+  }, [refreshUser, refreshFiles, refreshShares, refreshTrash, refreshJobs]);
 
   const refreshBootstrap = useCallback(async () => {
     try {
@@ -903,9 +883,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       };
       toast(msgMap[oauthErr] ?? `外部授权未完成 (${oauthErr})`, 'error');
       window.history.replaceState({}, '', window.location.pathname);
-    } else if (oauthOk === 'connected') {
-      toast('云盘已连接', 'success');
-      window.history.replaceState({}, '', window.location.pathname);
     } else if (oauthOk === 'bound') {
       toast('外部登录方式已绑定', 'success');
       window.history.replaceState({}, '', window.location.pathname);
@@ -946,7 +923,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
             ...applyUserQuota(boot.user!),
             overlay: loc.guestShareToken
               ? 'share'
-              : loc.overlay === 'docs' || loc.overlay === 'download'
+              : loc.overlay === 'docs' ||
+                  (loc.overlay === 'download' && boot.features.download_enabled)
                 ? loc.overlay
                 : null,
           }));
@@ -956,7 +934,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
             refreshShares(),
             refreshTrash(),
             refreshJobs(),
-            refreshDrive(),
           ]);
         } else {
           const loc = parseInitialLocation();
@@ -978,7 +955,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
             files: [],
             shares: [],
             trash: [],
-            driveConnections: [],
             overlay:
               loc.nav === 'admin'
                 ? null
@@ -988,14 +964,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
                     ? loc.overlay === 'docs' && !needsSetup
                       ? 'docs'
                       : 'auth'
-                    : loc.overlay === 'download'
+                    : loc.overlay === 'download' && boot.features.download_enabled
                       ? 'download'
                       : 'home',
           }));
         }
       } catch {
         if (!active) return;
-        setState((prev) => ({ ...prev, authReady: true }));
+        setState((prev) => ({ ...prev, authReady: true, overlay: prev.overlay ?? 'auth' }));
       }
     })();
 
@@ -1010,7 +986,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
     syncPrefs,
     syncLocation,
     finishLogin,
-    refreshDrive,
     refreshFiles,
     refreshJobs,
     refreshShares,
@@ -1021,6 +996,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(async () => {
     sessionVersion.current++;
+    fileRequest.current++;
+    setModal(null);
     try {
       await pendingSave.current;
       await api.auth.logout();
@@ -1037,8 +1014,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       shares: [],
       trash: [],
       sessions: [],
+      profileTab: 'overview',
       identities: [],
-      driveConnections: [],
       backendJobs: [],
       selectedIds: new Set(),
       inspectedId: null,
@@ -1058,6 +1035,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
     lastFocusRef.current = document.activeElement as HTMLElement | null;
     setModal(node);
   }, []);
+  useLayoutEffect(() => {
+    if (!modal) return;
+    const box = document.getElementById('modal-box');
+    if (box && !box.contains(document.activeElement))
+      box
+        .querySelector<HTMLElement>(
+          'input:not([disabled],[type="hidden"]),textarea,button:not([disabled])',
+        )
+        ?.focus({ preventScroll: true });
+  }, [modal]);
   const closeModal = useCallback(() => {
     setModal(null);
     lastFocusRef.current?.focus();
@@ -1066,6 +1053,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     (key: OverlayKey) => {
       setState((prev) => ({ ...prev, overlay: key, activePopover: null }));
       if (key === 'auth') navigatePath('/login');
+      else if (key === 'download') navigatePath('/download');
       else if (key === 'docs') navigatePath('/docs');
       else if (key === 'home') navigatePath('/');
     },
@@ -1084,8 +1072,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
         activePopover: null,
         selectedIds: new Set(),
       }));
+      document.getElementById('content-scroll')?.scrollTo(0, 0);
       if (key === 'admin') goAdmin('/admin');
-      else if (key === 'drive') navigatePath('/drive');
+      else if (key === 'profile') navigatePath('/profile');
       else navigatePath('/');
     },
     [navigatePath, goAdmin],
@@ -1113,7 +1102,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       refreshShares,
       refreshTrash,
       refreshJobs,
-      refreshDrive,
       refreshUser,
       refreshAll,
       logout,
@@ -1139,7 +1127,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       refreshShares,
       refreshTrash,
       refreshJobs,
-      refreshDrive,
       refreshUser,
       refreshAll,
       logout,

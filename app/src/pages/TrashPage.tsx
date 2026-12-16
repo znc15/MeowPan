@@ -1,3 +1,5 @@
+import { selectionClass } from '../lib/select';
+import Select from '../components/ui/Select';
 import { useEffect, useState, type CSSProperties } from 'react';
 import { Icon } from '../components/ui/Icon';
 import { api, ApiError, formatApiErrorMessage } from '../lib/api';
@@ -114,19 +116,16 @@ function RestoreResolverDialog({
               >
                 还原到指定文件夹
               </label>
-              <select
+              <Select
                 id="restore-folder-select"
+                label="还原到指定文件夹"
                 value={choice === 'root' ? '' : choice}
-                onChange={(e) => setChoice(e.target.value || 'root')}
-                className="md-sheet mp-hairline md-text h-9 w-full rounded-[10px] px-2.5 text-[13px]"
-              >
-                <option value="">选择文件夹</option>
-                {folders.map((folder) => (
-                  <option key={folder.id} value={folder.id}>
-                    {folder.name}
-                  </option>
-                ))}
-              </select>
+                onChange={(v) => setChoice(v || 'root')}
+                options={{
+                  '': '选择文件夹',
+                  ...Object.fromEntries(folders.map((f) => [f.id, f.name])),
+                }}
+              />
             </div>
           </div>
         )}
@@ -337,7 +336,7 @@ function EmptyTrashDialog({ items, totalBytes }: { items: TrashItem[]; totalByte
 }
 
 export default function TrashPage() {
-  const { state, toast, openModal, refreshFiles, refreshTrash, refreshUser } = useApp();
+  const { state, set, toast, openModal, refreshFiles, refreshTrash, refreshUser } = useApp();
   const animCls = state.animateEntrance ? 'md-stagger' : '';
   const [restoringId, setRestoringId] = useState<string | null>(null);
 
@@ -345,6 +344,7 @@ export default function TrashPage() {
     void refreshTrash();
   }, [refreshTrash]);
 
+  const chosen = state.trash.filter((t) => state.selectedIds.has(t.id));
   const totalTrashSize = state.trash.reduce((sum, item) => sum + (item.size || 0), 0);
   const retentionDays = state.trash[0]?.retentionDays ?? 30;
 
@@ -386,6 +386,37 @@ export default function TrashPage() {
             <div className="text-[12px] md-text-variant">回收站保留 {retentionDays} 天</div>
           </div>
         </div>
+        {chosen.length > 0 && (
+          <div className="mp-row">
+            <button
+              className="mp-text"
+              disabled={!!restoringId}
+              onClick={async () => {
+                setRestoringId('batch');
+                let failed = 0;
+                for (const t of chosen) {
+                  try {
+                    await api.trash.restore(t.id);
+                  } catch {
+                    failed++;
+                  }
+                }
+                await Promise.all([refreshFiles(), refreshTrash(), refreshUser()]);
+                setRestoringId(null);
+                set('selectedIds', new Set());
+                toast(
+                  failed ? '有 ' + failed + ' 项还原失败，请逐项还原' : '所选项目已还原',
+                  failed ? 'error' : 'success',
+                );
+              }}
+            >
+              还原所选 ({chosen.length})
+            </button>
+            <button className="mp-text" onClick={() => set('selectedIds', new Set())}>
+              取消选择
+            </button>
+          </div>
+        )}
         {state.trash.length > 0 ? (
           <button
             type="button"
@@ -409,14 +440,29 @@ export default function TrashPage() {
           {state.trash.map((item, idx) => {
             const meta = getFileMeta(item.type);
             const isFolder = item.type === 'folder';
-            const busy = restoringId === item.id;
+            const isSelected = state.selectedIds.has(item.id);
+            const busy = restoringId === item.id || restoringId === 'batch';
             return (
               <div
                 key={item.id}
                 style={{ '--i': idx } as CSSProperties}
-                className={`md-block-card ${animCls} flex flex-wrap items-center justify-between gap-3 p-3.5`}
+                className={`md-block-card group ${isSelected ? 'selected' : ''} ${animCls} flex flex-wrap items-center justify-between gap-3 p-3.5`}
               >
                 <div className="flex min-w-0 flex-1 items-center gap-3">
+                  <input
+                    type="checkbox"
+                    aria-label={'选择 ' + item.name}
+                    className={selectionClass(isSelected, chosen.length)}
+                    checked={isSelected}
+                    onChange={() =>
+                      set('selectedIds', (prev) => {
+                        const next = new Set(prev);
+                        if (isSelected) next.delete(item.id);
+                        else next.add(item.id);
+                        return next;
+                      })
+                    }
+                  />
                   <div
                     className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] ${meta.bg} ${meta.text}`}
                   >

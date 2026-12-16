@@ -11,7 +11,6 @@ export type NavKey =
   | 'trash'
   | 'settings'
   | 'profile'
-  | 'drive'
   | 'admin';
 
 export type OverlayKey = 'home' | 'share' | 'auth' | 'download' | 'docs';
@@ -101,23 +100,6 @@ export interface Share {
   createdAt: string;
 }
 
-export interface OfflineTask {
-  id: string;
-  name: string;
-  source: string;
-  policy: string;
-  progress: number;
-  speed: string;
-  size: number;
-  status: 'downloading' | 'completed' | 'paused' | 'failed';
-  eta?: string;
-  downloaded?: number;
-  createdAt?: string;
-  connections?: number;
-  speedLimitMB?: number;
-  errorReason?: string;
-}
-
 export interface TrashItem {
   id: string;
   name: string;
@@ -133,15 +115,6 @@ export interface TrashItem {
   payload?: FileItem;
   /** 删除目录时一并移入回收站的子项，parentId 仍指向该目录。 */
   subtree?: FileItem[];
-}
-
-export interface WebdavAccount {
-  id: string;
-  name: string;
-  root: string;
-  token: string;
-  readonly: boolean;
-  createdAt: string;
 }
 
 export interface SessionRecord {
@@ -164,51 +137,6 @@ export interface UserProfile {
   twoFA: boolean;
   joinedAt: string;
   lastIp: string;
-}
-
-export interface Plan {
-  id: string;
-  nameZh: string;
-  nameEn: string;
-  monthlyCNY: number;
-  yearlyCNY: number;
-  quotaGB: number;
-  maxSpeedMB: number;
-  maxConcurrent: number;
-  perksZh: string[];
-  perksEn: string[];
-}
-
-export interface StoragePack {
-  id: string;
-  addGB: number;
-  priceCNY: number;
-  validZh: string;
-  validEn: string;
-  tagZh: string;
-  tagEn: string;
-}
-
-export interface PurchasedPack {
-  id: string;
-  labelZh: string;
-  labelEn: string;
-  addGB: number;
-  date: string;
-  orderId: string;
-}
-
-export interface Order {
-  id: string;
-  itemZh: string;
-  itemEn: string;
-  type: 'plan' | 'pack';
-  targetId: string;
-  amountCNY: number;
-  method: string;
-  status: 'paid' | 'failed' | 'pending' | 'cancelled' | 'refunded';
-  createdAt: string;
-  failReason: string;
 }
 
 export interface Transfer {

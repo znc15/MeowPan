@@ -7,7 +7,7 @@ import {
   Share2,
   Trash2,
   Settings2,
-  Cable,
+  BadgeDollarSign,
   ListChecks,
   Activity,
 } from 'lucide-react';
@@ -21,16 +21,16 @@ export const modules = {
   shares: { name: '分享管理', icon: Share2 },
   trash: { name: '回收站清理', icon: Trash2 },
   settings: { name: '系统设置', icon: Settings2 },
-  oauth: { name: '第三方接入', icon: Cable },
+  billing: { name: '会员与计费管理', icon: BadgeDollarSign },
   tasks: { name: '后台任务', icon: ListChecks },
   logs: { name: '审计日志', icon: Activity },
 } as const;
 export type Section = keyof typeof modules;
 export const groups: { name: string; items: Section[] }[] = [
   { name: '运行总览', items: ['overview'] },
-  { name: '账户与权限', items: ['users', 'groups'] },
+  { name: '账户与权限', items: ['users', 'groups', 'billing'] },
   { name: '存储与内容', items: ['storages', 'files', 'shares', 'trash'] },
-  { name: '系统与接入', items: ['settings', 'oauth'] },
+  { name: '系统', items: ['settings'] },
   { name: '运维与审计', items: ['tasks', 'logs'] },
 ];
 export const route = (key: Section) => (key === 'overview' ? '/admin' : '/admin/' + key);

@@ -59,7 +59,7 @@ export function formatApiErrorMessage(err: unknown): string {
     case 'VERSION_CONFLICT':
       return '内容已被其他操作更新，请刷新后重试';
     case 'DRIVE_REAUTH_REQUIRED':
-      return '云盘授权已失效，请在存储与连接中重新授权';
+      return '云盘授权已失效，请联系管理员重新授权';
     case 'RATE_LIMITED':
       return err.retryAfterSeconds
         ? `操作过于频繁，请在 ${err.retryAfterSeconds} 秒后重试`
@@ -106,6 +106,7 @@ interface RequestOptions {
   headers?: Record<string, string>;
   signal?: AbortSignal;
   rawBody?: BodyInit;
+  stream?: boolean;
 }
 
 async function requestRaw<T>(path: string, opts: RequestOptions = {}): Promise<T> {
@@ -152,6 +153,7 @@ async function requestRaw<T>(path: string, opts: RequestOptions = {}): Promise<T
       reqId,
     );
   }
+  if (opts.stream) return resp as T;
   if (!isJSON) {
     return (await resp.text()) as unknown as T;
   }
@@ -178,6 +180,7 @@ export interface OAuthProviderDTO {
   provider_key: string;
   display_name: string;
   purpose: 'login' | 'drive';
+  available?: boolean;
   protocol: string;
   enabled: boolean;
 }
@@ -262,11 +265,16 @@ export interface StorageDriverDTO {
   display_name?: string;
   name?: string;
   description?: string;
-  category?: string;
+  category: 'local_node' | 'object_storage' | 'cloud_drive';
+  setup_guide: string;
+  oci_hint?: string;
+  oauth_supported: boolean;
   capabilities?: Record<string, boolean>;
 }
 
 export interface PolicyWriteBody {
+  group_ids?: string[];
+  oauth_ticket?: string;
   capabilities?: Record<string, boolean>;
   allowed_mime_types?: string[];
   quota_total_bytes?: string;
@@ -282,25 +290,6 @@ export interface PolicyWriteBody {
   options?: Record<string, unknown>;
   is_default?: boolean;
   enabled?: boolean;
-}
-
-export interface DriveProviderDTO {
-  provider_key: string;
-  display_name?: string;
-  label?: string;
-  description?: string;
-  protocol?: string;
-  auth_type?: string;
-  enabled?: boolean;
-  configured?: boolean;
-  supports_picker?: boolean;
-  badge?: string;
-}
-
-export interface WebDAVConnectBody {
-  endpoint: string;
-  username: string;
-  password: string;
 }
 
 export interface ProbeResultDTO {
@@ -396,44 +385,6 @@ export interface UploadSessionDTO {
   policy_id: string;
   confirmed_bytes: string | number;
   parts?: Array<{ part_no: number; size_bytes: string | number; etag: string; sha256: string }>;
-}
-
-export interface CloudConnectionDTO {
-  id: string;
-  provider_key: string;
-  remote_subject: string;
-  remote_email: string;
-  remote_name: string;
-  scopes: string[];
-  status: 'disconnected' | 'pending' | 'connected' | 'reauth_required' | 'disconnecting';
-  last_error_code?: string;
-  endpoint?: string;
-  access_expires_at?: string | null;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface DriveItemDTO {
-  id: string;
-  remote_file_id: string;
-  name: string;
-  mime_type: string;
-  size_bytes: string;
-  modified_time: string;
-  kind?: string;
-  is_folder?: boolean;
-  parents?: string[];
-  web_view_link?: string;
-  capabilities?: Record<string, boolean>;
-  trashed?: boolean;
-}
-
-export interface DriveQuotaDTO {
-  usage_bytes: string;
-  usage_in_drive_bytes?: string;
-  usage_in_drive_trash_bytes?: string;
-  limit?: { value: string | null; reason?: string } | null;
-  remote_email?: string;
 }
 
 export interface JobDTO {
@@ -624,7 +575,130 @@ export interface AdminOverview {
   database_dialect: string;
   updated_at: string;
 }
+export interface OAuthLogin extends AdminProvider {
+  client_id: string;
+  tenant_id?: string;
+  secret_configured: boolean;
+}
+export interface UserStats {
+  file_types: Record<string, { count: number; size_bytes: string }>;
+  policies: { policy_id: string; size_bytes: string }[];
+  share_count: number;
+  trash_count: number;
+  api_token_count: number;
+  webdav_account_count: number;
+  recent_events: Pick<
+    AuditEventDTO,
+    'id' | 'action' | 'level' | 'occurred_at' | 'target_type' | 'target_id' | 'error_code'
+  >[];
+}
+export interface PersonalToken {
+  id: string;
+  name: string;
+  scope: 'read' | 'write';
+  token_prefix: string;
+  expires_at: string | null;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  created_at: string;
+}
+export interface DAVAccount {
+  id: string;
+  name: string;
+  username: string;
+  root_path: string;
+  read_only: boolean;
+  enabled: boolean;
+  last_used_at: string | null;
+  created_at: string;
+}
+type DAVChange = Partial<Pick<DAVAccount, 'name' | 'root_path' | 'read_only' | 'enabled'>>;
+export interface DirectLink {
+  id: string;
+  node_id: string;
+  url: string;
+  downloads: number;
+  max_downloads: number;
+  expires_at: string | null;
+  created_at: string;
+}
+interface Product {
+  id: string;
+  name: string;
+  quota_bytes: string;
+  enabled: boolean;
+}
+export interface BillingPlan extends Product {
+  group_id: string;
+  monthly_price_cents: number;
+  yearly_price_cents: number;
+  benefits: string[];
+}
+export interface BillingPack extends Product {
+  price_cents: number;
+  duration_days: number;
+}
+export interface Catalog {
+  plans: BillingPlan[];
+  packs: BillingPack[];
+  membership: {
+    plan_id: string;
+    group_id: string;
+    status: string;
+    starts_at: string;
+    expires_at: string | null;
+    auto_renew: boolean;
+    extra_quota_bytes: string;
+    quota_limit_bytes: string;
+    quota_used_bytes: string;
+    quota_reserved_bytes: string;
+  };
+}
+export interface BillingOrder {
+  id: string;
+  order_no: string;
+  user_id: string;
+  type: 'plan' | 'pack';
+  product_id: string;
+  product_name: string;
+  cycle: 'monthly' | 'yearly' | 'once';
+  amount_cents: number;
+  status: 'pending' | 'paid' | 'refunded' | 'canceled' | 'expired';
+  payment_method: string;
+  created_at: string;
+  paid_at: string | null;
+  expires_at: string | null;
+}
+export interface RedeemCode {
+  id: string;
+  code: string;
+  type: 'plan' | 'pack' | 'quota';
+  target_id: string;
+  quota_bytes: string;
+  duration_days: number;
+  max_uses: number;
+  used_count: number;
+  expires_at: string | null;
+  enabled: boolean;
+  created_at: string;
+}
+type GenerateCodes = {
+  type: RedeemCode['type'];
+  count: number;
+  target_id?: string;
+  quota_bytes?: string;
+  duration_days?: number;
+  max_uses?: number;
+  expires_at?: string;
+  enabled?: boolean;
+};
 export interface SiteSettings {
+  billing_enabled: boolean;
+  download_enabled: boolean;
+  offline_max_size_bytes: string;
+  aria2_enabled: boolean;
+  aria2_rpc_url: string;
+  aria2_secret_configured: boolean;
   site_name: string;
   site_subtitle: string;
   site_announcement: string;
@@ -668,6 +742,32 @@ const adminBase = '/api/v1/admin';
 const resource = (name: string, id: string) =>
   adminBase + '/' + name + '/' + encodeURIComponent(id);
 const remove = (path: string) => requestRaw<void>(path, { method: 'DELETE' });
+const post = <T>(path: string, body?: unknown) => requestData<T>(path, { method: 'POST', body });
+const patch = <T>(path: string, body: unknown) => requestData<T>(path, { method: 'PATCH', body });
+const billingBase = '/api/v1/billing';
+const adminBilling = adminBase + '/billing';
+const dav = '/api/v1/webdav/accounts';
+const directPath = (id: string) => '/api/v1/files/' + encodeURIComponent(id) + '/direct-links';
+function products<T extends Product>(kind: 'plans' | 'packs') {
+  const path = adminBilling + '/' + kind;
+  return {
+    list: () => requestData<T[]>(path),
+    create: (body: Omit<T, 'id'>) => post<T>(path, body),
+    update: (id: string, body: Partial<Omit<T, 'id'>>) =>
+      patch<T>(path + '/' + encodeURIComponent(id), body),
+    delete: (id: string) => remove(path + '/' + encodeURIComponent(id)),
+  };
+}
+export function loginProviders(providers: OAuthProviderDTO[]) {
+  // Public bootstrap projects the resolved availability onto enabled.
+  return providers.filter(
+    (p) =>
+      p.purpose === 'login' &&
+      ['google', 'github', 'entra'].includes(p.provider_key) &&
+      p.enabled &&
+      (p.available ?? p.enabled),
+  );
+}
 /* ---------- API Endpoint Methods ---------- */
 
 export const api = {
@@ -689,7 +789,12 @@ export const api = {
       setCsrfToken(data.csrf_token);
       return data;
     },
-    async login(body: { email: string; password: string; remember_me?: boolean }) {
+    async login(body: {
+      email: string;
+      password: string;
+      remember_me?: boolean;
+      totp_code?: string;
+    }) {
       const data = await requestData<{ user: UserDTO; csrf_token: string }>('/api/v1/auth/login', {
         method: 'POST',
         body,
@@ -710,7 +815,30 @@ export const api = {
       if (data.csrf_token) setCsrfToken(data.csrf_token);
       return data;
     },
+    changePassword: (body: { current_password: string; new_password: string }) =>
+      post<UserDTO>('/api/v1/auth/change-password', body),
+    stats: () => requestData<UserStats>('/api/v1/auth/me/stats'),
+    revokeOtherSessions: () => remove('/api/v1/auth/sessions'),
+    twoFA: {
+      setup: () => post<{ secret: string; otpauth_uri: string }>('/api/v1/auth/2fa/setup'),
+      verify: (code: string) =>
+        post<{ two_fa_enabled: boolean }>('/api/v1/auth/2fa/verify', { code }),
+      disable: (body: { code: string } | { password: string }) =>
+        post<{ two_fa_enabled: boolean }>('/api/v1/auth/2fa/disable', body),
+    },
+    tokens: {
+      list: () => requestData<PersonalToken[]>('/api/v1/auth/tokens'),
+      create: (body: { name: string; scope: PersonalToken['scope']; expires_at?: string }) =>
+        post<
+          Pick<
+            PersonalToken,
+            'id' | 'name' | 'scope' | 'expires_at' | 'created_at' | 'token_prefix'
+          > & { token: string }
+        >('/api/v1/auth/tokens', body),
+      revoke: (id: string) => remove('/api/v1/auth/tokens/' + encodeURIComponent(id)),
+    },
     updateProfile(body: {
+      avatar_text?: string;
       name?: string;
       bio?: string;
       avatar_bg?: string;
@@ -747,6 +875,24 @@ export const api = {
   },
 
   files: {
+    downloadArchive: (node_ids: string[], filename = 'MeowPan.zip') =>
+      requestRaw<Response>('/api/v1/files/archive', {
+        method: 'POST',
+        body: { node_ids, filename },
+        stream: true,
+      }),
+    saveContent: (id: string, content: string, version?: number) =>
+      requestData<NodeDTO>('/api/v1/files/' + encodeURIComponent(id) + '/content', {
+        method: 'PUT',
+        body: { content },
+        headers: version != null ? { 'If-Match': String(version) } : undefined,
+      }),
+    directLinks: {
+      list: (id: string) => requestData<DirectLink[]>(directPath(id)),
+      create: (id: string, body: { max_downloads?: number; expires_at?: string }) =>
+        post<DirectLink>(directPath(id), body),
+      revoke: (id: string) => remove('/api/v1/direct-links/' + encodeURIComponent(id)),
+    },
     list(params: Record<string, string | number | boolean | undefined> = {}, signal?: AbortSignal) {
       const qs = new URLSearchParams();
       for (const [k, v] of Object.entries(params)) {
@@ -1001,134 +1147,32 @@ export const api = {
     },
   },
 
-  drive: {
-    async listProviders() {
-      return requestData<DriveProviderDTO[] | { providers?: DriveProviderDTO[] }>(
-        '/api/v1/drive/providers',
-      );
-    },
-    connectWebDAV(body: WebDAVConnectBody) {
-      return requestData<CloudConnectionDTO & { connection?: CloudConnectionDTO }>(
-        '/api/v1/drive/connections/webdav',
-        {
-          method: 'POST',
-          body: {
-            endpoint_url: body.endpoint,
-            display_name: new URL(body.endpoint).host,
-            username: body.username,
-            password: body.password,
-          },
-        },
-      );
-    },
-    listConnections() {
-      return requestData<CloudConnectionDTO[]>('/api/v1/drive/connections');
-    },
-    disconnect(connId: string) {
-      return requestData<{
-        status: string;
-        local_disconnected: boolean;
-        remote_revoked: boolean;
-        manage_url: string;
-      }>(`/api/v1/drive/connections/${encodeURIComponent(connId)}/disconnect`, { method: 'POST' });
-    },
-    pickerToken(connId: string) {
-      return requestData<{
-        access_token: string;
-        expires_at: string;
-        picker_api_key: string;
-        picker_app_id: string;
-      }>(`/api/v1/drive/connections/${encodeURIComponent(connId)}/picker-token`, {
-        method: 'POST',
-      });
-    },
-    async registerPickerItems(
-      connId: string,
-      items: Array<{ file_id: string; resource_key?: string }>,
-    ) {
-      const raw = await requestData<DriveItemDTO[] | { items: DriveItemDTO[] }>(
-        `/api/v1/drive/connections/${encodeURIComponent(connId)}/picker-items`,
-        {
-          method: 'POST',
-          body: { items },
-        },
-      );
-      const list = Array.isArray(raw) ? raw : Array.isArray(raw?.items) ? raw.items : [];
-      return list.map((it) => ({ ...it, remote_file_id: it.remote_file_id || it.id }));
-    },
-    listFiles(
-      connId: string,
-      params: { parent_id?: string; q?: string; page_token?: string; limit?: number } = {},
-    ) {
-      const qs = new URLSearchParams();
-      if (params.parent_id) qs.set('parent_id', params.parent_id);
-      if (params.q) qs.set('q', params.q);
-      if (params.page_token) qs.set('page_token', params.page_token);
-      if (params.limit) qs.set('limit', String(params.limit));
-      const q = qs.toString();
-      return requestData<{
-        items: DriveItemDTO[];
-        next_page_token?: string;
-        incomplete_search: boolean;
-        scope_label: string;
-      }>(`/api/v1/drive/connections/${encodeURIComponent(connId)}/files${q ? `?${q}` : ''}`);
-    },
-    createFolder(connId: string, body: { name: string; parent_id?: string }) {
-      return requestData<DriveItemDTO>(
-        `/api/v1/drive/connections/${encodeURIComponent(connId)}/folders`,
-        {
-          method: 'POST',
-          body,
-        },
-      );
-    },
-    uploadFile(connId: string, file: File, parentId?: string) {
-      const qs = new URLSearchParams({ name: file.name });
-      if (parentId) qs.set('parent_id', parentId);
-      return requestData<DriveItemDTO>(
-        `/api/v1/drive/connections/${encodeURIComponent(connId)}/upload?${qs.toString()}`,
-        {
-          method: 'POST',
-          rawBody: file,
-          headers: { 'Content-Type': file.type || 'application/octet-stream' },
-        },
-      );
-    },
-    downloadUrl(connId: string, fileId: string) {
-      return apiUrl(
-        `/api/v1/drive/connections/${encodeURIComponent(connId)}/files/${encodeURIComponent(fileId)}/download`,
-      );
-    },
-    patchFile(
-      connId: string,
-      fileId: string,
-      body: { name?: string; add_parent_id?: string; remove_parent_id?: string },
-    ) {
-      return requestData<DriveItemDTO>(
-        `/api/v1/drive/connections/${encodeURIComponent(connId)}/files/${encodeURIComponent(fileId)}`,
-        { method: 'PATCH', body },
-      );
-    },
-    copyFile(connId: string, fileId: string, body: { name?: string; parent_id?: string } = {}) {
-      return requestData<DriveItemDTO>(
-        `/api/v1/drive/connections/${encodeURIComponent(connId)}/files/${encodeURIComponent(fileId)}/copy`,
-        { method: 'POST', body },
-      );
-    },
-    trashFile(connId: string, fileId: string, restore = false) {
-      return requestRaw<void>(
-        `/api/v1/drive/connections/${encodeURIComponent(connId)}/files/${encodeURIComponent(fileId)}${restore ? '?restore=true' : ''}`,
-        { method: 'DELETE' },
-      );
-    },
-    getQuota(connId: string) {
-      return requestData<DriveQuotaDTO>(
-        `/api/v1/drive/connections/${encodeURIComponent(connId)}/quota`,
-      );
-    },
+  webdav: {
+    list: () => requestData<DAVAccount[]>(dav),
+    create: (body: DAVChange & { name: string; username?: string; password?: string }) =>
+      post<DAVAccount & { password: string }>(dav, body),
+    update: (id: string, body: DAVChange) =>
+      patch<DAVAccount>(dav + '/' + encodeURIComponent(id), body),
+    delete: (id: string) => remove(dav + '/' + encodeURIComponent(id)),
   },
-
+  billing: {
+    catalog: () => requestData<Catalog>(billingBase + '/catalog'),
+    orders: () => requestData<BillingOrder[]>(billingBase + '/orders'),
+    createOrder: (body: Pick<BillingOrder, 'type' | 'product_id' | 'cycle'>) =>
+      post<BillingOrder>(billingBase + '/orders', body),
+    pay: (id: string) =>
+      post<BillingOrder>(billingBase + '/orders/' + encodeURIComponent(id) + '/pay'),
+    cancel: (id: string) =>
+      post<BillingOrder>(billingBase + '/orders/' + encodeURIComponent(id) + '/cancel'),
+    redeem: (code: string) => post<Catalog>(billingBase + '/redeem', { code }),
+  },
   jobs: {
+    createOffline: (body: {
+      url: string;
+      parent_id?: string;
+      policy_id?: string;
+      filename?: string;
+    }) => post<JobDTO>('/api/v1/jobs/offline', body),
     list(all = false) {
       return requestData<JobDTO[]>(`/api/v1/jobs${all ? '?all=true' : ''}`);
     },
@@ -1148,12 +1192,45 @@ export const api = {
   },
 
   storage: {
-    listDrivers() {
+    drivers() {
       return requestData<StorageDriverDTO[]>('/api/v1/storage/drivers');
     },
   },
 
   admin: {
+    testPolicy: (body: PolicyWriteBody) => post<ProbeResultDTO>(adminBase + '/policies/test', body),
+    startPolicyOAuth: (body: {
+      driver: string;
+      client_id: string;
+      client_secret: string;
+      tenant_id?: string;
+      policy_id?: string;
+    }) =>
+      post<{ authorize_url: string; callback_url: string; state: string }>(
+        adminBase + '/policies/oauth/start',
+        body,
+      ),
+    listOAuthLogin: () => requestData<OAuthLogin[]>(adminBase + '/settings/oauth-login'),
+    updateOAuthLogin: (
+      key: string,
+      body: Partial<Pick<OAuthLogin, 'enabled' | 'display_name' | 'client_id' | 'tenant_id'>> & {
+        client_secret?: string;
+      },
+    ) => patch<OAuthLogin>(resource('settings/oauth-login', key), body),
+    billing: {
+      plans: products<BillingPlan>('plans'),
+      packs: products<BillingPack>('packs'),
+      orders: (params?: AdminQuery) =>
+        requestData<AdminPage<BillingOrder>>(adminBilling + '/orders' + query(params)),
+      updateOrder: (
+        id: string,
+        status: 'paid' | 'refunded' | 'canceled',
+        payment_method?: string,
+      ) => patch<BillingOrder>(resource('billing/orders', id), { status, payment_method }),
+      codes: () => requestData<RedeemCode[]>(adminBilling + '/redeem-codes'),
+      generate: (body: GenerateCodes) => post<RedeemCode[]>(adminBilling + '/redeem-codes', body),
+      deleteCode: (id: string) => remove(resource('billing/redeem-codes', id)),
+    },
     overview: () => requestData<AdminOverview>(adminBase + '/overview'),
     listUsers: (params?: AdminQuery) =>
       requestData<AdminPage<AdminUser>>(adminBase + '/users' + query(params)),
@@ -1217,7 +1294,7 @@ export const api = {
     purgeExpired: () =>
       requestData<PurgeResult>(adminBase + '/trash/purge-expired', { method: 'POST' }),
     getSettings: () => requestData<SiteSettings>(adminBase + '/settings'),
-    updateSettings: (body: Partial<SiteSettings>) =>
+    updateSettings: (body: Partial<SiteSettings> & { aria2_rpc_secret?: string }) =>
       requestData<SiteSettings>(adminBase + '/settings', { method: 'PATCH', body }),
     listProviders: () => requestData<AdminProvider[]>(adminBase + '/oauth-providers'),
     updateProvider: (

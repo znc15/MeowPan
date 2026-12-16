@@ -15,6 +15,8 @@ interface UploadRuntime {
 interface UploadRecord {
   file: File;
   parentId: string;
+  resolveParent?: () => Promise<string>;
+  queued?: boolean;
   policyId?: string;
 }
 
@@ -41,9 +43,10 @@ function patchTransfer(id: string, partial: Partial<Transfer>): void {
   runtime.set('transfers', (prev) => prev.map((t) => (t.id === id ? { ...t, ...partial } : t)));
 }
 
-async function runUpload(id: string): Promise<void> {
+async function runUpload(id: string, batch = false): Promise<void> {
   const record = uploadRecords.get(id);
   if (!record || !runtime) return;
+  record.queued = false;
   const rt = runtime;
 
   const previousController = uploadControllers.get(id);
@@ -66,6 +69,11 @@ async function runUpload(id: string): Promise<void> {
   });
 
   try {
+    if (record.resolveParent) {
+      record.parentId = await record.resolveParent();
+      record.resolveParent = undefined;
+    }
+    if (controller.signal.aborted) return;
     await api.uploads.uploadFileResumable(record.file, {
       parentId: record.parentId,
       policyId: record.policyId,
@@ -100,8 +108,11 @@ async function runUpload(id: string): Promise<void> {
       errorMessage: undefined,
       uploadId: undefined,
     });
-    rt.toast(`上传完成：${record.file.name}`, 'success');
-    await Promise.allSettled([rt.refreshFiles(), rt.refreshUser()]);
+    uploadRecords.delete(id);
+    if (!batch) {
+      rt.toast(`上传完成：${record.file.name}`, 'success');
+      await Promise.allSettled([rt.refreshFiles(), rt.refreshUser()]);
+    }
   } catch (err) {
     // A newer retry may already own this transfer id; ignore stale failures.
     if (uploadControllers.get(id) !== controller) return;
@@ -127,14 +138,16 @@ async function runUpload(id: string): Promise<void> {
       errorMessage: message,
       uploadId: undefined,
     });
-    rt.toast(`上传失败：${record.file.name}，${message}`, 'error');
-    if (err instanceof ApiError && err.code === 'QUOTA_EXCEEDED') {
+    if (!batch) rt.toast(`上传失败：${record.file.name}，${message}`, 'error');
+    if (!batch && err instanceof ApiError && err.code === 'QUOTA_EXCEEDED') {
       void rt.refreshUser();
     }
   }
 }
 
 export function cancelUpload(id: string): void {
+  const record = uploadRecords.get(id);
+  if (record) record.queued = false;
   const controller = uploadControllers.get(id);
   const sessionId = uploadSessionIds.get(id);
   if (controller) controller.abort();
@@ -182,8 +195,8 @@ export function dismissTransfer(id: string): void {
   if (runtime) runtime.set('transfers', (prev) => prev.filter((t) => t.id !== id));
 }
 
-export function triggerFilePicker(): void {
-  const input = document.getElementById('hidden-file-input');
+export function triggerFilePicker(directory = false): void {
+  const input = document.getElementById(directory ? 'hidden-directory-input' : 'hidden-file-input');
   if (input instanceof HTMLInputElement) input.click();
 }
 
@@ -203,12 +216,44 @@ export function useUploadQueue() {
       const startedAt = Date.now();
       const items: Transfer[] = [];
 
+      // A directory is created once, including when siblings start concurrently.
+      const directories = new Map<string, Promise<string>>();
+      for (const folder of state.files)
+        if (folder.type === 'folder')
+          directories.set(folder.parentId + '/' + folder.name, Promise.resolve(folder.id));
+      async function resolve(parts: string[]) {
+        let parent = targetFolderId;
+        for (const name of parts) {
+          if (!name || name === '.' || name === '..') throw Error('文件夹路径无效');
+          const key = parent + '/' + name;
+          let pending = directories.get(key);
+          if (!pending) {
+            pending = api.files
+              .createFolder({ parent_id: parent, display_name: name, policy_id: policyId })
+              .then((f) => f.id)
+              .catch((e) => {
+                directories.delete(key);
+                throw e;
+              });
+            directories.set(key, pending);
+          }
+          parent = await pending;
+        }
+        return parent;
+      }
       files.forEach((file, idx) => {
         const id = `up-${startedAt}-${idx}-${Math.random().toString(16).slice(2, 6)}`;
-        uploadRecords.set(id, { file, parentId: targetFolderId, policyId });
+        const parts = file.webkitRelativePath?.split('/').slice(0, -1);
+        uploadRecords.set(id, {
+          file,
+          queued: true,
+          parentId: targetFolderId,
+          policyId,
+          resolveParent: parts?.length ? () => resolve(parts) : undefined,
+        });
         items.push({
           id,
-          name: file.name,
+          name: file.webkitRelativePath || file.name,
           size: file.size,
           confirmedBytes: 0,
           progress: 0,
@@ -221,11 +266,31 @@ export function useUploadQueue() {
       set('transferMinimized', false);
       set('transferForceVisible', true);
       toast(`已添加 ${items.length} 项上传任务`);
-      items.forEach((item) => {
-        void runUpload(item.id);
+      if (items.length === 1) {
+        void runUpload(items[0].id);
+        return;
+      }
+      const queue = items.values();
+      const worker = async () => {
+        for (const { id } of queue) if (uploadRecords.get(id)?.queued) await runUpload(id, true);
+      };
+      void Promise.all(Array.from({ length: Math.min(4, items.length) }, worker)).then(async () => {
+        const remaining = items.filter(({ id }) => uploadRecords.has(id)).length;
+        if (remaining) toast(remaining + ' 个文件未完成，请查看传输队列', 'error');
+        else toast('批量上传已结束', 'success');
+        await Promise.allSettled([refreshFiles(), refreshUser()]);
       });
     },
-    [state.nav, state.currentFolderId, state.defaultPolicyId, set, toast],
+    [
+      state.nav,
+      state.files,
+      state.currentFolderId,
+      state.defaultPolicyId,
+      set,
+      toast,
+      refreshFiles,
+      refreshUser,
+    ],
   );
 
   return useMemo(() => ({ startUploads }), [startUploads]);

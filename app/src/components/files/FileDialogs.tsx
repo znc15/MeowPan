@@ -1,3 +1,5 @@
+import { DirectLinks, TextPreview, editable } from './FileExtras';
+import Select from '../ui/Select';
 import { useCallback, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { api, ApiError, formatApiErrorMessage } from '../../lib/api';
 import { useApp } from '../../lib/store';
@@ -96,7 +98,8 @@ function PreviewImageBody({ file }: { file: FileItem }) {
 }
 
 export function PreviewDialog({ file }: { file: FileItem }) {
-  const { openModal, closeModal } = useApp();
+  const { state, openModal, closeModal } = useApp();
+  const current = state.files.find((f) => f.id === file.id) ?? file;
   const isAudio = file.mediaKind === 'audio' || Boolean(file.mimeType?.startsWith('audio/'));
   const previewUrl = api.files.previewUrl(file.id);
   const downloadUrl = api.files.downloadUrl(file.id);
@@ -123,6 +126,8 @@ export function PreviewDialog({ file }: { file: FileItem }) {
         <video controls preload="metadata" src={previewUrl} className="max-h-80 w-full" />
       </div>
     );
+  } else if (editable(file) && file.size <= 2097152) {
+    body = <TextPreview file={file} />;
   } else if (file.type === 'pdf' || file.type === 'doc' || file.type === 'code') {
     body = (
       <iframe
@@ -152,7 +157,7 @@ export function PreviewDialog({ file }: { file: FileItem }) {
         <div className="min-w-0 pr-3">
           <div className="truncate text-base font-semibold md-text">{file.name}</div>
           <div className="tabular-nums flex items-center gap-2 text-xs md-text-variant">
-            <span>{formatBytes(file.size)}</span>
+            <span>{formatBytes(current.size)}</span>
             <span>{file.policy}</span>
           </div>
         </div>
@@ -167,7 +172,14 @@ export function PreviewDialog({ file }: { file: FileItem }) {
         </button>
       </div>
       <div className="px-6 py-2">{body}</div>
-      <div className="flex items-center justify-end gap-2 px-6 py-5">
+      <div className="flex flex-wrap items-center justify-end gap-2 px-6 py-5">
+        <button
+          type="button"
+          className="mp-text"
+          onClick={() => openModal(<DirectLinks file={file} />)}
+        >
+          获取直链
+        </button>
         <button
           type="button"
           data-action="share"
@@ -421,18 +433,13 @@ export function ShareDialog({ file }: { file: FileItem }) {
           >
             有效期
           </label>
-          <select
+          <Select
             id="share-expire-select"
+            label="有效期"
             value={expiry}
-            onChange={(e) => setExpiry(e.target.value)}
-            className="md-sheet md-text h-10 w-full rounded-2xl px-4 text-sm font-medium"
-          >
-            {EXPIRE_OPTIONS.map((o) => (
-              <option key={o.value} value={o.value}>
-                {o.label}
-              </option>
-            ))}
-          </select>
+            onChange={setExpiry}
+            options={Object.fromEntries(EXPIRE_OPTIONS.map((o) => [o.value, o.label]))}
+          />
         </div>
         <div className="grid grid-cols-2 gap-2">
           <label className="md-container flex items-center justify-between gap-2 rounded-[12px] px-3 py-2.5 text-[12px] font-medium md-text">
@@ -804,6 +811,11 @@ export function useFileContextMenu() {
           icon: 'eye',
           label: '在线预览',
           onClick: () => openModal(<PreviewDialog file={file} />),
+        });
+        items.push({
+          icon: 'link-2',
+          label: '获取直链',
+          onClick: () => openModal(<DirectLinks file={file} />),
         });
         items.push({
           icon: 'download',

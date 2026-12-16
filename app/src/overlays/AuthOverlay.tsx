@@ -1,7 +1,12 @@
 import ThemeButton from '../components/ui/ThemeButton';
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import { Icon } from '../components/ui/Icon';
-import { ApiError, api, formatApiErrorMessage } from '../lib/api';
+import {
+  ApiError,
+  api,
+  loginProviders as availableProviders,
+  formatApiErrorMessage,
+} from '../lib/api';
 import { useApp, loginRedirect } from '../lib/store';
 
 type FieldErrors = Record<string, string>;
@@ -93,9 +98,9 @@ export default function AuthOverlay() {
     };
   }, []);
 
-  const loginProviders = state.oauthProviders.filter(
-    (provider) => provider.purpose === 'login' && provider.enabled,
-  );
+  const loginProviders = availableProviders(state.oauthProviders);
+  const [mfa, setMfa] = useState(false);
+  const [code, setCode] = useState('');
 
   const switchMode = (mode: 'login' | 'register') => {
     if (mode === 'register' && !registrationEnabled) return;
@@ -124,7 +129,12 @@ export default function AuthOverlay() {
     try {
       const wasSetup = needsSetup;
       const { user } = isLogin
-        ? await api.auth.login({ email: email.trim(), password, remember_me: rememberMe })
+        ? await api.auth.login({
+            email: email.trim(),
+            password,
+            remember_me: rememberMe,
+            totp_code: mfa ? code : undefined,
+          })
         : await api.auth.register({ email: email.trim(), name: name.trim(), password });
       // Resolve site features and quota before opening the workspace. Large
       // personal file lists must not hold up an admin redirect.
@@ -133,6 +143,13 @@ export default function AuthOverlay() {
       void refreshAll();
       toast(wasSetup ? '注册成功，已设为系统管理员' : isLogin ? '登录成功' : '注册成功', 'success');
     } catch (err) {
+      if (isLogin && err instanceof ApiError && err.status === 401 && err.code === 'MFA_REQUIRED') {
+        setMfa(true);
+        setCode('');
+        if (mfa) setFormError('动态码无效，请重新输入');
+        requestAnimationFrame(() => document.getElementById('auth-totp')?.focus());
+        return;
+      }
       const errors = err instanceof ApiError && err.fieldErrors ? err.fieldErrors : {};
       setFieldErrors(errors);
       setFormError(formatApiErrorMessage(err));
@@ -231,10 +248,10 @@ export default function AuthOverlay() {
             </h1>
             <p id="auth-left-desc" className="mt-3.5 text-[15px] leading-relaxed md-text-variant">
               登录 {state.brand} 工作台，访问本地卷与 S3
-              兼容存储中的文件，管理外链、回收站与已授权的 Google Drive 文件。
+              兼容存储中的文件，管理外链、回收站与多云文件。
             </p>
 
-            <div className="mt-9 divide-y border-t border-b md-border-subtle">
+            <div className="mt-9 divide-y-[0.5px] mp-hairline-t mp-hairline-b">
               <div className="flex items-center gap-3.5 py-4">
                 <div
                   className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px]"
@@ -250,7 +267,7 @@ export default function AuthOverlay() {
                     本地卷与 S3 兼容存储
                   </div>
                   <div id="auth-hl1-d" className="mt-0.5 text-[12px] md-text-variant">
-                    按策略写入文件，统一读取真实节点数据
+                    上传时选择保存位置
                   </div>
                 </div>
               </div>
@@ -269,7 +286,7 @@ export default function AuthOverlay() {
                     可恢复分片上传
                   </div>
                   <div id="auth-hl2-d" className="mt-0.5 text-[12px] md-text-variant">
-                    按已确认分片续传，完成时合并入库
+                    分片传输大文件，减少中断影响
                   </div>
                 </div>
               </div>
@@ -288,7 +305,7 @@ export default function AuthOverlay() {
                     外链与回收站保护
                   </div>
                   <div id="auth-hl3-d" className="mt-0.5 text-[12px] md-text-variant">
-                    提取码、有效期与下载权限由服务端校验
+                    设置提取码、有效期与下载权限
                   </div>
                 </div>
               </div>
@@ -296,8 +313,7 @@ export default function AuthOverlay() {
           </div>
 
           <div className="flex items-center justify-between gap-4 text-[12px] md-text-variant">
-            <span>本地卷与 S3 兼容存储</span>
-            {state.features.drive_enabled ? <span>Google Drive 已授权文件工作区</span> : null}
+            <span>支持 16 种后端存储策略</span>
           </div>
         </section>
 
@@ -307,7 +323,7 @@ export default function AuthOverlay() {
           style={{ borderRadius: 0 }}
         >
           {/* Dedicated Mobile Top Bar (< lg only) */}
-          <div className="flex h-14 shrink-0 items-center justify-between gap-2 border-b px-3 md-border-subtle lg:hidden">
+          <div className="flex h-14 shrink-0 items-center justify-between gap-2 mp-hairline-b px-3 lg:hidden">
             <button
               id="auth-mob-back-btn"
               type="button"
@@ -361,19 +377,27 @@ export default function AuthOverlay() {
                   id="auth-heading"
                   className="text-[24px] font-bold tracking-tight md-text lg:text-[26px]"
                 >
-                  {isLogin ? '欢迎回来' : needsSetup ? '初始化站点管理员' : '创建 MeowPan 账号'}
+                  {mfa
+                    ? '两步验证'
+                    : isLogin
+                      ? '欢迎回来'
+                      : needsSetup
+                        ? '初始化站点管理员'
+                        : '创建 MeowPan 账号'}
                 </h2>
                 <p id="auth-subheading" className="mt-1 text-[12px] md-text-variant">
-                  {isLogin
-                    ? '使用邮箱密码或已启用的外部身份登录'
-                    : needsSetup
-                      ? '使用邮箱与密码完成首个管理员账号注册'
-                      : '注册后即可使用工作台与存储配额'}
+                  {mfa
+                    ? email
+                    : isLogin
+                      ? '使用邮箱密码或已启用的外部身份登录'
+                      : needsSetup
+                        ? '使用邮箱与密码完成首个管理员账号注册'
+                        : '注册后即可使用工作台与存储配额'}
                 </p>
               </div>
 
               {/* Segmented Login / Register Switcher */}
-              {registrationEnabled ? (
+              {registrationEnabled && !mfa ? (
                 <div className="md-container relative mb-5 grid grid-cols-2 rounded-[12px] p-1">
                   <div
                     id="auth-tab-slider"
@@ -438,156 +462,190 @@ export default function AuthOverlay() {
                   </div>
                 ) : null}
 
-                {!isLogin ? (
-                  <div id="auth-name-wrap">
-                    <label
-                      id="auth-name-label"
-                      htmlFor="auth-name-input"
-                      className="mb-1.5 block text-[12px] font-medium md-text-variant"
-                    >
-                      昵称
+                {mfa ? (
+                  <div className="mp-stack">
+                    <label className="mp-field">
+                      验证器中的 6 位动态码
+                      <input
+                        id="auth-totp"
+                        autoFocus
+                        required
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
+                        pattern="[0-9]{6}"
+                        maxLength={6}
+                        value={code}
+                        onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))}
+                      />
                     </label>
-                    <input
-                      ref={nameRef}
-                      id="auth-name-input"
-                      type="text"
-                      required
-                      autoComplete="name"
-                      placeholder="输入显示名称"
-                      value={name}
-                      onChange={(event) => {
-                        setName(event.target.value);
-                        clearFieldError('name');
-                      }}
-                      aria-invalid={nameError ? true : undefined}
-                      aria-describedby={nameError ? 'auth-name-error' : undefined}
-                      className="md-container md-text h-12 w-full rounded-[12px] px-4 text-[15px] lg:h-11"
-                      style={
-                        nameError ? { boxShadow: 'inset 0 0 0 1px var(--rx-red-8)' } : undefined
-                      }
-                    />
-                    {nameError ? (
-                      <p
-                        id="auth-name-error"
-                        role="alert"
-                        className="mt-1.5 text-[12px] font-medium"
-                        style={{ color: 'var(--rx-red-11)' }}
-                      >
-                        {nameError}
-                      </p>
-                    ) : null}
-                  </div>
-                ) : null}
-
-                <div>
-                  <label
-                    id="auth-email-label"
-                    htmlFor="auth-email-input"
-                    className="mb-1.5 block text-[12px] font-medium md-text-variant"
-                  >
-                    电子邮箱
-                  </label>
-                  <input
-                    ref={emailRef}
-                    id="auth-email-input"
-                    type="email"
-                    required
-                    autoComplete="email"
-                    placeholder="name@example.com"
-                    value={email}
-                    onChange={(event) => {
-                      setEmail(event.target.value);
-                      clearFieldError('email');
-                    }}
-                    aria-invalid={emailError ? true : undefined}
-                    aria-describedby={emailError ? 'auth-email-error' : undefined}
-                    className="md-container md-text h-12 w-full rounded-[12px] px-4 text-[15px] lg:h-11"
-                    style={
-                      emailError ? { boxShadow: 'inset 0 0 0 1px var(--rx-red-8)' } : undefined
-                    }
-                  />
-                  {emailError ? (
-                    <p
-                      id="auth-email-error"
-                      role="alert"
-                      className="mt-1.5 text-[12px] font-medium"
-                      style={{ color: 'var(--rx-red-11)' }}
-                    >
-                      {emailError}
-                    </p>
-                  ) : null}
-                </div>
-
-                <div>
-                  <label
-                    id="auth-pwd-label"
-                    htmlFor="auth-pwd-input"
-                    className="mb-1.5 block text-[12px] font-medium md-text-variant"
-                  >
-                    密码
-                  </label>
-                  <div className="relative">
-                    <input
-                      ref={passwordRef}
-                      id="auth-pwd-input"
-                      type={showPwd ? 'text' : 'password'}
-                      required
-                      autoComplete={isLogin ? 'current-password' : 'new-password'}
-                      placeholder="输入密码"
-                      value={password}
-                      onChange={(event) => {
-                        setPassword(event.target.value);
-                        clearFieldError('password');
-                      }}
-                      aria-invalid={passwordError ? true : undefined}
-                      aria-describedby={passwordError ? 'auth-pwd-error' : undefined}
-                      className="md-container md-text h-12 w-full rounded-[12px] pr-11 pl-4 text-[15px] lg:h-11"
-                      style={
-                        passwordError ? { boxShadow: 'inset 0 0 0 1px var(--rx-red-8)' } : undefined
-                      }
-                    />
                     <button
-                      id="auth-toggle-pwd"
                       type="button"
-                      onClick={() => setShowPwd((value) => !value)}
-                      className="md-text-variant absolute top-1/2 right-2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-[8px]"
-                      aria-label={showPwd ? '隐藏密码' : '显示密码'}
-                      aria-pressed={showPwd}
+                      disabled={submitting}
+                      className="mp-text"
+                      onClick={() => {
+                        setMfa(false);
+                        setCode('');
+                        setFormError(null);
+                      }}
                     >
-                      <Icon name={showPwd ? 'eye-off' : 'eye'} className="h-4 w-4" />
+                      返回账号登录
                     </button>
                   </div>
-                  {passwordError ? (
-                    <p
-                      id="auth-pwd-error"
-                      role="alert"
-                      className="mt-1.5 text-[12px] font-medium"
-                      style={{ color: 'var(--rx-red-11)' }}
-                    >
-                      {passwordError}
-                    </p>
-                  ) : null}
-                </div>
+                ) : (
+                  <>
+                    {!isLogin ? (
+                      <div id="auth-name-wrap">
+                        <label
+                          id="auth-name-label"
+                          htmlFor="auth-name-input"
+                          className="mb-1.5 block text-[12px] font-medium md-text-variant"
+                        >
+                          昵称
+                        </label>
+                        <input
+                          ref={nameRef}
+                          id="auth-name-input"
+                          type="text"
+                          required
+                          autoComplete="name"
+                          placeholder="输入显示名称"
+                          value={name}
+                          onChange={(event) => {
+                            setName(event.target.value);
+                            clearFieldError('name');
+                          }}
+                          aria-invalid={nameError ? true : undefined}
+                          aria-describedby={nameError ? 'auth-name-error' : undefined}
+                          className="md-container md-text h-12 w-full rounded-[12px] px-4 text-[15px] lg:h-11"
+                          style={
+                            nameError ? { boxShadow: 'inset 0 0 0 1px var(--rx-red-8)' } : undefined
+                          }
+                        />
+                        {nameError ? (
+                          <p
+                            id="auth-name-error"
+                            role="alert"
+                            className="mt-1.5 text-[12px] font-medium"
+                            style={{ color: 'var(--rx-red-11)' }}
+                          >
+                            {nameError}
+                          </p>
+                        ) : null}
+                      </div>
+                    ) : null}
 
-                {isLogin ? (
-                  <div className="flex items-center justify-between pt-0.5 text-[12px]">
-                    <label className="flex cursor-pointer items-center gap-2 md-text-variant">
+                    <div>
+                      <label
+                        id="auth-email-label"
+                        htmlFor="auth-email-input"
+                        className="mb-1.5 block text-[12px] font-medium md-text-variant"
+                      >
+                        电子邮箱
+                      </label>
                       <input
-                        id="auth-remember-input"
-                        type="checkbox"
-                        checked={rememberMe}
-                        onChange={(event) => setRememberMe(event.target.checked)}
-                        className="md-checkbox"
+                        ref={emailRef}
+                        id="auth-email-input"
+                        type="email"
+                        required
+                        autoComplete="email"
+                        placeholder="name@example.com"
+                        value={email}
+                        onChange={(event) => {
+                          setEmail(event.target.value);
+                          clearFieldError('email');
+                        }}
+                        aria-invalid={emailError ? true : undefined}
+                        aria-describedby={emailError ? 'auth-email-error' : undefined}
+                        className="md-container md-text h-12 w-full rounded-[12px] px-4 text-[15px] lg:h-11"
+                        style={
+                          emailError ? { boxShadow: 'inset 0 0 0 1px var(--rx-red-8)' } : undefined
+                        }
                       />
-                      <span id="auth-remember-label">7 天内保持登录</span>
-                    </label>
-                  </div>
-                ) : null}
+                      {emailError ? (
+                        <p
+                          id="auth-email-error"
+                          role="alert"
+                          className="mt-1.5 text-[12px] font-medium"
+                          style={{ color: 'var(--rx-red-11)' }}
+                        >
+                          {emailError}
+                        </p>
+                      ) : null}
+                    </div>
 
+                    <div>
+                      <label
+                        id="auth-pwd-label"
+                        htmlFor="auth-pwd-input"
+                        className="mb-1.5 block text-[12px] font-medium md-text-variant"
+                      >
+                        密码
+                      </label>
+                      <div className="relative">
+                        <input
+                          ref={passwordRef}
+                          id="auth-pwd-input"
+                          type={showPwd ? 'text' : 'password'}
+                          required
+                          autoComplete={isLogin ? 'current-password' : 'new-password'}
+                          placeholder="输入密码"
+                          value={password}
+                          onChange={(event) => {
+                            setPassword(event.target.value);
+                            clearFieldError('password');
+                          }}
+                          aria-invalid={passwordError ? true : undefined}
+                          aria-describedby={passwordError ? 'auth-pwd-error' : undefined}
+                          className="md-container md-text h-12 w-full rounded-[12px] pr-11 pl-4 text-[15px] lg:h-11"
+                          style={
+                            passwordError
+                              ? { boxShadow: 'inset 0 0 0 1px var(--rx-red-8)' }
+                              : undefined
+                          }
+                        />
+                        <button
+                          id="auth-toggle-pwd"
+                          type="button"
+                          onClick={() => setShowPwd((value) => !value)}
+                          className="md-text-variant absolute top-1/2 right-2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-[8px]"
+                          aria-label={showPwd ? '隐藏密码' : '显示密码'}
+                          aria-pressed={showPwd}
+                        >
+                          <Icon name={showPwd ? 'eye-off' : 'eye'} className="h-4 w-4" />
+                        </button>
+                      </div>
+                      {passwordError ? (
+                        <p
+                          id="auth-pwd-error"
+                          role="alert"
+                          className="mt-1.5 text-[12px] font-medium"
+                          style={{ color: 'var(--rx-red-11)' }}
+                        >
+                          {passwordError}
+                        </p>
+                      ) : null}
+                    </div>
+
+                    {isLogin ? (
+                      <div className="flex items-center justify-between pt-0.5 text-[12px]">
+                        <label className="flex cursor-pointer items-center gap-2 md-text-variant">
+                          <input
+                            id="auth-remember-input"
+                            type="checkbox"
+                            checked={rememberMe}
+                            onChange={(event) => setRememberMe(event.target.checked)}
+                            className="md-checkbox"
+                          />
+                          <span id="auth-remember-label">7 天内保持登录</span>
+                        </label>
+                      </div>
+                    ) : null}
+                  </>
+                )}
                 <button
                   id="auth-submit-btn"
                   type="submit"
-                  disabled={submitting || oauthLoading !== null}
+                  disabled={submitting || oauthLoading !== null || (mfa && code.length !== 6)}
                   aria-busy={submitting}
                   className="md-btn-filled md-ripple mt-2 flex h-12 w-full items-center justify-center gap-2 rounded-[12px] text-[15px] font-semibold disabled:cursor-not-allowed disabled:opacity-60 lg:h-11"
                 >
@@ -603,14 +661,16 @@ export default function AuthOverlay() {
                         ? '登录中...'
                         : '注册中...'
                       : isLogin
-                        ? '立即登录'
+                        ? mfa
+                          ? '验证并登录'
+                          : '立即登录'
                         : '创建账号并进入'}
                   </span>
                 </button>
               </form>
 
               {/* External OAuth Providers (only enabled login providers returned by bootstrap) */}
-              {isLogin && loginProviders.length > 0 ? (
+              {!mfa && isLogin && loginProviders.length > 0 ? (
                 <div className="mt-5">
                   <div className="flex items-center gap-3 text-[12px] md-text-variant">
                     <span

@@ -7,12 +7,11 @@ export const NAV_TITLES: Record<NavKey, string> = {
   docs: '文档',
   media: '视频与音频',
   shares: '我的分享',
-  tasks: '离线下载',
-  billing: '会员与存储',
+  tasks: '任务中心',
+  billing: '会员扩容',
   trash: '回收站',
-  settings: '存储与设置',
+  settings: '设置',
   profile: '个人中心',
-  drive: '云盘连接',
   admin: '后台管理与监控',
 };
 
@@ -111,15 +110,6 @@ export function getFilteredShares(state: AppState) {
   });
 }
 
-export function getFilteredTasks(state: AppState) {
-  return state.tasks.filter((task) => {
-    if (state.taskFilter === 'all') return true;
-    if (state.taskFilter === 'completed') return task.status === 'completed';
-    if (state.taskFilter === 'failed') return task.status === 'failed';
-    return task.status === 'downloading' || task.status === 'paused';
-  });
-}
-
 export function getCountLabel(state: AppState): string {
   switch (state.nav) {
     case 'files':
@@ -135,20 +125,24 @@ export function getCountLabel(state: AppState): string {
     case 'tasks':
       return `共 ${state.backendJobs.length} 个任务`;
     case 'billing':
-      return state.plans.find((p) => p.id === state.membership.tierId)?.nameZh ?? '';
+      return '';
     case 'trash':
       return `共 ${state.trash.length} 项`;
     case 'settings': {
       const activeCount = state.policies.filter((p) => p.enabled !== false).length;
-      return `${activeCount} 个存储节点在线`;
+      return `${activeCount} 个可用存储策略`;
     }
     case 'profile':
-      return state.user.group;
-    case 'drive': {
-      const connCount = state.driveConnections.filter((c) => c.status === 'connected').length;
-      return connCount > 0 ? `${connCount} 个已连接云盘` : '未连接云盘';
-    }
+      return '';
     case 'admin':
       return '管理员视图';
   }
+}
+export function selectionClass(selected: boolean, count: number) {
+  return (
+    'md-checkbox mp-select-item transition-opacity duration-150 ease-out ' +
+    (selected || count > 0
+      ? 'opacity-100 pointer-events-auto'
+      : 'opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto')
+  );
 }

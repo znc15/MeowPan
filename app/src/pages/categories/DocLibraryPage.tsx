@@ -1,3 +1,4 @@
+import { selectionClass } from '../../lib/select';
 import type {
   CSSProperties,
   KeyboardEvent as ReactKeyboardEvent,
@@ -183,7 +184,7 @@ export default function DocLibraryPage() {
                     data-select-id={f.id}
                     checked={isSelected}
                     aria-label={`选择 ${f.name}`}
-                    className="md-checkbox"
+                    className={selectionClass(isSelected, state.selectedIds.size)}
                     onClick={(e) => e.stopPropagation()}
                     onChange={(e) => toggleSelected(f.id, e.target.checked)}
                   />

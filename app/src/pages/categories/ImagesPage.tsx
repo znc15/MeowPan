@@ -1,3 +1,4 @@
+import { selectionClass } from '../../lib/select';
 import type {
   CSSProperties,
   KeyboardEvent as ReactKeyboardEvent,
@@ -197,13 +198,13 @@ export default function ImagesPage() {
                         {formatBytes(f.size)}
                       </span>
                       <div className="flex items-center gap-1">
-                        <label className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-[8px] bg-black/55">
+                        <label className="mp-check-wrap flex h-8 w-8 cursor-pointer items-center justify-center rounded-[8px] bg-black/55">
                           <input
                             type="checkbox"
                             data-select-id={f.id}
                             checked={isSelected}
                             aria-label={`选择 ${f.name}`}
-                            className="md-checkbox"
+                            className={selectionClass(isSelected, state.selectedIds.size)}
                             onClick={(e) => e.stopPropagation()}
                             onChange={(e) => toggleSelected(f.id, e.target.checked)}
                           />
