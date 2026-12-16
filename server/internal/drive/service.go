@@ -94,14 +94,14 @@ func (s *Service) requireAuth(h http.HandlerFunc) http.Handler {
 	if s.authSvc == nil {
 		return h
 	}
-	return s.authSvc.RequireAuth(h)
+	return s.authSvc.RequireAuth(s.authSvc.RequireRole(domain.RoleAdmin)(h))
 }
 
 func (s *Service) requireCSRF(h http.HandlerFunc) http.Handler {
 	if s.authSvc == nil {
 		return h
 	}
-	return s.authSvc.RequireAuth(s.authSvc.RequireCSRF(h))
+	return s.authSvc.RequireAuth(s.authSvc.RequireRole(domain.RoleAdmin)(s.authSvc.RequireCSRF(h)))
 }
 
 type connection struct {

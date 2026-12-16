@@ -73,6 +73,7 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 }
 
 type providerRow struct {
+	LoginSecret, Tenant string
 	ProviderKey         string
 	DisplayName         string
 	Purpose             string
@@ -131,6 +132,31 @@ func (s *Service) loadProvider(ctx context.Context, key string) (*providerRow, *
 	p.PKCEEnabled = pkce != 0
 	p.NonceEnabled = nonce != 0
 	p.Enabled = enabled != 0
+	if p.Purpose == "login" {
+		c, e := db.Login(ctx, s.db, key)
+		if c.ClientID != "" {
+			p.ClientID = c.ClientID
+		}
+		if c.SecretEnc != "" {
+			p.LoginSecret, e = s.cfg.OpenSecret(c.SecretEnc, "login:"+key)
+		}
+		if e != nil {
+			return nil, domain.NewAPIError(500, domain.CodeInternalError, "读取登录配置失败", false)
+		}
+		if key == "entra" {
+			if s.cfg != nil {
+				p.Tenant = s.cfg.EntraLogin.TenantID
+			}
+			if c.TenantID != "" {
+				p.Tenant = c.TenantID
+				base := "https://login.microsoftonline.com/" + p.Tenant
+				p.Issuer = base + "/v2.0"
+				p.AuthURL = base + "/oauth2/v2.0/authorize"
+				p.TokenURL = base + "/oauth2/v2.0/token"
+				p.JWKSURL = base + "/discovery/v2.0/keys"
+			}
+		}
+	}
 	return &p, nil
 }
 
@@ -160,6 +186,9 @@ func (s *Service) fallbackClientSecret(providerKey string) string {
 }
 
 func (s *Service) resolveClientSecret(prov *providerRow) string {
+	if prov.LoginSecret != "" {
+		return prov.LoginSecret
+	}
 	if strings.HasPrefix(prov.SecretRef, "env:") {
 		name := strings.TrimPrefix(prov.SecretRef, "env:")
 		if v := strings.TrimSpace(os.Getenv(name)); v != "" {
@@ -341,6 +370,10 @@ func (s *Service) doStart(w http.ResponseWriter, r *http.Request, prov *provider
 	uid := ""
 	if p := domain.PrincipalFromContext(r.Context()); p != nil {
 		uid = p.UserID
+		if purpose == "drive" && p.Role != domain.RoleAdmin {
+			httpwrap.WriteError(w, r, domain.NewAPIError(403, domain.CodePermissionDenied, "仅限管理员使用存储授权", false))
+			return
+		}
 	}
 	available, checkErr := db.ProviderAvailable(r.Context(), s.db, s.cfg, prov.ProviderKey, uid)
 	if checkErr != nil {
@@ -489,6 +522,10 @@ func (s *Service) handleCallback(w http.ResponseWriter, r *http.Request) {
 
 	providerKey := r.PathValue("provider")
 	purpose := r.PathValue("purpose")
+	if p := domain.PrincipalFromContext(r.Context()); purpose == "drive" && (p == nil || p.Role != domain.RoleAdmin) {
+		httpwrap.WriteError(w, r, domain.NewAPIError(403, domain.CodePermissionDenied, "仅限管理员使用存储授权", false))
+		return
+	}
 	if providerKey == "google" && purpose == "drive" {
 		// Compatibility with the default redirect URI /oauth/google/drive/callback.
 		providerKey = "google_drive"
@@ -775,8 +812,16 @@ func (s *Service) resolveIdentity(ctx context.Context, prov *providerRow, tok *t
 			ClientID: prov.ClientID,
 			Nonce:    nonce,
 		}
-		if prov.ProviderKey == "entra" && s.cfg != nil && s.cfg.EntraLogin.TenantID != "" {
-			opts.TenantID = s.cfg.EntraLogin.TenantID
+		if prov.ProviderKey == "entra" {
+			switch prov.Tenant {
+			case "", "common", "organizations", "consumers":
+				opts.EntraAuthority = prov.Tenant
+				if opts.EntraAuthority == "" {
+					opts.EntraAuthority = "common"
+				}
+			default:
+				opts.TenantID = prov.Tenant
+			}
 		}
 		opts.TenantWhitelist = prov.tenantWhitelist()
 		claims, err := verifyIDToken(ctx, s.httpClient, s.jwks, prov.JWKSURL, tok.IDToken, opts)
@@ -795,7 +840,7 @@ func (s *Service) resolveIdentity(ctx context.Context, prov *providerRow, tok *t
 			name = claims.Subject
 		}
 		return &externalIdentity{
-			Issuer:        prov.Issuer,
+			Issuer:        claims.Issuer,
 			Subject:       claims.Subject,
 			Email:         email,
 			EmailVerified: claims.EmailVerified,

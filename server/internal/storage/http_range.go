@@ -6,18 +6,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strings"
 )
 
 func providerResponseError(provider string, resp *http.Response) error {
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-	msg := strings.TrimSpace(string(body))
-	if len(msg) > 200 {
-		msg = msg[:200]
-	}
-	if msg != "" {
-		return fmt.Errorf("%s request failed: status %d: %s", provider, resp.StatusCode, msg)
-	}
 	return fmt.Errorf("%s request failed: status %d", provider, resp.StatusCode)
 }
 

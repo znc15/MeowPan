@@ -55,7 +55,7 @@ func (s *Service) cancelJob(r *http.Request) (any, error) { return s.changeJob(r
 func (s *Service) changeJob(r *http.Request, cancel bool) (any, error) {
 	ctx, id := r.Context(), r.PathValue("id")
 	action := "job.retry"
-	query := `UPDATE jobs SET status='queued',stage='queued',attempt=0,progress=0,lease_until=NULL,error_message='',error_code='',updated_at=? WHERE id=? AND status IN ('failed','paused','canceled')`
+	query := `UPDATE jobs SET status='queued',stage='queued',attempt=CASE WHEN kind='offline_download' THEN attempt ELSE 0 END,progress=0,lease_until=NULL,error_message='',error_code='',updated_at=? WHERE id=? AND status IN ('failed','paused','canceled')`
 	if cancel {
 		action = "job.cancel"
 		query = `UPDATE jobs SET status='canceled',stage='canceled',lease_until=NULL,updated_at=? WHERE id=? AND status IN ('queued','paused','running')`

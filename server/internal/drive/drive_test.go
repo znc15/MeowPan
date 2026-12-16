@@ -866,10 +866,10 @@ func (e *driveTestEnv) createConnection(userID, connID, remoteSubject string, ex
 }
 
 func (e *driveTestEnv) principalA() *domain.Principal {
-	return &domain.Principal{UserID: e.userA, Email: "a@example.com", Role: domain.RoleUser, SessionID: "sess-a"}
+	return &domain.Principal{UserID: e.userA, Email: "a@example.com", Role: domain.RoleAdmin, SessionID: "sess-a"}
 }
 func (e *driveTestEnv) principalB() *domain.Principal {
-	return &domain.Principal{UserID: e.userB, Email: "b@example.com", Role: domain.RoleUser, SessionID: "sess-b"}
+	return &domain.Principal{UserID: e.userB, Email: "b@example.com", Role: domain.RoleAdmin, SessionID: "sess-b"}
 }
 
 func (e *driveTestEnv) do(method, target string, body []byte, contentType string, p *domain.Principal) *httptest.ResponseRecorder {

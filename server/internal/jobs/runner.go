@@ -20,6 +20,7 @@ import (
 type ctxKey string
 
 const ctxKeyJobID ctxKey = "job_id"
+const ctxKeyAttempt ctxKey = "attempt"
 
 // HandlerFunc executes a job payload. Returning an error requeues the job
 // until max_attempts is reached, then marks it failed.
@@ -28,6 +29,7 @@ type HandlerFunc func(ctx context.Context, payload map[string]any) error
 // Runner implements domain.JobEnqueuer plus a polling worker loop with short
 // transaction claiming, leases, outbox publishing, and SSE notifications.
 type Runner struct {
+	offline    *offlineEngine
 	db         *db.DB
 	storageReg domain.StorageRegistry
 	logger     *slog.Logger
@@ -109,6 +111,9 @@ func (r *Runner) Enqueue(ctx context.Context, userID, kind string, payload map[s
 	})
 	if err == nil {
 		r.signal()
+		if kind == "offline_download" {
+			r.broadcastJob(ctx, id)
+		}
 	}
 	return id, err
 }
@@ -380,6 +385,7 @@ func (r *Runner) executeJob(parent context.Context, job *jobRow) {
 		r.mu.Unlock()
 	}()
 	ctx = context.WithValue(ctx, ctxKeyJobID, job.ID)
+	ctx = context.WithValue(ctx, ctxKeyAttempt, job.Attempt)
 	ctx = context.WithValue(ctx, runnerCtxKey{}, r)
 
 	payload := map[string]any{}
@@ -394,7 +400,7 @@ func (r *Runner) executeJob(parent context.Context, job *jobRow) {
 		func() {
 			defer func() {
 				if rec := recover(); rec != nil {
-					err = fmt.Errorf("任务执行异常: %v", rec)
+					err = fmt.Errorf("任务执行异常")
 				}
 			}()
 			err = handler(ctx, payload)
@@ -419,7 +425,7 @@ func (r *Runner) executeJob(parent context.Context, job *jobRow) {
 
 	// Canceled/reclaimed jobs must not be overwritten by a late error/result.
 	msg := SanitizeJobErrorMessage(err.Error())
-	if job.Attempt < job.MaxAttempts {
+	if job.Attempt < job.MaxAttempts && job.Kind != "offline_download" {
 		res, uerr := r.db.Exec(context.WithoutCancel(ctx), `
 			UPDATE jobs SET status = 'queued', stage = 'failed', lease_until = NULL,
 				error_code = 'JOB_FAILED', error_message = ?, updated_at = ?
@@ -487,10 +493,8 @@ func UpdateProgress(ctx context.Context, stage string, progress int) error {
 	if progress > 100 {
 		progress = 100
 	}
-	_, err := r.db.Exec(ctx, `
-		UPDATE jobs SET stage = ?, progress = ?, updated_at = ?
-		WHERE id = ? AND status = 'running'
-	`, stage, progress, domain.NowUTC(), jobID)
+	attempt, _ := ctx.Value(ctxKeyAttempt).(int)
+	err := db.Changed(r.db.Exec(ctx, `UPDATE jobs SET stage=?,progress=?,updated_at=? WHERE id=? AND status='running' AND attempt=?`, stage, progress, domain.NowUTC(), jobID, attempt))
 	if err == nil {
 		r.broadcastJob(ctx, jobID)
 	}

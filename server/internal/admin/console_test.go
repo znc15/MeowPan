@@ -57,6 +57,24 @@ func TestAllRoutesEnforceSessionRoleAndCSRF(t *testing.T) {
 	NewService(e.db, e.cfg, a, e.registry, nil).RegisterRoutes(mux)
 	routes := []string{
 		"GET overview",
+		"GET billing/orders",
+		"PATCH billing/orders/sample",
+		"GET billing/plans",
+		"POST billing/plans",
+		"PATCH billing/plans/sample",
+		"DELETE billing/plans/sample",
+		"GET billing/packs",
+		"POST billing/packs",
+		"PATCH billing/packs/sample",
+		"DELETE billing/packs/sample",
+		"GET billing/redeem-codes",
+		"POST billing/redeem-codes",
+		"DELETE billing/redeem-codes/sample",
+		"POST policies/test",
+		"POST policies/oauth/start",
+		"GET settings/oauth-login",
+		"PATCH settings/oauth-login/sample",
+
 		"GET users",
 		"POST users",
 		"PATCH users/sample",
@@ -213,7 +231,7 @@ func TestPolicyDriversProbeSettingsAndReseed(t *testing.T) {
 	}
 	for _, driver := range storage.SupportedDrivers() {
 		var p policyView
-		body := fmt.Sprintf(`{"driver":%q,"name":%q,"label":"test","endpoint":"https://example.invalid","bucket":"b","options":{"secret_key":"sensitive-value"}}`, driver, "policy-"+driver)
+		body := fmt.Sprintf(`{"driver":%q,"name":%q,"label":"test","endpoint":"https://example.invalid","bucket":"b","options":{"secret_key":"sensitive-value","access_token":"sensitive-value"}}`, driver, "policy-"+driver)
 		e.call("POST", "policies", body, 201, &p)
 		e.call("PATCH", "policies/"+p.ID, fmt.Sprintf(`{"name":%q,"options":{"region":"test"}}`, "renamed-"+driver), 200, &p)
 		if p.Name != "renamed-"+driver || p.Options["region"] != "test" {
@@ -222,7 +240,7 @@ func TestPolicyDriversProbeSettingsAndReseed(t *testing.T) {
 	}
 	var policies []policyView
 	e.call("GET", "policies", "", 200, &policies)
-	if len(policies) != 14 {
+	if len(policies) != 18 {
 		t.Fatal("missing policies")
 	}
 	e.call("PATCH", "settings", `{"default_policy_id":"pol-s3","site_name":"rollback"}`, 400, nil)
@@ -235,7 +253,7 @@ func TestPolicyDriversProbeSettingsAndReseed(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.checkInt(1, "SELECT COUNT(*) FROM storage_policies WHERE is_default=1 AND id=?", policies[1].ID)
-	e.checkInt(2, "SELECT COUNT(*) FROM schema_migrations")
+	e.checkInt(3, "SELECT COUNT(*) FROM schema_migrations")
 	e.checkInt(0, "SELECT COUNT(*) FROM storage_policies WHERE id='pol-s3'")
 	e.checkInt(1, "SELECT COUNT(*) FROM system_settings WHERE key='site_name' AND updated_by='usr-admin'")
 }

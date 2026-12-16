@@ -274,7 +274,7 @@ func TestWiredFullStackCoreJourney(t *testing.T) {
 		t.Fatalf("restored file must not reopen revoked share, got %d", resp.StatusCode)
 	}
 
-	// 8. First registered user (Alice, admin) accesses admin metrics, 12 storage drivers & 6 cloud drive providers
+	// 8. First registered user (Alice, admin) accesses admin metrics, 16 storage drivers & 6 cloud drive providers
 	resp, body = doJSON(t, clientA, http.MethodGet, ts.URL+"/api/v1/admin/metrics", "", nil)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "latency_p95_ms") {
 		t.Fatalf("admin metrics status=%d body=%s", resp.StatusCode, body)
@@ -352,13 +352,13 @@ func TestAdminSettingsAcrossRestart(t *testing.T) {
 		t.Fatal("bootstrap preferences")
 	}
 	providers := boot["oauth_providers"].([]any)
-	if len(providers) != 9 {
+	if len(providers) != 3 {
 		t.Fatal("connector count")
 	}
 	for _, raw := range providers {
 		p := raw.(map[string]any)
-		if p["provider_key"] == "webdav_drive" && (p["enabled"] != false || p["display_name"] != "私有盘" || p["description"] != "接入") {
-			t.Fatal("webdav override")
+		if p["purpose"] != "login" {
+			t.Fatal("non-login provider exposed")
 		}
 		if p["provider_key"] == "google" && p["enabled"] != false {
 			t.Fatal("login override")

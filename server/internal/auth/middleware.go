@@ -17,6 +17,10 @@ func (s *Service) RequireAuth(next http.Handler) http.Handler {
 			httpwrap.WriteError(w, r, apiErr)
 			return
 		}
+		if e := s.database.ExpireBenefits(r.Context(), p.UserID); e != nil {
+			httpwrap.WriteError(w, r, internalError())
+			return
+		}
 		ctx := domain.ContextWithPrincipal(r.Context(), p)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
@@ -28,6 +32,10 @@ func (s *Service) OptionalAuth(next http.Handler) http.Handler {
 		p, apiErr := s.authenticate(r)
 		if apiErr != nil || p == nil {
 			next.ServeHTTP(w, r)
+			return
+		}
+		if e := s.database.ExpireBenefits(r.Context(), p.UserID); e != nil {
+			httpwrap.WriteError(w, r, internalError())
 			return
 		}
 		ctx := domain.ContextWithPrincipal(r.Context(), p)
@@ -60,7 +68,7 @@ func (s *Service) RequireRole(roles ...string) func(http.Handler) http.Handler {
 // RequireCSRF validates Origin and X-CSRF-Token on mutating requests.
 func (s *Service) RequireCSRF(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !isMutatingMethod(r.Method) {
+		if p := domain.PrincipalFromContext(r.Context()); !isMutatingMethod(r.Method) || p != nil && p.TokenScope == "write" {
 			next.ServeHTTP(w, r)
 			return
 		}

@@ -127,11 +127,11 @@ func (e *multiDriveTestEnv) insertConnection(userID, connID, providerKey, access
 }
 
 func (e *multiDriveTestEnv) principalA() *domain.Principal {
-	return &domain.Principal{UserID: e.userA, Email: "a@example.com", Role: domain.RoleUser, SessionID: "sess-a"}
+	return &domain.Principal{UserID: e.userA, Email: "a@example.com", Role: domain.RoleAdmin, SessionID: "sess-a"}
 }
 
 func (e *multiDriveTestEnv) principalB() *domain.Principal {
-	return &domain.Principal{UserID: e.userB, Email: "b@example.com", Role: domain.RoleUser, SessionID: "sess-b"}
+	return &domain.Principal{UserID: e.userB, Email: "b@example.com", Role: domain.RoleAdmin, SessionID: "sess-b"}
 }
 
 func (e *multiDriveTestEnv) do(method, target string, body []byte, contentType string, p *domain.Principal) *httptest.ResponseRecorder {

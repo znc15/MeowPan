@@ -31,6 +31,7 @@ func (r *Runner) requireCSRF(authSvc domain.AuthService, h http.HandlerFunc) htt
 
 // RegisterRoutes registers job list, retry, cancel, and SSE stream endpoints.
 func (r *Runner) RegisterRoutes(mux *http.ServeMux, authSvc domain.AuthService) {
+	mux.Handle("POST /api/v1/jobs/offline", r.requireCSRF(authSvc, httpwrap.Endpoint(201, r.createOffline)))
 	mux.Handle("GET /api/v1/jobs", r.requireAuth(authSvc, r.handleListJobs))
 	mux.Handle("POST /api/v1/jobs/{id}/retry", r.requireCSRF(authSvc, r.handleRetryJob))
 	mux.Handle("POST /api/v1/jobs/{id}/cancel", r.requireCSRF(authSvc, r.handleCancelJob))
@@ -95,10 +96,6 @@ func (r *Runner) handleRetryJob(w http.ResponseWriter, req *http.Request) {
 		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusUnauthorized, domain.CodeSessionExpired, "请先登录", false))
 		return
 	}
-	if principal.Role == domain.RoleOperator {
-		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusForbidden, domain.CodePermissionDenied, "无权限执行此操作", false))
-		return
-	}
 	jobID := req.PathValue("id")
 	job, err := r.loadJobRow(req.Context(), jobID)
 	if err == sql.ErrNoRows {
@@ -107,6 +104,10 @@ func (r *Runner) handleRetryJob(w http.ResponseWriter, req *http.Request) {
 	}
 	if err != nil {
 		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "读取任务失败", true))
+		return
+	}
+	if principal.Role == domain.RoleOperator && (job.Kind != "offline_download" || job.UserID != principal.UserID) {
+		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusForbidden, domain.CodePermissionDenied, "无权限执行此操作", false))
 		return
 	}
 	if !r.canAccessJob(principal, job) {
@@ -121,7 +122,7 @@ func (r *Runner) handleRetryJob(w http.ResponseWriter, req *http.Request) {
 	}
 	nowStr := domain.NowUTC()
 	res, err := r.db.Exec(req.Context(), `
-		UPDATE jobs SET status = 'queued', stage = 'queued', attempt = 0, progress = 0,
+		UPDATE jobs SET status = 'queued', stage = 'queued', attempt = CASE WHEN kind='offline_download' THEN attempt ELSE 0 END, progress = 0,
 			lease_until = NULL, error_code = '', error_message = '', updated_at = ?
 		WHERE id = ? AND status = ?
 	`, nowStr, job.ID, job.Status)
@@ -149,10 +150,6 @@ func (r *Runner) handleCancelJob(w http.ResponseWriter, req *http.Request) {
 		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusUnauthorized, domain.CodeSessionExpired, "请先登录", false))
 		return
 	}
-	if principal.Role == domain.RoleOperator {
-		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusForbidden, domain.CodePermissionDenied, "无权限执行此操作", false))
-		return
-	}
 	jobID := req.PathValue("id")
 	job, err := r.loadJobRow(req.Context(), jobID)
 	if err == sql.ErrNoRows {
@@ -161,6 +158,10 @@ func (r *Runner) handleCancelJob(w http.ResponseWriter, req *http.Request) {
 	}
 	if err != nil {
 		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "读取任务失败", true))
+		return
+	}
+	if principal.Role == domain.RoleOperator && (job.Kind != "offline_download" || job.UserID != principal.UserID) {
+		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusForbidden, domain.CodePermissionDenied, "无权限执行此操作", false))
 		return
 	}
 	if !r.canAccessJob(principal, job) {
@@ -237,6 +238,18 @@ func (r *Runner) handleStreamJobs(w http.ResponseWriter, req *http.Request) {
 	if heartbeat <= 0 {
 		heartbeat = 15 * time.Second
 	}
+	// An API-only process has no local worker broadcasts. Pull committed updates
+	// from the common database and use the same SSE event shape.
+	var changes <-chan time.Time
+	seen := make(map[string]string)
+	if r.offline != nil && r.offline.cfg.Role == "api" {
+		for _, job := range list {
+			seen[job.ID] = job.UpdatedAt
+		}
+		poll := time.NewTicker(time.Second)
+		defer poll.Stop()
+		changes = poll.C
+	}
 	ticker := time.NewTicker(heartbeat)
 	defer ticker.Stop()
 	for {
@@ -247,6 +260,23 @@ func (r *Runner) handleStreamJobs(w http.ResponseWriter, req *http.Request) {
 			if _, err := w.Write(msg); err != nil {
 				return
 			}
+			flusher.Flush()
+		case <-changes:
+			jobs, e := r.listJobDTOs(req.Context(), principal, all)
+			if e != nil {
+				return
+			}
+			next := make(map[string]string, len(jobs))
+			for _, job := range jobs {
+				next[job.ID] = job.UpdatedAt
+				if seen[job.ID] != job.UpdatedAt {
+					data, _ := json.Marshal(job)
+					if _, e = fmt.Fprintf(w, "event: job\ndata: %s\n\n", data); e != nil {
+						return
+					}
+				}
+			}
+			seen = next
 			flusher.Flush()
 		case <-ticker.C:
 			if _, err := io.WriteString(w, ": heartbeat\n\n"); err != nil {

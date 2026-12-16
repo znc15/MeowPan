@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/meowpan/server/internal/domain"
@@ -8,10 +9,10 @@ import (
 
 // Storage driver categories exposed by the driver catalog.
 const (
-	DriverCategoryLocal        = "local"
-	DriverCategoryS3Compatible = "s3_compatible"
-	DriverCategoryCloudNative  = "cloud_native"
-	DriverCategoryRemote       = "remote"
+	DriverCategoryLocal        = "local_node"
+	DriverCategoryS3Compatible = "object_storage"
+	DriverCategoryCloudNative  = "cloud_drive"
+	DriverCategoryRemote       = "local_node"
 )
 
 // DriverField describes a policy form field for the admin UI.
@@ -29,38 +30,36 @@ type DriverField struct {
 
 // DriverCatalogItem describes one supported storage driver for policy forms.
 type DriverCatalogItem struct {
-	Driver       string          `json:"driver"`
-	Name         string          `json:"name"`
-	Category     string          `json:"category"`
-	Description  string          `json:"description"`
-	Capabilities map[string]bool `json:"capabilities"`
-	Fields       []DriverField   `json:"fields"`
-	OCIHint      string          `json:"oci_hint,omitempty"`
+	SetupGuide     string          `json:"setup_guide"`
+	OAuthSupported bool            `json:"oauth_supported"`
+	Driver         string          `json:"driver"`
+	Name           string          `json:"name"`
+	Category       string          `json:"category"`
+	Description    string          `json:"description"`
+	Capabilities   map[string]bool `json:"capabilities"`
+	Fields         []DriverField   `json:"fields"`
+	OCIHint        string          `json:"oci_hint,omitempty"`
 }
 
 var supportedDriverOrder = []string{
 	"local", "s3",
 	"oss", "cos", "obs", "r2", "b2", "qiniu",
-	"upyun", "remote", "webdav", "onedrive",
+	"upyun", "remote", "webdav", "onedrive", "google_drive", "dropbox", "box", "yandex_disk",
 }
 
 func normalizeDriver(driver string) string {
 	return strings.ToLower(strings.TrimSpace(driver))
 }
 
-// SupportedDrivers returns the canonical list of the 12 Cloudreve storage drivers.
+// SupportedDrivers returns the canonical list of the 16 Cloudreve storage drivers.
 func SupportedDrivers() []string {
 	return append([]string(nil), supportedDriverOrder...)
 }
 
-// IsSupportedDriver reports whether driver is one of the 12 supported drivers.
+// IsSupportedDriver reports whether driver is one of the 16 supported drivers.
 func IsSupportedDriver(driver string) bool {
 	d := normalizeDriver(driver)
-	if d == "local" || d == "s3" || d == "upyun" || d == "remote" || d == "webdav" || d == "onedrive" {
-		return true
-	}
-	_, ok := s3PresetSpecs[d]
-	return ok
+	return slices.Contains(supportedDriverOrder, d)
 }
 
 func driverCapabilities(driver string) domain.DriverCapabilities {
@@ -75,6 +74,8 @@ func driverCapabilities(driver string) domain.DriverCapabilities {
 		return (&RemoteDriver{}).Capabilities()
 	case "webdav":
 		return (&WebDAVDriver{}).Capabilities()
+	case "google_drive", "box", "dropbox", "yandex_disk":
+		return (&cloudDriver{}).Capabilities()
 	case "onedrive":
 		return (&OneDriveStorageDriver{}).Capabilities()
 	default:
@@ -138,7 +139,7 @@ func regionField(def string) DriverField {
 	return f
 }
 
-// DriverCatalog returns metadata, capabilities, and form field schemas for all 12 drivers.
+// DriverCatalog returns metadata, capabilities, and form field schemas for all 16 drivers.
 func DriverCatalog() []DriverCatalogItem {
 	items := []DriverCatalogItem{
 		{
@@ -299,7 +300,7 @@ func DriverCatalog() []DriverCatalogItem {
 				textField("bucket", "命名空间", "可选", false),
 				prefixField(),
 				secretRefField(),
-				textField("access_key", "Access Key", "可选", false),
+				secretField("access_key", "Access Key", "可选"),
 				secretField("secret_key", "签名密钥", "留空则使用凭据引用"),
 			},
 		},
@@ -339,6 +340,28 @@ func DriverCatalog() []DriverCatalogItem {
 				textField("site_id", "Site ID", "可选，SharePoint 站点 ID", false),
 			},
 		},
+	}
+	for i, name := range []string{"Google Drive", "Dropbox", "Box", "Yandex Disk"} {
+		key := supportedDriverOrder[12+i]
+		items = append(items, DriverCatalogItem{Driver: key, Name: name, Category: DriverCategoryCloudNative, Description: name + " 云盘存储，支持授权续期与独立目录", Capabilities: DriverCapabilitiesFor(key), Fields: []DriverField{prefixField(), textField("client_id", "Client ID", "", true), secretField("client_secret", "Client Secret", ""), secretField("access_token", "访问令牌", ""), secretField("refresh_token", "刷新令牌", ""), secretRefField()}})
+	}
+	for i := range items {
+		v := &items[i]
+		if v.Driver == "upyun" {
+			v.Category = DriverCategoryS3Compatible
+		}
+		switch v.Category {
+		case DriverCategoryLocal:
+			v.SetupGuide = "设置节点位置和访问权限，测试读写后分配用户组。"
+		case DriverCategoryS3Compatible:
+			v.SetupGuide = "创建存储桶，填写区域、端点和读写凭据，测试连接后选择用户组。"
+		case DriverCategoryCloudNative:
+			v.OAuthSupported = v.Driver != "webdav"
+			v.SetupGuide = "填写 WebDAV 地址和独立凭据，选择根目录后测试连接。"
+			if v.OAuthSupported {
+				v.SetupGuide = "在 " + v.Name + " 注册应用并配置回调地址，完成授权后测试根目录。"
+			}
+		}
 	}
 	return items
 }

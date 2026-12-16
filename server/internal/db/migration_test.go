@@ -32,8 +32,22 @@ func TestUpgradeLegacyDatabase(t *testing.T) {
 		}
 	}
 	var count int
-	if err = d.QueryRow(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil || count != 2 {
+	if err = d.QueryRow(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil || count != 3 {
 		t.Fatalf("migration history %d, %v", count, err)
+	}
+	raw, err = migrations.FS.ReadFile("sqlite/003_complete_netdisk.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = d.SQL.ExecContext(ctx, string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	if err = d.QueryRow(ctx, "SELECT COUNT(*) FROM membership_plans").Scan(&count); err != nil || count != 3 {
+		t.Fatalf("seed plans: %d, %v", count, err)
+	}
+	var quota int64
+	if err = d.QueryRow(ctx, "SELECT quota_bytes FROM membership_plans WHERE id='plan-free'").Scan(&quota); err != nil || quota != 50_000_000_000 {
+		t.Fatal("free plan bytes", quota, err)
 	}
 	var prefs string
 	if err = d.QueryRow(ctx, `SELECT u.preferences_json FROM users u JOIN groups g ON g.id=u.group_id WHERE g.drive_enabled=1 AND g.webdav_enabled=1 AND g.speed_limit_kbps=0 AND g.allow_remote_download=1`).Scan(&prefs); err != nil || prefs != `{"theme":"dark"}` {

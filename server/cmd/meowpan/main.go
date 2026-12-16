@@ -78,6 +78,7 @@ func BuildApp(ctx context.Context, cfg *config.Config, openapiPath string) (*Ser
 	adminSvc := admin.NewService(database, cfg, authSvc, storageReg, metrics)
 
 	adminSvc.UseRunner(jobRunner)
+	jobRunner.ConfigureOffline(cfg, filesSvc, nil)
 	jobRunner.RegisterHandler("revoke_drive_token", driveSvc.HandleRevokeJob)
 
 	mux := http.NewServeMux()
@@ -135,6 +136,9 @@ func BuildApp(ctx context.Context, cfg *config.Config, openapiPath string) (*Ser
 		features.DriveEnabled = st.DriveEnabled
 		features.PublicShareEnabled = st.PublicShareEnabled
 		features.OfflineEnabled = st.OfflineEnabled
+		features.BillingEnabled = st.BillingEnabled
+		features.DownloadEnabled = st.DownloadEnabled
+		features.DriveEnabled = false
 		if uid != "" {
 			var drive, share, offline int
 			if err := database.QueryRow(r.Context(), `SELECT g.drive_enabled,g.share_enabled,g.allow_remote_download FROM users u JOIN groups g ON g.id=u.group_id WHERE u.id=?`, uid).Scan(&drive, &share, &offline); err != nil {

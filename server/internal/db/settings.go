@@ -27,15 +27,25 @@ type SiteSettings struct {
 	TrashRetentionDays  int    `json:"trash_retention_days"`
 	PublicShareEnabled  bool   `json:"public_share_enabled"`
 	DriveEnabled        bool   `json:"drive_enabled"`
+	BillingEnabled      bool   `json:"billing_enabled"`
+	DownloadEnabled     bool   `json:"download_enabled"`
+	OfflineMaxSize      int64  `json:"offline_max_size_bytes,string"`
+	Aria2Enabled        bool   `json:"aria2_enabled"`
+	Aria2URL            string `json:"aria2_rpc_url"`
+	Aria2Configured     bool   `json:"aria2_secret_configured"`
 	OfflineEnabled      bool   `json:"offline_enabled"`
 }
 
 func Settings(ctx context.Context, q Reader, cfg *config.Config) (SiteSettings, error) {
-	st := SiteSettings{SiteName: "MeowPan", DefaultGroupID: "grp-user", PublicShareEnabled: true, MaxUploadBytes: 5 << 30, DefaultChunkBytes: 8 << 20, TrashRetentionDays: 30}
+	st := SiteSettings{OfflineMaxSize: 5 << 30, BillingEnabled: true, DownloadEnabled: true, OfflineEnabled: true, SiteName: "MeowPan", DefaultGroupID: "grp-user", PublicShareEnabled: true, MaxUploadBytes: 5 << 30, DefaultChunkBytes: 8 << 20, TrashRetentionDays: 30}
 	if cfg != nil {
 		st.RegistrationEnabled = cfg.Features.RegistrationEnabled
 		st.DriveEnabled = cfg.Features.DriveEnabled
-		st.OfflineEnabled = cfg.Features.OfflineEnabled
+		if cfg.FeatureDefaultsLoaded {
+			st.OfflineEnabled = cfg.Features.OfflineEnabled
+			st.BillingEnabled = cfg.Features.BillingEnabled
+			st.DownloadEnabled = cfg.Features.DownloadEnabled
+		}
 		st.TrashRetentionDays = cfg.TrashRetentionDays
 		if cfg.MaxUploadBytes > 0 {
 			st.MaxUploadBytes = cfg.MaxUploadBytes
@@ -91,8 +101,30 @@ type ProviderConfig struct {
 	Description string `json:"description"`
 }
 
+type LoginConfig struct {
+	ClientID  string `json:"client_id"`
+	TenantID  string `json:"tenant_id"`
+	SecretEnc string `json:"secret_enc"`
+}
+
+func Login(ctx context.Context, q Reader, key string) (LoginConfig, error) {
+	var c LoginConfig
+	var raw string
+	e := q.QueryRow(ctx, "SELECT value_json FROM system_settings WHERE key=?", "login:"+key).Scan(&raw)
+	if e == sql.ErrNoRows {
+		return c, nil
+	}
+	if e != nil {
+		return c, e
+	}
+	return c, json.Unmarshal([]byte(raw), &c)
+}
+
 type Provider struct {
-	allowed bool
+	ClientID         string `json:"client_id"`
+	TenantID         string `json:"tenant_id"`
+	SecretConfigured bool   `json:"secret_configured"`
+	allowed          bool
 	ProviderConfig
 	ProviderKey    string `json:"provider_key"`
 	Purpose        string `json:"purpose"`
@@ -115,7 +147,7 @@ func Providers(ctx context.Context, q Reader, cfg *config.Config, admin bool, us
 		}
 	}
 	var clients map[string]*config.OAuthClientConfig
-	if admin && cfg != nil {
+	if cfg != nil {
 		clients = map[string]*config.OAuthClientConfig{
 			"google": &cfg.GoogleLogin, "entra": &cfg.EntraLogin, "github": &cfg.GitHubLogin,
 			"google_drive": &cfg.GoogleDrive, "onedrive": &cfg.OneDriveDrive, "dropbox": &cfg.DropboxDrive,
@@ -127,8 +159,8 @@ func Providers(ctx context.Context, q Reader, cfg *config.Config, admin bool, us
 		counts = `CASE WHEN p.purpose='drive' THEN (SELECT COUNT(*) FROM cloud_connections c WHERE c.provider_key=p.provider_key AND c.status='connected')
  ELSE (SELECT COUNT(*) FROM user_identities i WHERE i.provider_key=p.provider_key) END`
 	}
-	rows, err := q.Query(ctx, `SELECT p.provider_key,p.display_name,p.purpose,p.protocol,p.enabled,p.redirect_uri,COALESCE(s.value_json,'{}'),`+counts+`
- FROM oauth_providers p LEFT JOIN system_settings s ON s.key='provider:' || p.provider_key ORDER BY p.provider_key`)
+	rows, err := q.Query(ctx, `SELECT p.provider_key,p.display_name,p.purpose,p.protocol,p.enabled,p.redirect_uri,COALESCE(s.value_json,'{}'),COALESCE(l.value_json,'{}'),`+counts+`
+ FROM oauth_providers p LEFT JOIN system_settings s ON s.key='provider:' || p.provider_key LEFT JOIN system_settings l ON l.key='login:' || p.provider_key ORDER BY p.provider_key`)
 	if err != nil {
 		return nil, err
 	}
@@ -137,8 +169,8 @@ func Providers(ctx context.Context, q Reader, cfg *config.Config, admin bool, us
 	for rows.Next() {
 		var p Provider
 		var ready int
-		var raw string
-		if err := rows.Scan(&p.ProviderKey, &p.DisplayName, &p.Purpose, &p.Protocol, &ready, &p.RedirectURI, &raw, &p.ConnectedCount); err != nil {
+		var raw, login string
+		if err := rows.Scan(&p.ProviderKey, &p.DisplayName, &p.Purpose, &p.Protocol, &ready, &p.RedirectURI, &raw, &login, &p.ConnectedCount); err != nil {
 			return nil, err
 		}
 		p.Enabled = true
@@ -149,9 +181,32 @@ func Providers(ctx context.Context, q Reader, cfg *config.Config, admin bool, us
 		// Providers may use PKCE without a secret. The runtime Enabled flag is
 		// derived from client_id, except WebDAV which uses per-account credentials.
 		if c := clients[p.ProviderKey]; c != nil {
-			p.Ready = c.ClientID != "" && c.RedirectURI != "" && c.ClientSecret != ""
+			p.ClientID = c.ClientID
+			p.TenantID = c.TenantID
+			p.SecretConfigured = c.ClientSecret != ""
+			var stored LoginConfig
+			if err = json.Unmarshal([]byte(login), &stored); err != nil {
+				return nil, err
+			}
+			if stored.ClientID != "" {
+				p.ClientID = stored.ClientID
+			}
+			if stored.TenantID != "" {
+				p.TenantID = stored.TenantID
+			}
+			if stored.SecretEnc != "" {
+				p.SecretConfigured = true
+			}
+			p.Ready = p.ClientID != "" && c.RedirectURI != "" && p.SecretConfigured
+			if login != "{}" {
+				ready = 0
+				if p.Ready {
+					ready = 1
+				}
+			}
 		}
 		p.allowed = p.Enabled && (p.Purpose != "drive" || (st.DriveEnabled && drive == 1 && (p.Protocol != "webdav" || webdav == 1)))
+
 		p.Available = ready == 1 && p.allowed
 		out = append(out, p)
 	}
@@ -165,6 +220,9 @@ func PublicProviders(ctx context.Context, q Reader, cfg *config.Config, userID s
 	}
 	out := make([]map[string]any, 0, len(providers))
 	for _, p := range providers {
+		if p.Purpose != "login" {
+			continue
+		}
 		out = append(out, map[string]any{"provider_key": p.ProviderKey, "display_name": p.DisplayName, "description": p.Description, "purpose": p.Purpose, "protocol": p.Protocol, "enabled": p.Available})
 	}
 	return out, nil

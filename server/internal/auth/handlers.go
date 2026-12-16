@@ -41,6 +41,17 @@ func conflictEmailError() *domain.APIError {
 
 // RegisterRoutes mounts all auth endpoints on mux using Go 1.22 method patterns.
 func (s *Service) RegisterRoutes(mux *http.ServeMux) {
+	secure := func(status int, fn func(*http.Request) (any, error)) http.Handler {
+		return s.RequireAuth(s.RequireCSRF(httpwrap.Endpoint(status, fn)))
+	}
+	mux.Handle("GET /api/v1/auth/me/stats", secure(200, s.stats))
+	mux.Handle("GET /api/v1/auth/tokens", secure(200, s.tokens))
+	mux.Handle("POST /api/v1/auth/tokens", secure(201, s.tokens))
+	mux.Handle("DELETE /api/v1/auth/tokens/{id}", secure(204, s.tokens))
+	mux.Handle("DELETE /api/v1/auth/sessions", secure(204, s.revokeOthers))
+	mux.Handle("POST /api/v1/auth/2fa/setup", secure(200, s.totp))
+	mux.Handle("POST /api/v1/auth/2fa/verify", secure(200, s.totp))
+	mux.Handle("POST /api/v1/auth/2fa/disable", secure(200, s.totp))
 	if mux == nil {
 		return
 	}
@@ -53,6 +64,7 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/auth/login", requireOrigin(http.HandlerFunc(s.handleLogin)))
 	mux.Handle("POST /api/v1/auth/logout", s.RequireAuth(s.RequireCSRF(http.HandlerFunc(s.handleLogout))))
 	mux.Handle("GET /api/v1/auth/me", s.RequireAuth(http.HandlerFunc(s.handleMeGet)))
+	mux.Handle("POST /api/v1/auth/change-password", s.RequireAuth(s.RequireCSRF(http.HandlerFunc(s.handleMePatch))))
 	mux.Handle("PATCH /api/v1/auth/me", s.RequireAuth(s.RequireCSRF(http.HandlerFunc(s.handleMePatch))))
 	mux.Handle("GET /api/v1/auth/sessions", s.RequireAuth(http.HandlerFunc(s.handleSessionsList)))
 	mux.Handle("DELETE /api/v1/auth/sessions/{id}", s.RequireAuth(s.RequireCSRF(http.HandlerFunc(s.handleSessionDelete))))
@@ -191,6 +203,7 @@ func (s *Service) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Email      string `json:"email"`
 		Password   string `json:"password"`
 		RememberMe bool   `json:"remember_me"`
+		TOTP       string `json:"totp_code"`
 	}
 	if apiErr := httpwrap.DecodeJSON(r, &req); apiErr != nil {
 		httpwrap.WriteError(w, r, apiErr)
@@ -252,7 +265,7 @@ func (s *Service) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sessionID, csrfToken, err := s.createSession(ctx, w, r, userID, req.RememberMe, passwordHash)
+	sessionID, csrfToken, err := s.createSession(ctx, w, r, userID, req.RememberMe, passwordHash, req.TOTP)
 	if err != nil {
 		httpwrap.WriteError(w, r, apiErrorFrom(err))
 		return
@@ -318,6 +331,7 @@ func (s *Service) handleMePatch(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name            *string        `json:"name"`
 		Bio             *string        `json:"bio"`
+		AvatarText      *string        `json:"avatar_text"`
 		AvatarBg        *string        `json:"avatar_bg"`
 		Preferences     map[string]any `json:"preferences"`
 		CurrentPassword *string        `json:"current_password"`
@@ -341,6 +355,20 @@ func (s *Service) handleMePatch(w http.ResponseWriter, r *http.Request) {
 		prefsJSON   string
 		passwordReq bool
 	)
+	if r.Method == http.MethodPost {
+		if req.NewPassword == nil {
+			fieldErrs["new_password"] = "请输入新密码"
+		}
+		if req.Name != nil || req.Bio != nil || req.AvatarBg != nil || req.AvatarText != nil || req.Preferences != nil {
+			fieldErrs["request"] = "请单独提交密码变更"
+		}
+	}
+	if req.AvatarText != nil {
+		*req.AvatarText = strings.TrimSpace(*req.AvatarText)
+		if n := utf8.RuneCountInString(*req.AvatarText); n == 0 || n > 4 {
+			fieldErrs["avatar_text"] = "请输入 1 到 4 个字符"
+		}
+	}
 	if req.Name != nil {
 		hasName = true
 		nameVal = strings.TrimSpace(*req.Name)
@@ -431,6 +459,11 @@ func (s *Service) handleMePatch(w http.ResponseWriter, r *http.Request) {
 		setClauses = append(setClauses, "bio = ?")
 		args = append(args, bioVal)
 		profileFields = append(profileFields, "bio")
+	}
+	if req.AvatarText != nil {
+		setClauses = append(setClauses, "avatar_text = ?")
+		args = append(args, *req.AvatarText)
+		profileFields = append(profileFields, "avatar_text")
 	}
 	if hasAvatar {
 		setClauses = append(setClauses, "avatar_bg = ?")

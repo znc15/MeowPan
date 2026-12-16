@@ -11,6 +11,7 @@ type principalCtxKey struct{}
 
 // Principal represents the authenticated actor extracted from session cookie.
 type Principal struct {
+	TokenScope string
 	UserID     string
 	Email      string
 	Name       string

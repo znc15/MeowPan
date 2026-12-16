@@ -16,6 +16,7 @@ import (
 
 func respond(status int, fn func(*http.Request) (any, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
 		data, err := fn(r)
 		if err != nil {
 			writeError(w, r, err)

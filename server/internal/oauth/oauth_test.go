@@ -960,7 +960,7 @@ func TestDriveConnectFlow(t *testing.T) {
 	mux := http.NewServeMux()
 	svc.RegisterRoutes(mux)
 	insertUser(t, database, "usr-drive", "driveuser@example.com", "user")
-	principal := &domain.Principal{UserID: "usr-drive", Role: domain.RoleUser, SessionID: "sess-drive"}
+	principal := &domain.Principal{UserID: "usr-drive", Role: domain.RoleAdmin, SessionID: "sess-drive"}
 
 	rec, data, _ := doStart(t, mux, "google_drive", "drive", "/settings/storage", principal)
 	if rec.Code != http.StatusOK {
@@ -1029,7 +1029,7 @@ func TestDriveConnectRejectsMissingDriveFileScope(t *testing.T) {
 	mux := http.NewServeMux()
 	svc.RegisterRoutes(mux)
 	insertUser(t, database, "usr-drive", "driveuser@example.com", "user")
-	principal := &domain.Principal{UserID: "usr-drive", Role: domain.RoleUser, SessionID: "sess-drive"}
+	principal := &domain.Principal{UserID: "usr-drive", Role: domain.RoleAdmin, SessionID: "sess-drive"}
 
 	rec, data, _ := doStart(t, mux, "google_drive", "drive", "/settings/storage", principal)
 	if rec.Code != http.StatusOK {
@@ -1314,7 +1314,7 @@ func TestMultiCloudDriveConnections(t *testing.T) {
 	mux := http.NewServeMux()
 	svc.RegisterRoutes(mux)
 	insertUser(t, database, "usr-multi", "multi@example.com", "user")
-	principal := &domain.Principal{UserID: "usr-multi", Role: domain.RoleUser, SessionID: "sess-multi"}
+	principal := &domain.Principal{UserID: "usr-multi", Role: domain.RoleAdmin, SessionID: "sess-multi"}
 
 	cases := []struct {
 		provider     string

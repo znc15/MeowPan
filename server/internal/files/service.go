@@ -38,6 +38,7 @@ func NewService(database *db.DB, cfg *config.Config, authSvc domain.AuthService,
 
 // RegisterRoutes registers file-related routes on mux.
 func (s *Service) RegisterRoutes(mux *http.ServeMux) {
+	s.registerExtras(mux)
 	auth := s.authSvc.RequireAuth
 	csrf := s.authSvc.RequireCSRF
 	mux.Handle("GET /api/v1/files", auth(http.HandlerFunc(s.handleListFiles)))

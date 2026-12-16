@@ -237,12 +237,12 @@ func (s *Service) clearSessionCookie(w http.ResponseWriter) {
 
 // CreateSessionForUser revokes any prior cookie session and issues a fresh rotated session.
 func (s *Service) CreateSessionForUser(ctx context.Context, w http.ResponseWriter, r *http.Request, userID string, rememberMe bool) (string, string, error) {
-	return s.createSession(ctx, w, r, userID, rememberMe, "")
+	return s.createSession(ctx, w, r, userID, rememberMe, "", "")
 }
 
 // A password login may finish hashing after an administrator resets the password.
 // Recheck under the same user lock as session creation and revocation.
-func (s *Service) createSession(ctx context.Context, w http.ResponseWriter, r *http.Request, userID string, rememberMe bool, verifiedHash string) (string, string, error) {
+func (s *Service) createSession(ctx context.Context, w http.ResponseWriter, r *http.Request, userID string, rememberMe bool, verifiedHash, totp string) (string, string, error) {
 	if s == nil || s.database == nil {
 		return "", "", errors.New("auth database not configured")
 	}
@@ -284,7 +284,8 @@ func (s *Service) createSession(ctx context.Context, w http.ResponseWriter, r *h
 
 	err = s.database.WithTx(ctx, func(tx *db.Tx) error {
 		var status, currentHash string
-		if err := tx.QueryRow(ctx, s.forUpdate("SELECT status,password_hash FROM users WHERE id=?"), userID).Scan(&status, &currentHash); err != nil {
+		var mfa bool
+		if err := tx.QueryRow(ctx, s.forUpdate("SELECT status,password_hash,two_fa_enabled FROM users WHERE id=?"), userID).Scan(&status, &currentHash, &mfa); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return errors.New("user not found")
 			}
@@ -295,6 +296,9 @@ func (s *Service) createSession(ctx context.Context, w http.ResponseWriter, r *h
 		}
 		if status != "active" {
 			return invalidCredentialsError()
+		}
+		if verifiedHash != "" && mfa && !s.checkCode(ctx, tx, userID, totp) {
+			return domain.NewAPIError(401, "MFA_REQUIRED", "请输入有效的六位动态码", false)
 		}
 		if priorHash != "" {
 			if _, err := tx.Exec(ctx, `UPDATE sessions SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL`, nowStr, priorHash); err != nil {
@@ -326,6 +330,9 @@ func (s *Service) createSession(ctx context.Context, w http.ResponseWriter, r *h
 func (s *Service) authenticate(r *http.Request) (*domain.Principal, *domain.APIError) {
 	if s == nil || s.database == nil {
 		return nil, internalError()
+	}
+	if h := r.Header.Get("Authorization"); h != "" {
+		return s.bearer(r, h)
 	}
 	token := cookieToken(r)
 	if token == "" {

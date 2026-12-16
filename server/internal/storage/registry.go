@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"golang.org/x/sync/singleflight"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -19,6 +20,7 @@ import (
 
 // Registry resolves storage policies from the database into live StorageDrivers.
 type Registry struct {
+	refresh  singleflight.Group
 	database *db.DB
 	cfg      *config.Config
 }
@@ -255,6 +257,8 @@ func (r *Registry) buildDriver(row *policyRow) (domain.StorageDriver, *domain.AP
 			AuthType: optionString(opts, "auth_type", "auth"),
 		}
 		return NewWebDAVDriver(cfg), nil
+	case "google_drive", "dropbox", "box", "yandex_disk":
+		return r.cloud(row, opts, creds), nil
 	case "onedrive":
 		cfg := OneDriveConfig{
 			Endpoint:     firstNonEmpty(row.Endpoint, optionString(opts, "endpoint", "base_url"), "https://graph.microsoft.com/v1.0"),
@@ -268,6 +272,9 @@ func (r *Registry) buildDriver(row *policyRow) (domain.StorageDriver, *domain.AP
 			Scope:        optionString(opts, "scope"),
 			DriveID:      optionString(opts, "drive_id", "driveid"),
 			SiteID:       optionString(opts, "site_id", "siteid"),
+		}
+		if cfg.RefreshToken != "" {
+			cfg.source = r.cloud(row, opts, creds)
 		}
 		return NewOneDriveStorageDriver(cfg), nil
 	}
@@ -308,6 +315,8 @@ func probeFailureMessage(driver string) string {
 		return "WebDAV 存储连接失败"
 	case "onedrive":
 		return "OneDrive 存储连接失败"
+	case "google_drive", "dropbox", "box", "yandex_disk":
+		return "云盘连接失败，请检查授权与根目录权限"
 	default:
 		return "存储探测失败"
 	}
@@ -340,7 +349,7 @@ func (r *Registry) ProbePolicy(ctx context.Context, policyID string) (*domain.Pr
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	latency, probeErr := driver.Probe(probeCtx)
 	result.LatencyMs = latency
@@ -398,4 +407,30 @@ func (r *Registry) RegisterRoutes(mux *http.ServeMux, authSvc domain.AuthService
 		}
 		httpwrap.WriteJSON(w, req, http.StatusOK, result)
 	}))))
+}
+
+func (r *Registry) ProbeDraft(ctx context.Context, p domain.StoragePolicyInfo, secretRef string, options map[string]any) domain.ProbeResult {
+	result := domain.ProbeResult{Driver: p.Driver, CheckedAt: domain.NowUTC(), Message: probeFailureMessage(p.Driver)}
+	raw, _ := json.Marshal(options)
+	d, ae := r.buildDriver(&policyRow{Driver: p.Driver, Region: p.Region, Bucket: p.Bucket, Endpoint: p.Endpoint, Prefix: p.Prefix, SecretRef: secretRef, OptionsJSON: string(raw)})
+	if ae != nil {
+		return result
+	}
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	ms, e := d.Probe(ctx)
+	result.LatencyMs = ms
+	if e == nil {
+		result.Healthy = true
+		result.Message = "连接正常"
+	} else if ctx.Err() != nil {
+		result.Message = "连接超时"
+	} else if _, ok := d.(*cloudDriver); ok {
+		result.Message = "云盘读写测试失败，请检查授权与目录权限"
+		var status cloudStatus
+		if errors.As(e, &status) {
+			result.Message += ": " + status.Error()
+		}
+	}
+	return result
 }

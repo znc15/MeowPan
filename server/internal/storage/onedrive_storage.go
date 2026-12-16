@@ -22,6 +22,7 @@ import (
 
 // OneDriveConfig configures the Microsoft Graph OneDrive/SharePoint driver.
 type OneDriveConfig struct {
+	source       *cloudDriver
 	Endpoint     string
 	Prefix       string
 	AccessToken  string
@@ -130,6 +131,9 @@ func (d *OneDriveStorageDriver) copyURL(fullKey string) string {
 }
 
 func (d *OneDriveStorageDriver) accessToken(ctx context.Context) (string, error) {
+	if d.cfg.source != nil {
+		return d.cfg.source.token(ctx, "")
+	}
 	if token := strings.TrimSpace(d.cfg.AccessToken); token != "" {
 		return token, nil
 	}

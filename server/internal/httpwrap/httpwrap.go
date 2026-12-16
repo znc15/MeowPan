@@ -163,12 +163,12 @@ func Middleware(logger *slog.Logger, metrics *Metrics, allowedOrigins []string) 
 				if _, ok := originSet[origin]; ok {
 					w.Header().Set("Access-Control-Allow-Origin", origin)
 					w.Header().Set("Access-Control-Allow-Credentials", "true")
-					w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-CSRF-Token, X-Request-Id, If-Match, Idempotency-Key")
+					w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-CSRF-Token, X-Request-Id, If-Match, Idempotency-Key")
 					w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 					w.Header().Set("Vary", "Origin")
 				}
 			}
-			if r.Method == http.MethodOptions {
+			if r.Method == http.MethodOptions && !strings.HasPrefix(r.URL.Path, "/dav/") {
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}
@@ -201,6 +201,9 @@ func Middleware(logger *slog.Logger, metrics *Metrics, allowedOrigins []string) 
 
 // sanitizeLogPath masks bearer share tokens in public share paths so they never enter logs (P0-02).
 func sanitizeLogPath(p string) string {
+	if strings.HasPrefix(p, "/d/") {
+		return "/d/[REDACTED]"
+	}
 	const prefix = "/api/v1/public/shares/"
 	if strings.HasPrefix(p, prefix) {
 		rest := strings.TrimPrefix(p, prefix)

@@ -151,6 +151,13 @@ func (s *Service) deleteGroup(r *http.Request) (any, error) {
 		if err != nil {
 			return err
 		}
+		var referenced bool
+		if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM membership_plans WHERE group_id=? UNION ALL SELECT 1 FROM user_memberships WHERE base_group_id=? UNION ALL SELECT 1 FROM orders WHERE status='pending' AND group_id=? UNION ALL SELECT 1 FROM billing_grants WHERE group_id=? AND settled=0)`, id, id, id, id).Scan(&referenced); err != nil {
+			return err
+		}
+		if referenced {
+			return conflict("用户组仍被会员权益或订单引用")
+		}
 		if g.MemberCount > 0 {
 			return conflict("请先将组内成员移至其他用户组")
 		}

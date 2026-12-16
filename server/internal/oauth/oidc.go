@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/google/uuid"
 	"io"
 	"math/big"
 	"net/http"
@@ -129,6 +130,7 @@ func (c *jwksCache) get(ctx context.Context, client *http.Client, jwksURL, kid s
 }
 
 type oidcVerifyOptions struct {
+	EntraAuthority  string
 	Issuer          string
 	ClientID        string
 	Nonce           string
@@ -231,6 +233,13 @@ func verifyIDToken(ctx context.Context, client *http.Client, cache *jwksCache, j
 	leeway := opts.Leeway
 	if leeway == 0 {
 		leeway = 30 * time.Second
+	}
+	if opts.EntraAuthority != "" {
+		const personal = "9188040d-6c67-4c5b-b112-36a304b66dad"
+		if _, e := uuid.Parse(claims.TenantID); e != nil || len(claims.TenantID) != 36 || opts.EntraAuthority == "consumers" && claims.TenantID != personal || opts.EntraAuthority == "organizations" && claims.TenantID == personal {
+			return nil, errors.New("unexpected tenant")
+		}
+		opts.Issuer = "https://login.microsoftonline.com/" + claims.TenantID + "/v2.0"
 	}
 	if opts.Issuer == "" || claims.Issuer != opts.Issuer {
 		return nil, errors.New("id_token issuer mismatch")

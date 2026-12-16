@@ -1067,6 +1067,9 @@ func (s *Service) loadObjectForNode(ctx context.Context, ownerID, nodeID string)
 }
 
 func (s *Service) handleDownloadFile(w http.ResponseWriter, r *http.Request) {
+	if !s.downloads(w, r) {
+		return
+	}
 	p := domain.PrincipalFromContext(r.Context())
 	if p == nil {
 		httpwrap.WriteError(w, r, statusErr(http.StatusUnauthorized, domain.CodeSessionExpired, "登录已过期", false))
@@ -1105,6 +1108,12 @@ func (s *Service) handleDownloadFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer rc.Close()
+	if linkID := r.PathValue("link_id"); linkID != "" && r.Method != "HEAD" {
+		if db.Changed(s.database.Exec(r.Context(), `UPDATE direct_links SET downloads=downloads+1 WHERE id=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?) AND (max_downloads=0 OR downloads<max_downloads)`, linkID, domain.NowUTC())) != nil {
+			httpwrap.WriteError(w, r, errNotFound())
+			return
+		}
+	}
 	w.Header().Set("Content-Type", mimeType)
 	w.Header().Set("Accept-Ranges", "bytes")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+sanitizeFilename(node.DisplayName)+`"`)
@@ -1115,7 +1124,7 @@ func (s *Service) handleDownloadFile(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, total))
 	}
 	w.WriteHeader(status)
-	if length > 0 {
+	if length > 0 && r.Method != "HEAD" {
 		_, _ = io.Copy(w, io.LimitReader(rc, length))
 	}
 }
@@ -1206,7 +1215,7 @@ func (s *Service) handlePreviewFile(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, total))
 	}
 	w.WriteHeader(status)
-	if length > 0 {
+	if length > 0 && r.Method != "HEAD" {
 		_, _ = io.Copy(w, io.LimitReader(rc, length))
 	}
 }

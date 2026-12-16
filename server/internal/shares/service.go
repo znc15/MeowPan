@@ -1117,6 +1117,10 @@ func previewContentType(head []byte, declared string) string {
 }
 
 func (s *Service) handlePublicDownload(w http.ResponseWriter, r *http.Request) {
+	if st, e := db.Settings(r.Context(), s.database, s.cfg); e != nil || !st.DownloadEnabled {
+		httpwrap.WriteError(w, r, errForbidden("下载已关闭"))
+		return
+	}
 	token := r.PathValue("token")
 	sc, apiErr := s.loadPublicShare(r.Context(), token)
 	if apiErr != nil {

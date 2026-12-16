@@ -60,21 +60,22 @@ type OAuthClientConfig struct {
 
 // Config holds runtime settings for both API and worker roles.
 type Config struct {
-	Env            string // development | staging | production
-	Addr           string
-	Role           string // all | api | worker
-	WebMode        string // embedded | external | api-only
-	WebDistDir     string
-	BaseURL        string
-	AllowedOrigins []string
-	DataDir        string
-	DatabaseURL    string // postgres://... or sqlite path (default ./data/meowpan.db)
-	CookieSecure   bool
-	CookieSameSite string // lax | none (for cross-origin standalone frontend over HTTPS)
-	SessionSecret  []byte
-	CursorSecret   []byte
-	MasterKeys     map[string][]byte // key_version -> 32-byte KEK for envelope encryption
-	ActiveKeyVer   string
+	FeatureDefaultsLoaded bool
+	Env                   string // development | staging | production
+	Addr                  string
+	Role                  string // all | api | worker
+	WebMode               string // embedded | external | api-only
+	WebDistDir            string
+	BaseURL               string
+	AllowedOrigins        []string
+	DataDir               string
+	DatabaseURL           string // postgres://... or sqlite path (default ./data/meowpan.db)
+	CookieSecure          bool
+	CookieSameSite        string // lax | none (for cross-origin standalone frontend over HTTPS)
+	SessionSecret         []byte
+	CursorSecret          []byte
+	MasterKeys            map[string][]byte // key_version -> 32-byte KEK for envelope encryption
+	ActiveKeyVer          string
 
 	SessionIdleTTL     time.Duration
 	SessionAbsoluteTTL time.Duration
@@ -226,11 +227,12 @@ func Load() *Config {
 		AdminPasswordExplicit: adminPassExplicit,
 		MasterKeyExplicit:     masterExplicit,
 
+		FeatureDefaultsLoaded: true,
 		Features: FeatureFlags{
 			RegistrationEnabled: envBool("MEOWPAN_FEATURE_REGISTRATION", true),
-			OfflineEnabled:      envBool("MEOWPAN_FEATURE_OFFLINE", false),
-			BillingEnabled:      envBool("MEOWPAN_FEATURE_BILLING", false),
-			DownloadEnabled:     envBool("MEOWPAN_FEATURE_DOWNLOAD", false),
+			OfflineEnabled:      envBool("MEOWPAN_FEATURE_OFFLINE", true),
+			BillingEnabled:      envBool("MEOWPAN_FEATURE_BILLING", true),
+			DownloadEnabled:     envBool("MEOWPAN_FEATURE_DOWNLOAD", true),
 			DriveEnabled:        envBool("MEOWPAN_FEATURE_DRIVE", true),
 		},
 		S3: S3Config{

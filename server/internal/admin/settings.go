@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/meowpan/server/internal/db"
@@ -31,7 +32,7 @@ func setDefaultPolicy(ctx context.Context, tx *db.Tx, id string) error {
 	}
 	now := domain.NowUTC()
 	// Built-in groups track the global default unless explicitly pointed elsewhere.
-	if _, err := tx.Exec(ctx, `UPDATE groups SET default_policy_id=? WHERE id IN ('grp-user','grp-admin') AND
+	if _, err := tx.Exec(ctx, `UPDATE groups SET default_policy_id=? WHERE id IN ('grp-user','grp-admin','grp-pro','grp-ultra') AND
  default_policy_id IN (SELECT id FROM storage_policies WHERE is_default=1)`, id); err != nil {
 		return err
 	}
@@ -90,7 +91,34 @@ func (s *Service) updateSettings(r *http.Request) (any, error) {
 					}
 				}
 				val = text
-			case "max_upload_bytes", "default_chunk_bytes":
+			case "aria2_rpc_secret":
+				var text string
+				if json.Unmarshal(v, &text) != nil {
+					return invalid(k, "密钥格式无效")
+				}
+				if text == "" {
+					continue
+				}
+				enc, e := s.cfg.Seal(text, "aria2")
+				if e != nil {
+					return e
+				}
+				if e = db.PutSetting(ctx, tx, "secret:aria2", enc, domain.PrincipalFromContext(ctx).UserID, domain.NowUTC()); e != nil {
+					return e
+				}
+				k = "aria2_secret_configured"
+				val = true
+			case "aria2_rpc_url":
+				var text string
+				if json.Unmarshal(v, &text) != nil {
+					return invalid(k, "地址格式无效")
+				}
+				u, e := url.Parse(text)
+				if text != "" && (e != nil || u.User != nil || u.Hostname() == "" || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https")) {
+					return invalid(k, "请填写无凭据的 HTTP(S) 地址")
+				}
+				val = text
+			case "offline_max_size_bytes", "max_upload_bytes", "default_chunk_bytes":
 				n, err := bytesValue(v, k, 0)
 				if err != nil || n == 0 {
 					return invalid(k, "请输入正整数字节数")
@@ -99,7 +127,7 @@ func (s *Service) updateSettings(r *http.Request) (any, error) {
 					return invalid(k, "分片上限为 1 GiB")
 				}
 				val = domain.FormatBytesString(n)
-			case "registration_enabled", "public_share_enabled", "drive_enabled", "offline_enabled":
+			case "billing_enabled", "download_enabled", "aria2_enabled", "registration_enabled", "public_share_enabled", "drive_enabled", "offline_enabled":
 				var flag bool
 				if json.Unmarshal(v, &flag) != nil {
 					return invalid(k, "请选择开启或关闭")
@@ -122,6 +150,9 @@ func (s *Service) updateSettings(r *http.Request) (any, error) {
 			}
 		}
 		st, err = db.Settings(ctx, tx, s.cfg)
+		if err == nil && st.Aria2Enabled && st.Aria2URL == "" {
+			return invalid("aria2_rpc_url", "请设置 Aria2 RPC 地址")
+		}
 		return err
 	})
 	return st, err

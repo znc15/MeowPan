@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -174,6 +175,15 @@ func validatePolicyConfig(driver, name, label, endpoint, region, bucket string, 
 	optEndpoint := adminOptionString(options, "endpoint")
 	optRegion := adminOptionString(options, "region")
 	optBucket := adminOptionString(options, "bucket")
+	for _, raw := range []string{endpoint, optEndpoint, adminOptionString(options, "token_url"), adminOptionString(options, "upload_url")} {
+		if raw == "" || driver == "local" {
+			continue
+		}
+		u, e := url.Parse(raw)
+		if e != nil || u.Hostname() == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") || storage.SafeEndpoint(raw) != raw {
+			errs["endpoint"] = "请填写无凭据的 HTTP(S) 端点"
+		}
+	}
 	switch driver {
 	case "local":
 	case "s3":
@@ -205,7 +215,13 @@ func validatePolicyConfig(driver, name, label, endpoint, region, bucket string, 
 		if endpoint == "" && optEndpoint == "" {
 			errs["endpoint"] = "不能为空"
 		}
-	case "onedrive":
+	case "onedrive", "google_drive", "dropbox", "box", "yandex_disk":
+		if adminOptionString(options, "access_token", "token", "refresh_token", "secret_ref") == "" {
+			errs["options"] = "请授权云盘或提供凭据"
+		}
+		if adminOptionString(options, "refresh_token") != "" && adminOptionString(options, "client_id") == "" {
+			errs["client_id"] = "请填写客户端 ID"
+		}
 	}
 	return errs
 }
@@ -267,6 +283,8 @@ func (s *Service) listPolicies(r *http.Request) (any, error) {
 }
 
 type policyChange struct {
+	GroupIDs     []string        `json:"group_ids"`
+	Ticket       string          `json:"oauth_ticket"`
 	ID           string          `json:"id"`
 	Name         *string         `json:"name"`
 	Label        *string         `json:"label"`
@@ -300,7 +318,7 @@ func (s *Service) savePolicy(r *http.Request, create bool) (any, error) {
 			id = "pol-" + uuid.NewString()
 		}
 		action = "policy.create"
-	} else if req.ID != "" || (req.Name == nil && req.Label == nil && req.Driver == nil && req.Region == nil && req.Endpoint == nil && req.Bucket == nil && req.Prefix == nil && req.SecretRef == nil && req.Quota == nil && req.MaxFile == nil && req.Allowed == nil && req.Options == nil && req.Enabled == nil && req.Default == nil && req.Capabilities == nil) {
+	} else if req.ID != "" || (req.Name == nil && req.Label == nil && req.Driver == nil && req.Region == nil && req.Endpoint == nil && req.Bucket == nil && req.Prefix == nil && req.SecretRef == nil && req.Quota == nil && req.MaxFile == nil && req.Allowed == nil && req.Options == nil && req.Enabled == nil && req.Default == nil && req.Capabilities == nil && req.GroupIDs == nil && req.Ticket == "") {
 		return nil, invalid("request", "请提供可编辑的策略字段")
 	}
 	incoming, _, err := parsePolicyOptionsField(req.Options)
@@ -394,7 +412,19 @@ func (s *Service) savePolicy(r *http.Request, create bool) (any, error) {
 			}
 			opts[k] = v
 		}
-		if errs := validatePolicyConfig(rec.Driver, rec.Name, rec.Label, rec.Endpoint, rec.Region, rec.Bucket, opts); len(errs) > 0 {
+		if req.Ticket != "" {
+			if e := s.applyTicket(r, tx, req.Ticket, rec.Driver, opts, true); e != nil {
+				return e
+			}
+		}
+		validation := opts
+		if rec.SecretRef != "" {
+			validation = map[string]any{"secret_ref": rec.SecretRef}
+			for k, v := range opts {
+				validation[k] = v
+			}
+		}
+		if errs := validatePolicyConfig(rec.Driver, rec.Name, rec.Label, rec.Endpoint, rec.Region, rec.Bucket, validation); len(errs) > 0 {
 			return policyFieldError(errs)
 		}
 		if storage.SafeEndpoint(rec.Endpoint) != rec.Endpoint {
@@ -412,7 +442,7 @@ func (s *Service) savePolicy(r *http.Request, create bool) (any, error) {
 		}
 		capsRaw, _ := json.Marshal(caps)
 		rec.CapabilitiesJSON = string(capsRaw)
-		raw, err := json.Marshal(storage.EncryptOptionSecrets(opts, s.cfg))
+		raw, err := storage.SecureOptions(opts, s.cfg)
 		if err != nil {
 			return err
 		}
@@ -436,6 +466,14 @@ func (s *Service) savePolicy(r *http.Request, create bool) (any, error) {
 		if id == "pol-s3" {
 			if err := db.PutSetting(ctx, tx, "policy:pol-s3", "managed", domain.PrincipalFromContext(ctx).UserID, now); err != nil {
 				return err
+			}
+		}
+		for _, group := range req.GroupIDs {
+			if rec.Enabled == 0 {
+				return invalid("group_ids", "请先启用存储策略")
+			}
+			if e := db.Changed(tx.Exec(ctx, "UPDATE groups SET default_policy_id=? WHERE id=?", id, group)); e != nil {
+				return invalid("group_ids", "用户组不存在")
 			}
 		}
 		result = viewPolicy(rec)

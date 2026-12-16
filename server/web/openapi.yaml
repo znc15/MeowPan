@@ -1,12 +1,14 @@
 openapi: 3.1.0
 info:
   title: MeowPan API
-  version: 1.0.0
+  version: 2.0.0
   description: >
     MeowPan 网盘开放与前端统一契约（Section 4.3）。
     所有响应包含 request_id；字节大小使用十进制整数字符串；时间使用 RFC 3339 UTC；
     普通列表和审计日志使用签名游标。管理端用户、文件、分享、回收站、任务使用 data.items 和页码（默认 1，每页 20，上限 100）。
-    /admin 下所有操作仅限会话角色 admin，写操作还须携带 X-CSRF-Token。
+    /admin 仅限 admin。会话写入携带 X-CSRF-Token，Bearer API 凭据按 read / write 授权。
+    独立根路径：GET /oauth/admin/storage/{driver}/callback 完成授权，GET /d/{token}/{filename} 支持 Range，
+    /dav/ 使用 Basic 与 WebDAV 独立账号，详见 api/v2-upgrade.md。
 servers:
   - url: /api/v1
     description: 同源 API 入口
@@ -19,6 +21,9 @@ tags:
   - name: Trash
   - name: OAuth
   - name: GoogleDrive
+    description: 旧版连接兼容接口，仅管理员。用户侧使用文件与存储策略接口。
+  - name: Billing
+  - name: WebDAV
   - name: Jobs
   - name: Admin
     description: 仅管理员，未登录返回 401，普通用户和 operator 返回 403。
@@ -65,7 +70,12 @@ paths:
     post:
       operationId: loginUser
       tags: [Auth]
-      summary: 邮箱密码登录（Argon2id 校验，登录轮换会话 ID）
+      summary: 邮箱密码登录；开启两步验证后缺少或错误动态码返回 401 MFA_REQUIRED
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PasswordLogin' }
       responses:
         '200':
           description: 登录成功并下发 HttpOnly 会话 Cookie 与 CSRF 令牌
@@ -128,6 +138,42 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
         '403':
           $ref: '#/components/responses/ErrorResponse'
+  /auth/change-password:
+    post:
+      operationId: changePassword
+      tags: [Auth]
+      summary: 校验当前密码，修改密码并下线其他设备
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [current_password, new_password]
+              properties:
+                current_password: { type: string, writeOnly: true }
+                new_password: { type: string, minLength: 8, writeOnly: true }
+      responses:
+        '200':
+          description: 更新后的用户资料
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/User' }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
   /auth/sessions:
     get:
       operationId: listSessions
@@ -136,6 +182,18 @@ paths:
       responses:
         '200':
           description: 会话列表
+    delete:
+      operationId: logoutOthers
+      tags: [Auth]
+      summary: 下线其他设备
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      responses:
+        '204':
+          description: 已完成
+        default:
+          $ref: '#/components/responses/ErrorResponse'
   /auth/sessions/{id}:
     delete:
       operationId: revokeSession
@@ -573,6 +631,7 @@ paths:
     get:
       operationId: listDriveProviders
       tags: [GoogleDrive]
+      deprecated: true
       summary: 获取支持的外部云盘连接器目录（Google Drive / OneDrive / Dropbox / Box / Yandex Disk / WebDAV）
       responses:
         '200':
@@ -581,6 +640,7 @@ paths:
     get:
       operationId: listDriveConnections
       tags: [GoogleDrive]
+      deprecated: true
       summary: 列出当前用户的已连接外部云盘
       responses:
         '200':
@@ -589,6 +649,7 @@ paths:
     post:
       operationId: connectWebDAVDrive
       tags: [GoogleDrive]
+      deprecated: true
       summary: 绑定个人 WebDAV 网盘连接（坚果云 / Nextcloud / Alist 等，凭证信封加密存储）
       responses:
         '201':
@@ -599,6 +660,7 @@ paths:
     post:
       operationId: disconnectDrive
       tags: [GoogleDrive]
+      deprecated: true
       summary: 本地立即封锁连接并异步撤销 Google 授权
       parameters:
         - name: id
@@ -612,6 +674,7 @@ paths:
     post:
       operationId: issueDrivePickerToken
       tags: [GoogleDrive]
+      deprecated: true
       summary: 按需签发短期访问令牌给隔离 Picker（绝不返回刷新令牌）
       parameters:
         - name: id
@@ -625,6 +688,7 @@ paths:
     post:
       operationId: registerDrivePickerItems
       tags: [GoogleDrive]
+      deprecated: true
       summary: 登记并二次校验经 Google Picker 选中的已授权文件 ID
       parameters:
         - name: id
@@ -638,6 +702,7 @@ paths:
     get:
       operationId: listDriveFiles
       tags: [GoogleDrive]
+      deprecated: true
       summary: 浏览或搜索已授权 Google Drive 文件（drive.file 最小范围）
       parameters:
         - name: id
@@ -651,6 +716,7 @@ paths:
     post:
       operationId: createDriveFolder
       tags: [GoogleDrive]
+      deprecated: true
       summary: 在已授权 Google Drive 目录创建文件夹
       parameters:
         - name: id
@@ -664,6 +730,7 @@ paths:
     post:
       operationId: uploadDriveFile
       tags: [GoogleDrive]
+      deprecated: true
       summary: 通过 Google /upload/drive/v3/files 可恢复协议上传文件（256 KiB 对齐，308 续传）
       parameters:
         - name: id
@@ -677,6 +744,7 @@ paths:
     get:
       operationId: downloadDriveFile
       tags: [GoogleDrive]
+      deprecated: true
       summary: 下载二进制 Drive 文件或导出 Workspace 文档为 PDF（10 MB 上限）
       parameters:
         - name: id
@@ -694,6 +762,7 @@ paths:
     patch:
       operationId: patchDriveFile
       tags: [GoogleDrive]
+      deprecated: true
       summary: 重命名或同连接移动 Google Drive 文件
       parameters:
         - name: id
@@ -710,6 +779,7 @@ paths:
     delete:
       operationId: trashDriveFile
       tags: [GoogleDrive]
+      deprecated: true
       summary: 将文件移至 Google 云端硬盘回收站或恢复（M3 禁用永久删除）
       parameters:
         - name: id
@@ -727,6 +797,7 @@ paths:
     post:
       operationId: copyDriveFile
       tags: [GoogleDrive]
+      deprecated: true
       summary: 在同一 Google Drive 连接内复制单个文件
       parameters:
         - name: id
@@ -744,6 +815,7 @@ paths:
     get:
       operationId: getDriveQuota
       tags: [GoogleDrive]
+      deprecated: true
       summary: 查询 Google Drive storageQuota（独立展示，不与站点配额相加）
       parameters:
         - name: id
@@ -773,36 +845,77 @@ paths:
     post:
       operationId: retryJob
       tags: [Jobs]
-      summary: 重试失败的异步任务（operator 只读禁止变更）
+      summary: 重试失败的异步任务（本人离线任务或管理员）
       parameters:
         - name: id
           in: path
           required: true
           schema: { type: string }
+      security:
+        - sessionCookie: []
+          csrfToken: []
+        - bearerAuth: []
       responses:
         '200':
-          description: 已重新入队
+          description: 已完成
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Job' }
+        default:
+          $ref: '#/components/responses/ErrorResponse'
   /jobs/{id}/cancel:
     post:
       operationId: cancelJob
       tags: [Jobs]
-      summary: 取消排队中或执行中的异步任务（operator 只读禁止变更）
+      summary: 取消排队中或执行中的异步任务（本人离线任务或管理员）
       parameters:
         - name: id
           in: path
           required: true
           schema: { type: string }
+      security:
+        - sessionCookie: []
+          csrfToken: []
+        - bearerAuth: []
       responses:
         '200':
-          description: 已取消
+          description: 已完成
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Job' }
+        default:
+          $ref: '#/components/responses/ErrorResponse'
   /storage/drivers:
     get:
       operationId: listStorageDrivers
       tags: [Admin]
-      summary: 获取 12 类 Cloudreve 兼容存储驱动目录与表单字段声明
+      summary: 获取 16 类 Cloudreve 兼容存储驱动目录与表单字段声明
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
       responses:
         '200':
-          description: 存储驱动目录
+          description: 已完成
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { type: array, items: { $ref: '#/components/schemas/Driver' } }
+        default:
+          $ref: '#/components/responses/ErrorResponse'
   /policies:
     get:
       operationId: listPolicies
@@ -1994,8 +2107,957 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
         '403':
           $ref: '#/components/responses/ErrorResponse'
+  /admin/policies/test:
+    post:
+      operationId: testPolicy
+      tags: [Admin]
+      summary: 测试草稿读写连通性，不保存策略
+      security:
+        - sessionCookie: []
+          csrfToken: []
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreatePolicy' }
+      responses:
+        '200':
+          description: 已完成
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Probe' }
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+  /admin/policies/oauth/start:
+    post:
+      operationId: startStorageOAuth
+      tags: [Admin]
+      summary: 发起管理员存储授权，回调返回策略 ID 或一次性 oauth_ticket
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/StorageAuth' }
+      responses:
+        '200':
+          description: 已完成
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/StorageRedirect' }
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+  /admin/settings/oauth-login:
+    get:
+      operationId: adminLoginProviders
+      tags: [Admin]
+      summary: 登录提供商与凭据状态
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      responses:
+        '200':
+          description: 已完成
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { type: array, items: { $ref: '#/components/schemas/LoginProvider' } }
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+  /admin/settings/oauth-login/{provider_key}:
+    patch:
+      operationId: adminChangeLogin
+      tags: [Admin]
+      summary: 更新登录配置，空密钥保留原值
+      security:
+        - sessionCookie: []
+          csrfToken: []
+        - bearerAuth: []
+      parameters:
+        - {
+            in: path,
+            name: provider_key,
+            required: true,
+            schema: { type: string, enum: [google, github, entra] },
+          }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoginChange' }
+      responses:
+        '200':
+          description: 已完成
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/LoginProvider' }
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+  /jobs/offline:
+    post:
+      operationId: createOfflineJob
+      tags: [Jobs]
+      summary: 提交 HTTP、HTTPS 或磁力下载
+      security:
+        - sessionCookie: []
+          csrfToken: []
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OfflineRequest' }
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Job' }
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+  /billing/catalog:
+    get:
+      operationId: billingCatalog
+      tags: [Billing]
+      summary: 查询可用商品与当前生效配额
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      responses:
+        '200':
+          description: 已完成
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Catalog' }
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+  /billing/orders:
+    get:
+      operationId: myOrders
+      tags: [Billing]
+      summary: 我的订单
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      responses:
+        '200':
+          description: 已完成
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { type: array, items: { $ref: '#/components/schemas/Order' } }
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+    post:
+      operationId: newOrder
+      tags: [Billing]
+      summary: 创建待支付订单
+      security:
+        - sessionCookie: []
+          csrfToken: []
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateOrder' }
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Order' }
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+  /billing/orders/{id}/pay:
+    post:
+      operationId: confirmPayment
+      tags: [Billing]
+      summary: 模拟收银台确认到账，重复提交幂等
+      security:
+        - sessionCookie: []
+          csrfToken: []
+        - bearerAuth: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 已完成
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Order' }
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+  /billing/orders/{id}/cancel:
+    post:
+      operationId: cancelOrder
+      tags: [Billing]
+      summary: 取消待支付订单
+      security:
+        - sessionCookie: []
+          csrfToken: []
+        - bearerAuth: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 已完成
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Order' }
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+  /billing/redeem:
+    post:
+      operationId: redeem
+      tags: [Billing]
+      summary: 兑换并返回最新权益
+      security:
+        - sessionCookie: []
+          csrfToken: []
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Redeem' }
+      responses:
+        '200':
+          description: 已完成
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Catalog' }
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+  /admin/billing/plans:
+    get:
+      operationId: adminListPlans
+      tags: [Admin]
+      summary: 列出会员套餐
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      responses:
+        '200':
+          description: 已完成
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { type: array, items: { $ref: '#/components/schemas/Plan' } }
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+    post:
+      operationId: adminCreatePlan
+      tags: [Admin]
+      summary: 创建会员套餐
+      security:
+        - sessionCookie: []
+          csrfToken: []
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Plan' }
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Plan' }
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+  /admin/billing/plans/{id}:
+    patch:
+      operationId: adminEditPlan
+      tags: [Admin]
+      summary: 更新会员套餐
+      security:
+        - sessionCookie: []
+          csrfToken: []
+        - bearerAuth: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Plan' }
+      responses:
+        '200':
+          description: 已完成
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Plan' }
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+    delete:
+      operationId: adminDeletePlan
+      tags: [Admin]
+      summary: 删除会员套餐
+      security:
+        - sessionCookie: []
+          csrfToken: []
+        - bearerAuth: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '204':
+          description: 已完成
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+  /admin/billing/packs:
+    get:
+      operationId: adminListPacks
+      tags: [Admin]
+      summary: 列出扩容包
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      responses:
+        '200':
+          description: 已完成
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { type: array, items: { $ref: '#/components/schemas/Pack' } }
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+    post:
+      operationId: adminCreatePack
+      tags: [Admin]
+      summary: 创建扩容包
+      security:
+        - sessionCookie: []
+          csrfToken: []
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Pack' }
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Pack' }
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+  /admin/billing/packs/{id}:
+    patch:
+      operationId: adminEditPack
+      tags: [Admin]
+      summary: 更新扩容包
+      security:
+        - sessionCookie: []
+          csrfToken: []
+        - bearerAuth: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Pack' }
+      responses:
+        '200':
+          description: 已完成
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Pack' }
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+    delete:
+      operationId: adminDeletePack
+      tags: [Admin]
+      summary: 删除扩容包
+      security:
+        - sessionCookie: []
+          csrfToken: []
+        - bearerAuth: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '204':
+          description: 已完成
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+  /admin/billing/orders:
+    get:
+      operationId: adminListOrders
+      tags: [Admin]
+      summary: 分页筛选订单
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      parameters:
+        - { in: query, name: user_id, schema: { type: string } }
+        - { in: query, name: status, schema: { type: string } }
+        - { in: query, name: type, schema: { type: string } }
+        - { in: query, name: product_id, schema: { type: string } }
+        - { in: query, name: q, schema: { type: string } }
+        - { in: query, name: page, schema: { type: integer } }
+        - { in: query, name: limit, schema: { type: integer } }
+        - { in: query, name: order, schema: { type: string } }
+        - { in: query, name: sort, schema: { type: string } }
+      responses:
+        '200':
+          description: 已完成
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/OrderPage' }
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+  /admin/billing/orders/{id}:
+    patch:
+      operationId: adminChangeOrder
+      tags: [Admin]
+      summary: 确认到账、取消或退款
+      security:
+        - sessionCookie: []
+          csrfToken: []
+        - bearerAuth: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChangeOrder' }
+      responses:
+        '200':
+          description: 已完成
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Order' }
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+  /admin/billing/redeem-codes:
+    get:
+      operationId: adminCodes
+      tags: [Admin]
+      summary: 查询兑换码
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      responses:
+        '200':
+          description: 已完成
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { type: array, items: { $ref: '#/components/schemas/RedeemCode' } }
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+    post:
+      operationId: generateCodes
+      tags: [Admin]
+      summary: 随机生成 1 至 500 个兑换码
+      security:
+        - sessionCookie: []
+          csrfToken: []
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/GenerateCodes' }
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { type: array, items: { $ref: '#/components/schemas/RedeemCode' } }
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+  /admin/billing/redeem-codes/{id}:
+    delete:
+      operationId: removeCode
+      tags: [Admin]
+      summary: 删除兑换码并保留已发权益
+      security:
+        - sessionCookie: []
+          csrfToken: []
+        - bearerAuth: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '204':
+          description: 已完成
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+  /auth/me/stats:
+    get:
+      operationId: myStats
+      tags: [Auth]
+      summary: 查询用量、账号和最近二十条事件
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      responses:
+        '200':
+          description: 已完成
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Stats' }
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+  /auth/tokens:
+    get:
+      operationId: listTokens
+      tags: [Auth]
+      summary: 查询个人令牌
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      responses:
+        '200':
+          description: 已完成
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { type: array, items: { $ref: '#/components/schemas/ApiToken' } }
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+    post:
+      operationId: issueToken
+      tags: [Auth]
+      summary: 创建令牌，完整值只返回一次
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateToken' }
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/IssuedToken' }
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+  /auth/tokens/{id}:
+    delete:
+      operationId: revokeToken
+      tags: [Auth]
+      summary: 吊销个人令牌
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '204':
+          description: 已完成
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+  /auth/2fa/setup:
+    post:
+      operationId: setupTotp
+      tags: [Auth]
+      summary: 生成配对密钥与 URI
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      responses:
+        '200':
+          description: 已完成
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/TotpSetup' }
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+  /auth/2fa/verify:
+    post:
+      operationId: verifyTotp
+      tags: [Auth]
+      summary: 验证并启用两步验证
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TotpVerify' }
+      responses:
+        '200':
+          description: 已完成
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/TotpState' }
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+  /auth/2fa/disable:
+    post:
+      operationId: disableTotp
+      tags: [Auth]
+      summary: 用密码或动态码关闭两步验证
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TotpDisable' }
+      responses:
+        '200':
+          description: 已完成
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/TotpState' }
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+  /webdav/accounts:
+    get:
+      operationId: listDavAccounts
+      tags: [WebDAV]
+      summary: 列出独立账号
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      responses:
+        '200':
+          description: 已完成
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { type: array, items: { $ref: '#/components/schemas/DavAccount' } }
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+    post:
+      operationId: createDavAccount
+      tags: [WebDAV]
+      summary: 创建账号并一次性返回密码
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateDav' }
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/IssuedDav' }
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+  /webdav/accounts/{id}:
+    patch:
+      operationId: editDavAccount
+      tags: [WebDAV]
+      summary: 调整账号目录和权限
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateDav' }
+      responses:
+        '200':
+          description: 已完成
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/DavAccount' }
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+    delete:
+      operationId: removeDavAccount
+      tags: [WebDAV]
+      summary: 删除账号
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '204':
+          description: 已完成
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+  /files/archive:
+    post:
+      operationId: downloadArchive
+      tags: [Files]
+      summary: 递归打包文件与目录，返回 ZIP
+      security:
+        - sessionCookie: []
+          csrfToken: []
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Archive' }
+      responses:
+        '200':
+          description: 已完成
+          content:
+            application/zip:
+              schema: { type: string, format: binary }
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+  /files/{id}/content:
+    put:
+      operationId: saveText
+      tags: [Files]
+      summary: 保存文本为新版本
+      security:
+        - sessionCookie: []
+          csrfToken: []
+        - bearerAuth: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+        - { in: header, name: If-Match, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TextContent' }
+      responses:
+        '200':
+          description: 已完成
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Node' }
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+  /files/{id}/direct-links:
+    get:
+      operationId: directLinks
+      tags: [Files]
+      summary: 文件直链列表
+      security:
+        - sessionCookie: []
+        - bearerAuth: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 已完成
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { type: array, items: { $ref: '#/components/schemas/DirectLink' } }
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+    post:
+      operationId: createLink
+      tags: [Files]
+      summary: 生成直链
+      security:
+        - sessionCookie: []
+          csrfToken: []
+        - bearerAuth: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateLink' }
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/DirectLink' }
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+  /direct-links/{id}:
+    delete:
+      operationId: revokeLink
+      tags: [Files]
+      summary: 撤销直链
+      security:
+        - sessionCookie: []
+          csrfToken: []
+        - bearerAuth: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '204':
+          description: 已完成
+        default:
+          $ref: '#/components/responses/ErrorResponse'
 components:
   securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: mp_
     sessionCookie:
       type: apiKey
       in: cookie
@@ -2005,6 +3067,396 @@ components:
       in: header
       name: X-CSRF-Token
   schemas:
+    PasswordLogin:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string }
+        password: { type: string, writeOnly: true }
+        remember_me: { type: boolean }
+        totp_code: { type: string, pattern: '^[0-9]{6}$' }
+    StorageField:
+      type: object
+      required: [key, label, type]
+      properties:
+        key: { type: string }
+        label: { type: string }
+        type: { type: string }
+        required: { type: boolean }
+        secret: { type: boolean }
+        placeholder: { type: string }
+        description: { type: string }
+        default: {}
+        options: { type: array, items: { type: string } }
+    Driver:
+      type: object
+      required:
+        [driver, name, category, description, setup_guide, oauth_supported, fields, capabilities]
+      properties:
+        driver: { type: string }
+        name: { type: string }
+        category: { type: string, enum: [local_node, object_storage, cloud_drive] }
+        description: { type: string }
+        setup_guide: { type: string }
+        oauth_supported: { type: boolean }
+        fields: { type: array, items: { $ref: '#/components/schemas/StorageField' } }
+        capabilities: { type: object, additionalProperties: { type: boolean } }
+        oci_hint: { type: string }
+    StorageAuth:
+      type: object
+      required: [driver, client_id]
+      properties:
+        driver: { type: string, enum: [google_drive, onedrive, dropbox, box, yandex_disk] }
+        client_id: { type: string }
+        client_secret: { type: string, writeOnly: true }
+        tenant_id: { type: string }
+        policy_id: { type: string }
+    StorageRedirect:
+      type: object
+      required: [authorize_url, callback_url, state]
+      properties:
+        authorize_url: { type: string }
+        callback_url: { type: string }
+        state: { type: string }
+    LoginChange:
+      type: object
+      properties:
+        enabled: { type: boolean }
+        display_name: { type: string }
+        client_id: { type: string }
+        client_secret: { type: string, writeOnly: true }
+        tenant_id: { type: string }
+    LoginProvider:
+      type: object
+      properties:
+        provider_key: { type: string, enum: [google, github, entra] }
+        display_name: { type: string }
+        protocol: { type: string }
+        enabled: { type: boolean }
+        client_id: { type: string }
+        tenant_id: { type: string }
+        redirect_uri: { type: string }
+        secret_configured: { type: boolean }
+        credentials_ready: { type: boolean }
+        available: { type: boolean }
+        connected_count: { type: integer }
+        description: { type: string }
+        purpose: { type: string }
+    OfflineRequest:
+      type: object
+      required: [url]
+      properties:
+        url: { type: string }
+        parent_id: { type: string }
+        policy_id: { type: string }
+        filename: { type: string }
+    Job:
+      type: object
+      required: [id, user_id, kind, status, stage, progress]
+      properties:
+        id: { type: string }
+        user_id: { type: string }
+        kind: { type: string }
+        status: { type: string }
+        stage: { type: string }
+        progress: { type: integer }
+        attempt: { type: integer }
+        max_attempts: { type: integer }
+        payload: { type: object }
+        result: { type: object }
+        error_code: { type: string }
+        error_message: { type: string }
+        request_id: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    Plan:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        group_id: { type: string }
+        quota_bytes: { type: string, pattern: '^[0-9]+$' }
+        monthly_price_cents: { type: integer }
+        yearly_price_cents: { type: integer }
+        benefits: {}
+        enabled: { type: boolean }
+    Pack:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        quota_bytes: { type: string, pattern: '^[0-9]+$' }
+        price_cents: { type: integer }
+        duration_days: { type: integer }
+        enabled: { type: boolean }
+    Membership:
+      type: object
+      properties:
+        plan_id: { type: string }
+        group_id: { type: string }
+        status: { type: string }
+        starts_at: { type: string, format: date-time }
+        expires_at: { type: [string, 'null'], format: date-time }
+        auto_renew: { type: boolean }
+        extra_quota_bytes: { type: string, pattern: '^[0-9]+$' }
+        quota_limit_bytes: { type: string, pattern: '^[0-9]+$' }
+        quota_used_bytes: { type: string, pattern: '^[0-9]+$' }
+        quota_reserved_bytes: { type: string, pattern: '^[0-9]+$' }
+    Catalog:
+      type: object
+      required: [plans, packs, membership]
+      properties:
+        plans: { type: array, items: { $ref: '#/components/schemas/Plan' } }
+        packs: { type: array, items: { $ref: '#/components/schemas/Pack' } }
+        membership: { $ref: '#/components/schemas/Membership' }
+    CreateOrder:
+      type: object
+      required: [type, product_id, cycle]
+      properties:
+        type: { type: string, enum: [plan, pack] }
+        product_id: { type: string }
+        cycle: { type: string, enum: [monthly, yearly, once] }
+    Order:
+      type: object
+      properties:
+        id: { type: string }
+        order_no: { type: string }
+        user_id: { type: string }
+        type: { type: string, enum: [plan, pack] }
+        product_id: { type: string }
+        product_name: { type: string }
+        cycle: { type: string, enum: [monthly, yearly, once] }
+        amount_cents: { type: integer }
+        status: { type: string, enum: [pending, paid, canceled, refunded] }
+        payment_method: { type: string }
+        created_at: { type: string, format: date-time }
+        paid_at: { type: [string, 'null'], format: date-time }
+        expires_at: { type: [string, 'null'], format: date-time }
+    OrderPage:
+      type: object
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/Order' } }
+        page: { type: integer }
+        limit: { type: integer }
+        total: { type: integer }
+        total_pages: { type: integer }
+    ChangeOrder:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [paid, canceled, refunded] }
+        payment_method: { type: string }
+    Redeem:
+      type: object
+      required: [code]
+      properties:
+        code: { type: string, writeOnly: true }
+    GenerateCodes:
+      type: object
+      required: [type]
+      properties:
+        type: { type: string, enum: [plan, pack, quota] }
+        target_id: { type: string }
+        quota_bytes: { type: string, pattern: '^[0-9]+$' }
+        duration_days: { type: integer }
+        max_uses: { type: integer }
+        expires_at: { type: [string, 'null'], format: date-time }
+        enabled: { type: boolean }
+        count: { type: integer }
+    RedeemCode:
+      type: object
+      properties:
+        type: { type: string, enum: [plan, pack, quota] }
+        target_id: { type: string }
+        quota_bytes: { type: string, pattern: '^[0-9]+$' }
+        duration_days: { type: integer }
+        max_uses: { type: integer }
+        expires_at: { type: [string, 'null'], format: date-time }
+        enabled: { type: boolean }
+        id: { type: string }
+        code: { type: string }
+        used_count: { type: integer }
+        created_at: { type: string, format: date-time }
+    CreateToken:
+      type: object
+      required: [name, scope]
+      properties:
+        name: { type: string }
+        scope: { type: string, enum: [read, write] }
+        expires_at: { type: [string, 'null'], format: date-time }
+    ApiToken:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        scope: { type: string, enum: [read, write] }
+        token_prefix: { type: string }
+        expires_at: { type: [string, 'null'], format: date-time }
+        last_used_at: { type: [string, 'null'], format: date-time }
+        revoked_at: { type: [string, 'null'], format: date-time }
+        created_at: { type: string, format: date-time }
+    IssuedToken:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        scope: { type: string, enum: [read, write] }
+        token_prefix: { type: string }
+        expires_at: { type: [string, 'null'], format: date-time }
+        token: { type: string, readOnly: true, description: 仅创建时返回 }
+        created_at: { type: string, format: date-time }
+    TotpSetup:
+      type: object
+      properties:
+        secret: { type: string, readOnly: true, description: 仅创建时返回 }
+        otpauth_uri: { type: string, readOnly: true, description: 仅创建时返回 }
+    TotpVerify:
+      type: object
+      properties:
+        code: { type: string, pattern: '^[0-9]{6}$' }
+        totp_code: { type: string, pattern: '^[0-9]{6}$' }
+    TotpDisable:
+      type: object
+      properties:
+        code: { type: string, pattern: '^[0-9]{6}$' }
+        totp_code: { type: string, pattern: '^[0-9]{6}$' }
+        password: { type: string, writeOnly: true }
+    TotpState:
+      type: object
+      properties:
+        two_fa_enabled: { type: boolean }
+    Usage:
+      type: object
+      properties:
+        count: { type: integer }
+        size_bytes: { type: string, pattern: '^[0-9]+$' }
+    FileStats:
+      type: object
+      properties:
+        image: { $ref: '#/components/schemas/Usage' }
+        doc: { $ref: '#/components/schemas/Usage' }
+        video: { $ref: '#/components/schemas/Usage' }
+        audio: { $ref: '#/components/schemas/Usage' }
+        archive: { $ref: '#/components/schemas/Usage' }
+        code: { $ref: '#/components/schemas/Usage' }
+        other: { $ref: '#/components/schemas/Usage' }
+    PolicyUsage:
+      type: object
+      properties:
+        policy_id: { type: string }
+        size_bytes: { type: string, pattern: '^[0-9]+$' }
+    Activity:
+      type: object
+      properties:
+        id: { type: string }
+        action: { type: string }
+        level: { type: string }
+        occurred_at: { type: string, format: date-time }
+        target_type: { type: string }
+        target_id: { type: string }
+        error_code: { type: string }
+    Stats:
+      type: object
+      properties:
+        file_types: { $ref: '#/components/schemas/FileStats' }
+        policies: { type: array, items: { $ref: '#/components/schemas/PolicyUsage' } }
+        share_count: { type: integer }
+        trash_count: { type: integer }
+        api_token_count: { type: integer }
+        webdav_account_count: { type: integer }
+        recent_events: { type: array, items: { $ref: '#/components/schemas/Activity' } }
+    CreateDav:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string }
+        root_path: { type: string }
+        read_only: { type: boolean }
+        enabled: { type: boolean }
+        username: { type: string }
+        password: { type: string, writeOnly: true }
+    UpdateDav:
+      type: object
+      properties:
+        name: { type: string }
+        root_path: { type: string }
+        read_only: { type: boolean }
+        enabled: { type: boolean }
+    DavAccount:
+      type: object
+      properties:
+        name: { type: string }
+        root_path: { type: string }
+        read_only: { type: boolean }
+        enabled: { type: boolean }
+        id: { type: string }
+        username: { type: string }
+        last_used_at: { type: [string, 'null'], format: date-time }
+        created_at: { type: string, format: date-time }
+    IssuedDav:
+      type: object
+      properties:
+        name: { type: string }
+        root_path: { type: string }
+        read_only: { type: boolean }
+        enabled: { type: boolean }
+        id: { type: string }
+        username: { type: string }
+        last_used_at: { type: [string, 'null'], format: date-time }
+        created_at: { type: string, format: date-time }
+        password: { type: string, readOnly: true, description: 仅创建时返回 }
+    Archive:
+      type: object
+      required: [node_ids]
+      properties:
+        node_ids: { type: array, items: { type: string } }
+        filename: { type: string }
+    TextContent:
+      type: object
+      required: [content]
+      properties:
+        content: { type: string }
+    Node:
+      type: object
+      properties:
+        id: { type: string }
+        parent_id: { type: string }
+        display_name: { type: string }
+        kind: { type: string }
+        file_type: { type: string }
+        media_kind: { type: string }
+        version: { type: integer }
+        policy_id: { type: string }
+        policy_name: { type: string }
+        size_bytes: { type: string, pattern: '^[0-9]+$' }
+        sha256: { type: string }
+        etag: { type: string }
+        mime_type: { type: string }
+        tags: { type: array, items: { type: string } }
+        custom_meta: { type: object }
+        starred: { type: boolean }
+        locked: { type: boolean }
+        folder_color: { type: string }
+        folder_emoji: { type: string }
+        deleted_at: { type: [string, 'null'], format: date-time }
+        purge_at: { type: [string, 'null'], format: date-time }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    CreateLink:
+      type: object
+      properties:
+        max_downloads: { type: integer }
+        expires_at: { type: [string, 'null'], format: date-time }
+    DirectLink:
+      type: object
+      properties:
+        id: { type: string }
+        node_id: { type: string }
+        url: { type: string }
+        downloads: { type: integer }
+        max_downloads: { type: integer }
+        expires_at: { type: [string, 'null'], format: date-time }
+        created_at: { type: string, format: date-time }
     PreferencePatch:
       type: object
       description: 按键合并，仅提交需要变更的偏好。
@@ -2037,6 +3489,7 @@ components:
         name: { type: string, minLength: 1, maxLength: 120 }
         bio: { type: string }
         avatar_bg: { type: string }
+        avatar_text: { type: string, minLength: 1, maxLength: 4 }
         preferences: { $ref: '#/components/schemas/PreferencePatch' }
         current_password: { type: string, writeOnly: true }
         new_password: { type: string, minLength: 8, writeOnly: true }
@@ -2314,7 +3767,25 @@ components:
         driver:
           {
             type: string,
-            enum: [local, s3, oss, cos, obs, r2, b2, qiniu, upyun, remote, webdav, onedrive],
+            enum:
+              [
+                local,
+                s3,
+                oss,
+                cos,
+                obs,
+                r2,
+                b2,
+                qiniu,
+                upyun,
+                remote,
+                webdav,
+                onedrive,
+                google_drive,
+                dropbox,
+                box,
+                yandex_disk,
+              ],
           }
         region: { type: string }
         endpoint: { type: string }
@@ -2342,7 +3813,25 @@ components:
         driver:
           {
             type: string,
-            enum: [local, s3, oss, cos, obs, r2, b2, qiniu, upyun, remote, webdav, onedrive],
+            enum:
+              [
+                local,
+                s3,
+                oss,
+                cos,
+                obs,
+                r2,
+                b2,
+                qiniu,
+                upyun,
+                remote,
+                webdav,
+                onedrive,
+                google_drive,
+                dropbox,
+                box,
+                yandex_disk,
+              ],
           }
         region: { type: string }
         endpoint: { type: string }
@@ -2364,6 +3853,8 @@ components:
         capabilities: { type: object, additionalProperties: { type: boolean } }
         options: { type: object }
         secret_ref: { type: string, writeOnly: true }
+        group_ids: { type: array, items: { type: string } }
+        oauth_ticket: { type: string, writeOnly: true }
     UpdatePolicy:
       type: object
       description: options 按键合并，省略密钥保留原值。设为默认时自动切换旧默认。
@@ -2375,7 +3866,25 @@ components:
         driver:
           {
             type: string,
-            enum: [local, s3, oss, cos, obs, r2, b2, qiniu, upyun, remote, webdav, onedrive],
+            enum:
+              [
+                local,
+                s3,
+                oss,
+                cos,
+                obs,
+                r2,
+                b2,
+                qiniu,
+                upyun,
+                remote,
+                webdav,
+                onedrive,
+                google_drive,
+                dropbox,
+                box,
+                yandex_disk,
+              ],
           }
         region: { type: string }
         endpoint: { type: string }
@@ -2397,6 +3906,8 @@ components:
         capabilities: { type: object, additionalProperties: { type: boolean } }
         options: { type: object }
         secret_ref: { type: string, writeOnly: true }
+        group_ids: { type: array, items: { type: string } }
+        oauth_ticket: { type: string, writeOnly: true }
     Probe:
       type: object
       required: [policy_id, driver, healthy, latency_ms, message, checked_at]
@@ -2651,6 +4162,12 @@ components:
         trash_retention_days: { type: integer, minimum: 0, maximum: 36500 }
         public_share_enabled: { type: boolean }
         drive_enabled: { type: boolean }
+        billing_enabled: { type: boolean }
+        download_enabled: { type: boolean }
+        offline_max_size_bytes: { type: string, pattern: '^[0-9]+$' }
+        aria2_enabled: { type: boolean }
+        aria2_rpc_url: { type: string }
+        aria2_secret_configured: { type: boolean }
         offline_enabled: { type: boolean }
     UpdateSettings:
       type: object
@@ -2677,6 +4194,12 @@ components:
         trash_retention_days: { type: integer, minimum: 0, maximum: 36500 }
         public_share_enabled: { type: boolean }
         drive_enabled: { type: boolean }
+        billing_enabled: { type: boolean }
+        download_enabled: { type: boolean }
+        offline_max_size_bytes: { type: string, pattern: '^[0-9]+$' }
+        aria2_enabled: { type: boolean }
+        aria2_rpc_url: { type: string }
+        aria2_rpc_secret: { type: string, writeOnly: true }
         offline_enabled: { type: boolean }
     Provider:
       type: object
@@ -3009,6 +4532,7 @@ components:
               type: string
               enum:
                 - INVALID_ARGUMENT
+                - MFA_REQUIRED
                 - SESSION_EXPIRED
                 - PERMISSION_DENIED
                 - RESOURCE_NOT_FOUND

@@ -53,6 +53,7 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 		}
 		return s.authSvc.RequireAuth(s.authSvc.RequireRole(domain.RoleAdmin)(s.authSvc.RequireCSRF(h)))
 	}
+	s.registerBilling(mux, secure)
 	mux.Handle("GET /api/v1/admin/overview", secure(respond(200, s.overview)))
 	mux.Handle("GET /api/v1/admin/users", secure(respond(200, s.listUsers)))
 	mux.Handle("POST /api/v1/admin/users", secure(respond(201, s.createUser)))
@@ -65,6 +66,9 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/admin/groups", secure(respond(201, s.createGroup)))
 	mux.Handle("PATCH /api/v1/admin/groups/{id}", secure(respond(200, s.updateGroup)))
 	mux.Handle("DELETE /api/v1/admin/groups/{id}", secure(respond(204, s.deleteGroup)))
+	mux.Handle("POST /api/v1/admin/policies/test", secure(respond(200, s.testDraft)))
+	mux.Handle("POST /api/v1/admin/policies/oauth/start", secure(respond(200, s.startStorage)))
+	mux.Handle("GET /oauth/admin/storage/{driver}/callback", secure(s.storageCallback))
 	mux.Handle("GET /api/v1/admin/policies", secure(respond(200, s.listPolicies)))
 	mux.Handle("POST /api/v1/admin/policies", secure(respond(201, s.createPolicy)))
 	mux.Handle("PATCH /api/v1/admin/policies/{id}", secure(respond(200, s.updatePolicy)))
@@ -82,6 +86,8 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/admin/trash/{id}/restore", secure(respond(200, s.restoreTrash)))
 	mux.Handle("DELETE /api/v1/admin/trash/{id}", secure(respond(204, s.purgeTrash)))
 	mux.Handle("POST /api/v1/admin/trash/purge-expired", secure(respond(200, s.purgeExpired)))
+	mux.Handle("GET /api/v1/admin/settings/oauth-login", secure(respond(200, s.logins)))
+	mux.Handle("PATCH /api/v1/admin/settings/oauth-login/{provider_key}", secure(respond(200, s.changeLogin)))
 	mux.Handle("GET /api/v1/admin/settings", secure(respond(200, s.getSettings)))
 	mux.Handle("PATCH /api/v1/admin/settings", secure(respond(200, s.updateSettings)))
 	mux.Handle("GET /api/v1/admin/oauth-providers", secure(respond(200, s.listProviders)))

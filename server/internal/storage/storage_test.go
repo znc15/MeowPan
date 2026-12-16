@@ -1245,7 +1245,7 @@ func TestRegistryPoliciesAndDrivers(t *testing.T) {
 	}
 }
 
-// --- Cloudreve 12-driver matrix tests ---
+// --- Cloudreve 16-driver matrix tests ---
 
 func writeMockRange(w http.ResponseWriter, r *http.Request, data []byte) {
 	rangeHeader := strings.TrimSpace(r.Header.Get("Range"))
@@ -1291,14 +1291,14 @@ func writeMockRange(w http.ResponseWriter, r *http.Request, data []byte) {
 	_, _ = w.Write(partial)
 }
 
-func TestDriverCatalogHasAllTwelveDrivers(t *testing.T) {
+func TestDriverCatalogHasAllSixteenDrivers(t *testing.T) {
 	catalog := DriverCatalog()
-	if len(catalog) != 12 {
-		t.Fatalf("DriverCatalog len = %d, want 12", len(catalog))
+	if len(catalog) != 16 {
+		t.Fatalf("DriverCatalog len = %d, want 16", len(catalog))
 	}
 	byDriver := map[string]DriverCatalogItem{}
 	for _, item := range catalog {
-		if item.Driver == "" || item.Name == "" || item.Description == "" || item.Category == "" {
+		if item.SetupGuide == "" || item.Driver == "" || item.Name == "" || item.Description == "" || item.Category == "" {
 			t.Fatalf("incomplete catalog item: %+v", item)
 		}
 		if len(item.Fields) == 0 || len(item.Capabilities) == 0 {
@@ -1306,7 +1306,7 @@ func TestDriverCatalogHasAllTwelveDrivers(t *testing.T) {
 		}
 		byDriver[item.Driver] = item
 	}
-	want := []string{"local", "s3", "oss", "cos", "obs", "r2", "b2", "qiniu", "upyun", "remote", "webdav", "onedrive"}
+	want := []string{"local", "s3", "oss", "cos", "obs", "r2", "b2", "qiniu", "upyun", "remote", "webdav", "onedrive", "google_drive", "dropbox", "box", "yandex_disk"}
 	for _, driver := range want {
 		item, ok := byDriver[driver]
 		if !ok {
@@ -1316,7 +1316,7 @@ func TestDriverCatalogHasAllTwelveDrivers(t *testing.T) {
 			t.Fatalf("IsSupportedDriver(%q) = false", driver)
 		}
 		switch item.Category {
-		case DriverCategoryLocal, DriverCategoryS3Compatible, DriverCategoryCloudNative, DriverCategoryRemote:
+		case DriverCategoryLocal, DriverCategoryS3Compatible, DriverCategoryCloudNative:
 		default:
 			t.Fatalf("driver %s has invalid category %q", driver, item.Category)
 		}
@@ -1522,7 +1522,7 @@ func TestRegistryResolvesPresetsAndNativeDrivers(t *testing.T) {
 		}
 	}
 
-	// GET /api/v1/storage/drivers route requires auth and returns all 12 drivers.
+	// GET /api/v1/storage/drivers route requires auth and returns all 16 drivers.
 	auth := &fakeAuthService{}
 	mux := http.NewServeMux()
 	reg.RegisterRoutes(mux, auth)
@@ -1540,8 +1540,8 @@ func TestRegistryResolvesPresetsAndNativeDrivers(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &driversEnv); err != nil {
 		t.Fatalf("decode drivers response: %v", err)
 	}
-	if len(driversEnv.Data) != 12 {
-		t.Fatalf("GET /storage/drivers data len = %d, want 12", len(driversEnv.Data))
+	if len(driversEnv.Data) != 16 {
+		t.Fatalf("GET /storage/drivers data len = %d, want 16", len(driversEnv.Data))
 	}
 }
 

@@ -783,6 +783,7 @@ func TestCSRFProfilePasswordChangeAndRoles(t *testing.T) {
 		"name":        "Franklin",
 		"bio":         "hello",
 		"avatar_bg":   "#146C2E",
+		"avatar_text": "FK",
 		"preferences": map[string]any{"theme": "dark", "compact": true},
 	}, []*http.Cookie{user.cookie}, map[string]string{
 		"X-CSRF-Token": user.csrf,
@@ -790,7 +791,7 @@ func TestCSRFProfilePasswordChangeAndRoles(t *testing.T) {
 	})
 	requireStatus(t, goodPatch, http.StatusOK)
 	updated := dataMap(t, goodPatch)
-	if updated["name"] != "Franklin" || updated["bio"] != "hello" || updated["avatar_bg"] != "#146C2E" {
+	if updated["name"] != "Franklin" || updated["bio"] != "hello" || updated["avatar_bg"] != "#146C2E" || updated["avatar_text"] != "FK" {
 		t.Fatalf("profile not updated: %v", updated)
 	}
 	prefs, ok := updated["preferences"].(map[string]any)
@@ -801,6 +802,10 @@ func TestCSRFProfilePasswordChangeAndRoles(t *testing.T) {
 	requireStatus(t, unknownField, http.StatusBadRequest)
 	requireErrorCode(t, unknownField, domain.CodeInvalidArgument)
 
+	for _, body := range []map[string]any{{}, {"current_password": "wrong", "new_password": "newpassword123"}} {
+		bad := doRequest(t, env.mux, "POST", "/api/v1/auth/change-password", body, []*http.Cookie{user.cookie}, map[string]string{"X-CSRF-Token": user.csrf})
+		requireStatus(t, bad, http.StatusBadRequest)
+	}
 	// Role middleware.
 	env.mux.Handle("GET /test-admin", env.svc.RequireAuth(env.svc.RequireRole(domain.RoleAdmin)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -864,6 +869,14 @@ func TestCSRFProfilePasswordChangeAndRoles(t *testing.T) {
 	requireStatus(t, oldLogin, http.StatusUnauthorized)
 	newLogin, _ := login(t, env, "frank@example.com", "newpassword123", false)
 	requireStatus(t, newLogin, http.StatusOK)
+
+	changedAgain := doRequest(t, env.mux, http.MethodPost, "/api/v1/auth/change-password", map[string]any{
+		"current_password": "newpassword123",
+		"new_password":     "thirdpassword456",
+	}, []*http.Cookie{user.cookie}, map[string]string{"X-CSRF-Token": user.csrf})
+	requireStatus(t, changedAgain, http.StatusOK)
+	afterPost, _ := login(t, env, "frank@example.com", "thirdpassword456", false)
+	requireStatus(t, afterPost, http.StatusOK)
 
 	var auditCount int
 	if err := env.database.QueryRow(ctx, `SELECT COUNT(*) FROM audit_logs WHERE action = 'auth.password_change' AND actor_id = ?`, user.id).Scan(&auditCount); err != nil {
