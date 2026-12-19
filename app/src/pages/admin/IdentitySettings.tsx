@@ -2,8 +2,9 @@ import { useState } from 'react';
 import { requestData, type OAuthLogin } from '../../lib/api';
 import { useApp } from '../../lib/store';
 import { CopyValue } from '../../components/ui/Common';
+import Pagination, { usePagination } from '../../components/ui/Pagination';
 import { useResource, value } from './data';
-import { Area, Check, Choice, Editor, Input } from './forms';
+import { Area, Check, Choice, Editor, Input, PagedFields } from './forms';
 import { Badge, Resource } from './ui';
 
 const domainPath = '/api/v1/admin/settings/registration-domains';
@@ -109,6 +110,7 @@ export function IdentityInstances({
   reload: () => void;
 }) {
   const [edit, setEdit] = useState<{ kind: Kind; initial?: Instance }>();
+  const list = usePagination(items);
   return (
     <section className="adm-panel adm-box">
       <div className="adm-row">
@@ -121,7 +123,7 @@ export function IdentityInstances({
           ),
         )}
       </div>
-      {items.map((p) => (
+      {list.items.map((p) => (
         <div className="adm-row mp-hairline-t pt-3" key={p.provider_key}>
           <div className="mr-auto min-w-0 break-all">
             <h3>{p.display_name}</h3>
@@ -140,6 +142,7 @@ export function IdentityInstances({
           </button>
         </div>
       ))}
+      <Pagination page={list.page} pages={list.pages} total={list.total} onChange={list.setPage} />
       {edit && (
         <InstanceEditor
           {...edit}
@@ -314,24 +317,26 @@ function InstanceEditor({
           >
             添加映射
           </button>
-          {rules.map((r) => (
-            <div key={r.id} className="wide grid items-end gap-3 sm:grid-cols-[1fr_1fr_auto]">
-              <Input label="外部组标识" name={'value_' + r.id} defaultValue={r.value} required />
-              <Choice
-                label="本地用户组"
-                name={'group_' + r.id}
-                items={groups}
-                initial={r.group_id || 'grp-user'}
-              />
-              <button
-                type="button"
-                className="adm-secondary"
-                onClick={() => change(rules.filter((a) => a.id !== r.id))}
-              >
-                移除
-              </button>
-            </div>
-          ))}
+          <PagedFields>
+            {rules.map((r) => (
+              <div key={r.id} className="wide grid items-end gap-3 sm:grid-cols-[1fr_1fr_auto]">
+                <Input label="外部组标识" name={'value_' + r.id} defaultValue={r.value} required />
+                <Choice
+                  label="本地用户组"
+                  name={'group_' + r.id}
+                  items={groups}
+                  initial={r.group_id || 'grp-user'}
+                />
+                <button
+                  type="button"
+                  className="adm-secondary"
+                  onClick={() => change(rules.filter((a) => a.id !== r.id))}
+                >
+                  移除
+                </button>
+              </div>
+            ))}
+          </PagedFields>
         </>
       )}
       <Check label="允许登录与绑定" name="enabled" initial={p?.enabled ?? false} />

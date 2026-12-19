@@ -1,5 +1,6 @@
 import { Fragment, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
+import Pagination from '../../components/ui/Pagination';
 import {
   apiUrl,
   query,
@@ -182,24 +183,42 @@ function Events({
   params: Query;
   reload: () => void;
 }) {
-  const [items, setItems] = useState(first.data);
-  const [page, setPage] = useState(first.page);
+  const [pages, setPages] = useState([first.data]);
+  const [page, setPage] = useState(1);
+  const [cursor, setCursor] = useState(first.page.has_more ? first.page.next_cursor : null);
   const [detail, setDetail] = useState('');
   const { run, busy, error } = useAction();
-  const more = () =>
+  function changePage(n: number) {
+    setDetail('');
+    if (n <= pages.length) {
+      setPage(n);
+      return;
+    }
     void run(async () => {
-      const res = await admin.listAuditLogs({ ...params, cursor: page.next_cursor ?? undefined });
-      // Each audit read writes an event, so consecutive cursor pages may overlap.
-      setItems((old) => {
-        const seen = new Set(old.map((event) => event.id));
-        return [...old, ...res.data.filter((event) => !seen.has(event.id))];
-      });
-      setPage(res.page);
+      // Older offset cursors can repeat items when the audit log grows.
+      const seen = new Set(pages.flat().map((event) => event.id));
+      let next = cursor;
+      while (next) {
+        const res = await admin.listAuditLogs({ ...params, cursor: next });
+        next = res.page.has_more ? res.page.next_cursor : null;
+        const rows = res.data.filter((event) => !seen.has(event.id));
+        if (rows.length) {
+          setPages([...pages, rows]);
+          setPage(n);
+          break;
+        }
+      }
+      setCursor(next);
     }, '');
+  }
+  const items = pages[page - 1];
   if (!items.length) return <Empty />;
   return (
     <>
-      <Table head={['时间', '级别', '服务 / 后端', '操作', '耗时', 'Request ID', '详情']}>
+      <Table
+        page={page}
+        head={['时间', '级别', '服务 / 后端', '操作', '耗时', 'Request ID', '详情']}
+      >
         {items.map((e) => (
           <Fragment key={e.id}>
             <tr>
@@ -255,14 +274,13 @@ function Events({
           </Fragment>
         ))}
       </Table>
-      <ErrorBar message={error} retry={reload} />
-      {page.has_more && (
-        <div className="adm-tools justify-center">
-          <button className="adm-secondary" onClick={more} disabled={busy}>
-            {busy ? '加载中…' : '加载更多'}
-          </button>
-        </div>
-      )}
+      {page === pages.length && <ErrorBar message={error} retry={reload} />}
+      <Pagination
+        page={page}
+        pages={pages.length + (cursor ? 1 : 0)}
+        onChange={changePage}
+        disabled={busy}
+      />
     </>
   );
 }

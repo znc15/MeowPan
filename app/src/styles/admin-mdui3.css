@@ -757,6 +757,7 @@
 }
 .adm-pager {
   justify-content: flex-end;
+  flex-wrap: wrap;
   padding: 12px 18px;
   color: var(--muted);
   font-size: 12px;
@@ -766,6 +767,13 @@
 }
 .adm-pager .mp-select {
   height: 34px;
+}
+.adm-pager .mp-pagination {
+  container-type: normal;
+  width: auto;
+  max-width: 100%;
+  justify-content: flex-end;
+  padding-block: 0;
 }
 .adm-dialog,
 .adm-drawer {
@@ -798,6 +806,9 @@
   top: 0;
   z-index: 1;
   padding: 14px 20px;
+}
+.adm-dialog {
+  scroll-padding-block: 70px;
 }
 .adm-dialog-body {
   padding: 24px;
@@ -865,6 +876,25 @@
 .adm-detail dt {
   color: var(--muted);
 }
+.adm-order-detail {
+  align-items: center;
+  row-gap: 14px;
+  margin: 0;
+  font-size: 14px;
+}
+.adm-order-detail dd {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  overflow-wrap: anywhere;
+}
+.adm-order-detail dd span {
+  flex: 1 1 180px;
+}
+.adm-order-detail .mp-text {
+  font-size: 12px;
+}
 .adm-detail pre {
   white-space: pre-wrap;
 }
@@ -921,26 +951,6 @@
 .adm-code {
   font-size: 24px;
   color: var(--ink);
-}
-.adm-skeleton {
-  padding: 32px;
-  width: 100%;
-  display: grid;
-  gap: 16px;
-}
-.adm-gate .adm-skeleton {
-  max-width: 650px;
-}
-.adm-skeleton i {
-  height: 32px;
-  background: var(--md-surface-container-high);
-  border-radius: var(--md-radius-inner);
-}
-.adm-skeleton i:first-child {
-  width: 60%;
-}
-.adm-skeleton i:last-child {
-  height: 125px;
 }
 @media (min-width: 1500px) {
   .adm-table th,
@@ -1054,8 +1064,12 @@
   }
   .adm-pager {
     padding: 10px;
-    gap: 4px;
-    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .adm-pager .mp-pagination {
+    container-type: inline-size;
+    width: 100%;
+    justify-content: center;
   }
   .adm-stats button,
   .adm-metrics,

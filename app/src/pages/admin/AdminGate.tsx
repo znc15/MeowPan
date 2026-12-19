@@ -1,16 +1,13 @@
 import { ShieldX, ArrowLeft } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useApp } from '../../lib/store';
+import Spinner from '../../components/ui/Spinner';
 import ThemeButton from '../../components/ui/ThemeButton';
 
 export function AdminSkeleton() {
   return (
-    <main className="adm adm-gate" aria-busy="true" aria-label="正在加载">
-      <div className="adm-skeleton">
-        <i />
-        <i />
-        <i />
-      </div>
+    <main className="adm adm-gate">
+      <Spinner />
     </main>
   );
 }

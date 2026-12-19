@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import {
   HardDrive,
   Plus,
@@ -22,7 +22,8 @@ import {
 } from '../../lib/api';
 import { useApp } from '../../lib/store';
 import { admin, when, useResource, value, useAction } from './data';
-import { Field, Input, Size, normalizeBytes } from './forms';
+import { Field, Input, PagedFields, Size, normalizeBytes } from './forms';
+import Pagination, { usePagination } from '../../components/ui/Pagination';
 import Select from '../../components/ui/Select';
 import { CopyValue } from '../../components/ui/Common';
 import { bytes } from './data';
@@ -63,7 +64,7 @@ export default function Storages() {
     void refreshBootstrap();
   };
   return (
-    <Resource source={source}>
+    <Resource source={source} keepPrevious>
       {([list, drivers, groups]) =>
         batches ? (
           <PolicyBatches
@@ -97,8 +98,8 @@ export default function Storages() {
                 迁移与导入
               </button>
             </div>
-            <div className="adm-grid">
-              {list.map((p) => (
+            <PolicyGrid items={list}>
+              {(p) => (
                 <article key={p.id} className="adm-panel adm-box">
                   <div className="adm-row">
                     <DriverMark driver={p.driver} />
@@ -153,13 +154,28 @@ export default function Storages() {
                     )}
                   </div>
                 </article>
-              ))}
-            </div>
+              )}
+            </PolicyGrid>
             {!list.length && <Empty />}
           </>
         )
       }
     </Resource>
+  );
+}
+function PolicyGrid({
+  items,
+  children,
+}: {
+  items: AdminPolicy[];
+  children: (item: AdminPolicy) => ReactNode;
+}) {
+  const list = usePagination(items);
+  return (
+    <>
+      <div className="adm-grid">{list.items.map(children)}</div>
+      <Pagination page={list.page} pages={list.pages} total={list.total} onChange={list.setPage} />
+    </>
   );
 }
 function ConnectionStatus({ result }: { result: ProbeResultDTO }) {
@@ -747,21 +763,23 @@ function Wizard({
               </label>
               <h3 className="wide mp-hairline-t pt-4">设为以下用户组的默认策略</h3>
               <div className="adm-row wide">
-                {groups.map((g) => (
-                  <label className="adm-check md-container-low rounded-xl p-3" key={g.id}>
-                    <input
-                      className="md-checkbox"
-                      type="checkbox"
-                      name="group"
-                      value={g.id}
-                      defaultChecked={
-                        settings.group_ids?.includes(g.id) || policy?.id === g.default_policy_id
-                      }
-                      disabled={!enabled || policy?.id === g.default_policy_id}
-                    />
-                    {g.name}
-                  </label>
-                ))}
+                <PagedFields>
+                  {groups.map((g) => (
+                    <label className="adm-check md-container-low rounded-xl p-3" key={g.id}>
+                      <input
+                        className="md-checkbox"
+                        type="checkbox"
+                        name="group"
+                        value={g.id}
+                        defaultChecked={
+                          settings.group_ids?.includes(g.id) || policy?.id === g.default_policy_id
+                        }
+                        disabled={!enabled || policy?.id === g.default_policy_id}
+                      />
+                      {g.name}
+                    </label>
+                  ))}
+                </PagedFields>
               </div>
             </div>
           )}

@@ -4,8 +4,8 @@ import type { AdminGroup, AdminPolicy } from '../../lib/api';
 import Select from '../../components/ui/Select';
 import { useApp } from '../../lib/store';
 import { admin, bytes, changed, useResource, value } from './data';
-import { Check, Field, Editor, Input, Size } from './forms';
-import { Action, Badge, Empty, Resource, Table } from './ui';
+import { Check, Field, Editor, Input, PagedFields, Size } from './forms';
+import { Action, Badge, Empty, PagedTable, Resource } from './ui';
 
 type RoutedGroup = AdminGroup & {
   policy_ids: string[];
@@ -47,47 +47,49 @@ function PolicyFields({
   return (
     <>
       <h3 className="wide mp-hairline-t pt-4">可用存储</h3>
-      {shown.map((p) => (
-        <div key={p.id} className="wide flex items-center gap-3">
-          <label className="adm-check min-w-0 flex-1">
-            <input
-              type="checkbox"
-              className="md-checkbox"
-              checked={selected.includes(p.id)}
-              disabled={primary === p.id}
-              onChange={(e) =>
-                select(
-                  e.target.checked ? [...selected, p.id] : selected.filter((id) => id !== p.id),
-                )
-              }
-            />
-            <span className="truncate">
-              {p.label}
-              {p.region ? ' / ' + p.region : ''}
-              {!p.enabled && ' / 已停用'}
-            </span>
-          </label>
-          {selected.includes(p.id) && <input type="hidden" name="policy_ids" value={p.id} />}
-          {balance && selected.includes(p.id) && (
-            <div className="w-28">
-              <Input
-                label="权重"
-                aria-label={p.label + '权重'}
-                type="number"
-                min={0}
-                max={10000}
-                step={1}
-                required
-                name={'weight:' + p.id}
-                defaultValue={
-                  group?.balance_weights[p.id] ??
-                  (group && Object.keys(group.balance_weights).length ? 0 : 1)
+      <PagedFields>
+        {shown.map((p) => (
+          <div key={p.id} className="wide flex items-center gap-3">
+            <label className="adm-check min-w-0 flex-1">
+              <input
+                type="checkbox"
+                className="md-checkbox"
+                checked={selected.includes(p.id)}
+                disabled={primary === p.id}
+                onChange={(e) =>
+                  select(
+                    e.target.checked ? [...selected, p.id] : selected.filter((id) => id !== p.id),
+                  )
                 }
               />
-            </div>
-          )}
-        </div>
-      ))}
+              <span className="truncate">
+                {p.label}
+                {p.region ? ' / ' + p.region : ''}
+                {!p.enabled && ' / 已停用'}
+              </span>
+            </label>
+            {selected.includes(p.id) && <input type="hidden" name="policy_ids" value={p.id} />}
+            {balance && selected.includes(p.id) && (
+              <div className="w-28">
+                <Input
+                  label="权重"
+                  aria-label={p.label + '权重'}
+                  type="number"
+                  min={0}
+                  max={10000}
+                  step={1}
+                  required
+                  name={'weight:' + p.id}
+                  defaultValue={
+                    group?.balance_weights[p.id] ??
+                    (group && Object.keys(group.balance_weights).length ? 0 : 1)
+                  }
+                />
+              </div>
+            )}
+          </div>
+        ))}
+      </PagedFields>
       <Field label="默认存储" name="default_policy_id">
         <Select
           name="default_policy_id"
@@ -129,7 +131,7 @@ export default function Groups() {
     void refreshBootstrap();
   };
   return (
-    <Resource source={source}>
+    <Resource source={source} keepPrevious>
       {([groups, policies, settings]) => (
         <>
           <div className="adm-actions">
@@ -140,7 +142,8 @@ export default function Groups() {
           </div>
           <div className="adm-panel">
             {groups.length ? (
-              <Table
+              <PagedTable
+                items={groups}
                 head={[
                   '用户组',
                   '成员',
@@ -152,7 +155,7 @@ export default function Groups() {
                   '操作',
                 ]}
               >
-                {groups.map((g) => (
+                {(g) => (
                   <tr key={g.id}>
                     <td>
                       <strong>{g.name}</strong>
@@ -197,8 +200,8 @@ export default function Groups() {
                       </div>
                     </td>
                   </tr>
-                ))}
-              </Table>
+                )}
+              </PagedTable>
             ) : (
               <Empty />
             )}

@@ -2,8 +2,8 @@ import { useState } from 'react';
 import { Plus } from 'lucide-react';
 import { requestData, requestRaw, type AdminGroup } from '../../lib/api';
 import Picker from '../../components/ui/Select';
-import { Check, Editor, Input, Field } from './forms';
-import { Resource, Empty } from './ui';
+import { Check, Editor, Input, Field, PagedFields } from './forms';
+import { Resource, Empty, PagedTable } from './ui';
 import { useApp } from '../../lib/store';
 import { admin, useQuery, useResource, when, value } from './data';
 import { jobLabels } from './adminTheme';
@@ -164,15 +164,18 @@ function NodeEditor({
           onChange={setAccess}
         />
       </Field>
-      {access === 'selected' &&
-        groups.map((g) => (
-          <Check
-            key={g.id}
-            name={'group:' + g.id}
-            label={g.name}
-            initial={node?.group_ids.includes(g.id)}
-          />
-        ))}
+      {access === 'selected' && (
+        <PagedFields>
+          {groups.map((g) => (
+            <Check
+              key={g.id}
+              name={'group:' + g.id}
+              label={g.name}
+              initial={node?.group_ids.includes(g.id)}
+            />
+          ))}
+        </PagedFields>
+      )}
       <Check name="enabled" label="启用节点" initial={node?.enabled ?? true} />
     </Editor>
   );
@@ -184,7 +187,7 @@ function Nodes() {
   const source = useResource(loadNodes);
   const [edit, setEdit] = useState<TaskNode | null>();
   return (
-    <Resource source={source}>
+    <Resource source={source} keepPrevious>
       {([nodes, groups]) => (
         <>
           <div className="adm-actions">
@@ -196,7 +199,8 @@ function Nodes() {
           </div>
           <div className="adm-panel">
             {nodes.length ? (
-              <Table
+              <PagedTable
+                items={nodes}
                 head={[
                   '名称 / 地区',
                   '引擎 / 保存位置',
@@ -206,7 +210,7 @@ function Nodes() {
                   '操作',
                 ]}
               >
-                {nodes.map((n) => {
+                {(n) => {
                   const url = base + '/' + encodeURIComponent(n.id);
                   return (
                     <tr key={n.id}>
@@ -268,8 +272,8 @@ function Nodes() {
                       </td>
                     </tr>
                   );
-                })}
-              </Table>
+                }}
+              </PagedTable>
             ) : (
               <Empty label="暂无下载节点" />
             )}

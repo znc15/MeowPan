@@ -108,7 +108,7 @@ export function PaymentPanel({ order, amount, methods, pay, refresh, onPaid }: P
         <div className="grid gap-2" aria-live="polite">
           {method === 'manual' ? (
             <>
-              <strong>等待线下到账复核</strong>
+              <strong>等待管理员确认到账</strong>
               <span>请向站点管理员提供订单号</span>
               <div className="mp-row">
                 <code>{o.order_no}</code>

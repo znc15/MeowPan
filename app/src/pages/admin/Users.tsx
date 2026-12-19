@@ -8,6 +8,7 @@ import {
   Action,
   Badge,
   Meter,
+  PagedTable,
   Reload,
   Resource,
   Results,
@@ -299,16 +300,20 @@ function Quota({ ids, close, done }: { ids: string[]; close: () => void; done: (
       {preview && (
         <div className="wide">
           <h3>影响 {preview.impacted_count} 个账户</h3>
-          <Table head={['账户', '已用', '原配额', '新配额']}>
-            {preview.items.map((u) => (
+          <PagedTable
+            items={preview.items}
+            pageSize={5}
+            head={['账户', '已用', '原配额', '新配额']}
+          >
+            {(u) => (
               <tr key={u.user_id}>
                 <td>{u.email}</td>
                 <td>{bytes(u.used_bytes)}</td>
                 <td>{bytes(u.old_quota_limit_bytes)}</td>
                 <td>{bytes(u.new_quota_limit_bytes)}</td>
               </tr>
-            ))}
-          </Table>
+            )}
+          </PagedTable>
         </div>
       )}
     </Editor>

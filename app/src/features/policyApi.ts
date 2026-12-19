@@ -1,5 +1,11 @@
 import { useEffect, useState } from 'react';
-import { requestData, formatApiErrorMessage } from '../lib/api';
+import {
+  requestData,
+  formatApiErrorMessage,
+  query,
+  type AdminQuery,
+  type RecordPage,
+} from '../lib/api';
 import type { StoragePolicy } from '../lib/types';
 
 interface Hint {
@@ -79,7 +85,13 @@ export const policyApi = {
     await requestData<Hint>(policyPath(id), { method: 'PUT', body: { policy_id } });
     window.dispatchEvent(new Event('policy-change'));
   },
-  list: () => requestData<{ roots: string[]; batches: Omit<PolicyBatch, 'items'>[] }>(base),
+  list: (params?: AdminQuery) =>
+    requestData<
+      RecordPage & {
+        roots: string[];
+        batches: Omit<PolicyBatch, 'items'>[];
+      }
+    >(base + query(params)),
   preview: (body: Record<string, unknown>) =>
     requestData<PolicyBatch>(base, { method: 'POST', body }),
   load: (id: string) => requestData<PolicyBatch>(base + '/' + encodeURIComponent(id)),

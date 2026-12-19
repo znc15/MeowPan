@@ -183,7 +183,7 @@ const names: Record<string, string> = {
 function LoginSettings({ groups }: { groups: Record<string, string> }) {
   const providers = useResource(admin.listOAuthLogin);
   return (
-    <Resource source={providers}>
+    <Resource source={providers} keepPrevious>
       {(list) => (
         <>
           <IdentityInstances

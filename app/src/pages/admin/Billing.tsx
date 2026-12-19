@@ -1,9 +1,18 @@
 import { useState } from 'react';
-import { Plus, Ticket, HardDrive, Crown } from 'lucide-react';
+import { ChevronRight, Plus, Ticket, HardDrive, Crown } from 'lucide-react';
 import { channels, expired, type Purchase } from '../../lib/billingPayments';
-import { requestData, type BillingPack, type BillingPlan, type RedeemCode } from '../../lib/api';
+import {
+  query,
+  requestData,
+  type AdminQuery,
+  type BillingPack,
+  type BillingPlan,
+  type RecordPage,
+  type RedeemCode,
+} from '../../lib/api';
 import { useApp } from '../../lib/store';
 import { Tabs, CopyButton } from '../../components/ui/Common';
+import Pagination from '../../components/ui/Pagination';
 import Picker from '../../components/ui/Select';
 import { cycleLabels, money, orderLabels, expiry } from '../../lib/resources';
 import { admin, useResource, useQuery, value, bytes, when } from './data';
@@ -12,6 +21,7 @@ import {
   Badge,
   Empty,
   Modal,
+  PagedTable,
   Reload,
   Resource,
   Results,
@@ -74,7 +84,7 @@ function Products({ plans }: { plans: boolean }) {
   const service = plans ? b.plans : b.packs;
   const Shape = plans ? Crown : HardDrive;
   return (
-    <Resource source={source}>
+    <Resource source={source} keepPrevious>
       {([ps, packs, groups]) => {
         const rows: Product[] = plans ? ps : packs;
         const names = Object.fromEntries(
@@ -92,7 +102,8 @@ function Products({ plans }: { plans: boolean }) {
             </div>
             <div className="adm-panel">
               {rows.length ? (
-                <Table
+                <PagedTable
+                  items={rows}
                   head={[
                     title,
                     '容量',
@@ -102,7 +113,7 @@ function Products({ plans }: { plans: boolean }) {
                     '操作',
                   ]}
                 >
-                  {rows.map((p) => (
+                  {(p) => (
                     <tr key={p.id}>
                       <td>
                         <div className="adm-row">
@@ -168,8 +179,8 @@ function Products({ plans }: { plans: boolean }) {
                         </div>
                       </td>
                     </tr>
-                  ))}
-                </Table>
+                  )}
+                </PagedTable>
               ) : (
                 <Empty label={'暂无' + title} />
               )}
@@ -267,7 +278,8 @@ function Products({ plans }: { plans: boolean }) {
 function Orders() {
   const filters = useQuery();
   const source = useResource(b.orders, filters.params);
-  const { state, refreshBootstrap, refreshUser } = useApp();
+  const [detail, setDetail] = useState<Purchase>();
+  const { refreshBootstrap, refreshUser } = useApp();
   function done() {
     source.reload();
     void refreshBootstrap();
@@ -276,19 +288,26 @@ function Orders() {
   return (
     <div className="adm-panel">
       <div className="adm-tools">
-        <SearchBox label="订单号或商品名" filters={filters} />
+        <SearchBox label="用户名、订单号或商品名" filters={filters} />
         <Select filters={filters} label="全部状态" name="status" items={orderLabels} />
         <Reload reload={source.reload} />
       </div>
       <Results filters={filters} source={source}>
         {(page) => (
-          <Table head={['订单号 / 用户', '商品', '金额', '状态', '创建时间', '操作']}>
+          <Table head={['用户 / 订单号', '商品', '金额', '状态', '创建时间', '操作']}>
             {page.items.map((o: Purchase) => (
               <tr key={o.id}>
                 <td>
-                  {o.order_no}
-                  <small>{o.user_id || '访客'}</small>
-                  {o.transaction_id && <small>{o.transaction_id}</small>}
+                  <button
+                    type="button"
+                    className="adm-link max-w-full"
+                    aria-haspopup="dialog"
+                    onClick={() => setDetail(o)}
+                  >
+                    <span className="truncate">{customerName(o)}</span>
+                    <ChevronRight size={15} aria-hidden="true" />
+                  </button>
+                  <small>{o.order_no}</small>
                 </td>
                 <td>
                   {o.product_name}
@@ -304,26 +323,24 @@ function Orders() {
                 <td>
                   <Badge
                     tone={
-                      o.status === 'paid' ? 'success' : o.status === 'pending' ? 'warn' : 'info'
+                      o.refund_request === 'required' || o.status === 'pending'
+                        ? 'warn'
+                        : o.status === 'paid' && !o.refund_request
+                          ? 'success'
+                          : 'info'
                     }
                   >
                     {o.refund_request === 'required'
-                      ? o.review_by
-                        ? '退款待复核'
-                        : '逾期到账，待退款'
-                      : o.refund_request
+                      ? '逾期到账，待退款'
+                      : o.refund_request === 'processing'
                         ? '退款处理中'
-                        : o.review_by
-                          ? o.status === 'paid'
-                            ? '退款待复核'
-                            : '到账待复核'
-                          : (orderLabels[o.status] ?? o.status)}
+                        : (orderLabels[o.status] ?? o.status)}
                   </Badge>
                 </td>
                 <td>{when(o.created_at)}</td>
                 <td>
                   <div className="adm-row">
-                    <ReviewActions order={o} uid={state.user.id ?? ''} done={done} />
+                    <OrderActions order={o} done={done} />
                   </div>
                 </td>
               </tr>
@@ -331,29 +348,58 @@ function Orders() {
           </Table>
         )}
       </Results>
+      {detail && (
+        <Modal title="订单详情" close={() => setDetail(undefined)}>
+          <dl className="adm-detail adm-order-detail">
+            <dt>用户</dt>
+            <dd>{customerName(detail)}</dd>
+            {detail.user_id && (
+              <>
+                <dt>用户 ID</dt>
+                <dd>
+                  <span>{detail.user_id}</span>
+                  <CopyButton text={detail.user_id} />
+                </dd>
+              </>
+            )}
+            <dt>订单号</dt>
+            <dd>
+              <span>{detail.order_no}</span>
+              <CopyButton text={detail.order_no} />
+            </dd>
+            {detail.transaction_id && (
+              <>
+                <dt>交易号</dt>
+                <dd>
+                  <span>{detail.transaction_id}</span>
+                  <CopyButton text={detail.transaction_id} />
+                </dd>
+              </>
+            )}
+            <dt>商品</dt>
+            <dd>{detail.product_name}</dd>
+            <dt>订单金额</dt>
+            <dd>{money(detail.amount_cents)}</dd>
+            <dt>创建时间</dt>
+            <dd>{when(detail.created_at)}</dd>
+          </dl>
+        </Modal>
+      )}
     </div>
   );
 }
 
-function ReviewActions({
-  order: o,
-  uid,
-  done,
-}: {
-  order: Purchase;
-  uid: string;
-  done: () => void;
-}) {
+function customerName(order: Purchase) {
+  if (!order.user_id) return '访客';
+  return order.user_name === null ? '已删除用户' : order.user_name?.trim() || '未命名用户';
+}
+
+function OrderActions({ order: o, done }: { order: Purchase; done: () => void }) {
   const pending = o.status === 'pending';
   if (!pending && o.status !== 'paid' && !o.refund_request) return <>—</>;
   const manual = !o.payment_method || o.payment_method === 'manual' || o.payment_method === 'mock';
   if (pending && !manual && !expired(o)) return <>等待渠道确认</>;
   const points = o.payment_method === 'points';
-  const submit = (status: string) =>
-    requestData<Purchase>('/api/v1/admin/billing/orders/' + encodeURIComponent(o.id), {
-      method: 'PATCH',
-      body: { status },
-    });
   const label = pending ? '确认到账' : points ? '退回积分' : manual ? '登记退款' : '申请原路退款';
   const detail = pending
     ? '确认已收到线下款项'
@@ -362,19 +408,11 @@ function ReviewActions({
       : points
         ? '退回积分并撤销本单权益'
         : '向支付渠道申请全额退款';
-  const isReviewer = o.review_by !== uid;
   return (
     <>
-      {!!o.review_by && !isReviewer && <small>等待另一位管理员复核</small>}
-      {isReviewer && (!pending || manual) && !o.refunded_cents && (
+      {(!pending || manual) && !o.refunded_cents && (
         <Action
-          label={
-            o.refund_request === 'processing'
-              ? '重试退款'
-              : o.review_by
-                ? '复核' + (pending ? '到账' : '退款')
-                : label
-          }
+          label={o.refund_request === 'processing' ? '重试退款' : label}
           confirm={
             <>
               {o.order_no}
@@ -382,26 +420,25 @@ function ReviewActions({
               {detail} {points ? o.amount_cents + ' 积分' : money(o.amount_cents)}？
             </>
           }
-          action={() => submit(pending ? 'paid' : 'refunded')}
+          action={() => b.updateOrder(o.id, pending ? 'paid' : 'refunded')}
           done={done}
-          message=""
+          message={
+            pending
+              ? '已确认到账'
+              : points
+                ? '积分已退回'
+                : manual
+                  ? '已登记退款'
+                  : '已提交退款申请'
+          }
         />
       )}
       {!!o.refunded_cents && <small>请在原渠道退回余款</small>}
-      {o.review_by && o.refund_request !== 'processing' && (
-        <Action
-          label={isReviewer ? '驳回' : '撤回'}
-          confirm="结束本次复核？"
-          action={() => submit('reject')}
-          done={done}
-          message="已结束复核"
-        />
-      )}
-      {pending && !o.review_by && (
+      {pending && (
         <Action
           label="取消订单"
           confirm={'取消订单 ' + o.order_no + '？'}
-          action={() => submit('canceled')}
+          action={() => b.updateOrder(o.id, 'canceled')}
           done={done}
           message="订单已取消"
         />
@@ -410,7 +447,7 @@ function ReviewActions({
   );
 }
 
-type Report = {
+type Report = RecordPage & {
   channels: string[];
   groups: {
     payment_method: string;
@@ -422,11 +459,13 @@ type Report = {
   discrepancies: { id: string; order_no: string; transaction_id: string; payment_method: string }[];
   share_bps: number;
 };
-const loadReport = () => requestData<Report>('/api/v1/admin/billing/reconciliation');
+const loadReport = (params: AdminQuery) =>
+  requestData<Report>('/api/v1/admin/billing/reconciliation' + query(params));
 function Reconciliation() {
-  const source = useResource(loadReport);
+  const filters = useQuery({ page: '1' });
+  const source = useResource(loadReport, filters.params);
   return (
-    <Resource source={source}>
+    <Resource source={source} keepPrevious>
       {(r) => (
         <div className="adm-panel">
           <div className="adm-tools">
@@ -456,15 +495,23 @@ function Reconciliation() {
             <Empty label="暂无成交订单" />
           )}
           {r.discrepancies.length ? (
-            <Table head={['待核对订单（最近 100 笔）', '渠道', '交易号']}>
-              {r.discrepancies.map((d) => (
-                <tr key={d.id}>
-                  <td>{d.order_no}</td>
-                  <td>{channels[d.payment_method] ?? d.payment_method}</td>
-                  <td>{d.transaction_id || '缺失'}</td>
-                </tr>
-              ))}
-            </Table>
+            <>
+              <Table page={r.page} head={['待核对订单', '渠道', '交易号']}>
+                {r.discrepancies.map((d) => (
+                  <tr key={d.id}>
+                    <td>{d.order_no}</td>
+                    <td>{channels[d.payment_method] ?? d.payment_method}</td>
+                    <td>{d.transaction_id || '缺失'}</td>
+                  </tr>
+                ))}
+              </Table>
+              <Pagination
+                page={r.page ?? 1}
+                pages={r.pages ?? 1}
+                total={r.total}
+                onChange={(n) => filters.change('page', String(n))}
+              />
+            </>
           ) : (
             <div className="adm-tools">
               <Badge tone="success">站内账目一致</Badge>
@@ -506,7 +553,7 @@ function Codes() {
           </footer>
         </Modal>
       )}
-      <Resource source={source}>
+      <Resource source={source} keepPrevious>
         {([rows, plans, packs]) => {
           const targets = type === 'plan' ? plans : packs;
           const names = Object.fromEntries([...plans, ...packs].map((p) => [p.id, p.name]));
@@ -520,7 +567,8 @@ function Codes() {
               </div>
               <div className="adm-panel">
                 {rows.length ? (
-                  <Table
+                  <PagedTable
+                    items={rows}
                     head={[
                       '批次 / 编号',
                       '兑换内容',
@@ -530,7 +578,7 @@ function Codes() {
                       '操作',
                     ]}
                   >
-                    {rows.map((r) => (
+                    {(r) => (
                       <tr key={r.id}>
                         <td>
                           <code>{r.batch_id?.slice(0, 8) || '历史批次'}</code>
@@ -562,8 +610,8 @@ function Codes() {
                           />
                         </td>
                       </tr>
-                    ))}
-                  </Table>
+                    )}
+                  </PagedTable>
                 ) : (
                   <Empty label="暂无兑换码" />
                 )}

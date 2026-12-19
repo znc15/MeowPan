@@ -1,8 +1,10 @@
 import Select from '../../components/ui/Select';
+import Pagination, { usePagination } from '../../components/ui/Pagination';
 import {
   createContext,
   useContext,
   useState,
+  type ReactElement,
   type ReactNode,
   type InputHTMLAttributes,
 } from 'react';
@@ -12,6 +14,47 @@ import { ErrorBar, Modal } from './ui';
 import { value } from './data';
 
 const Errors = createContext<Record<string, string>>({});
+
+// Keep off-page controls in FormData, including edits to weights and group mappings.
+export function PagedFields({ children }: { children: ReactElement[] }) {
+  const size = 10;
+  const { page, pages, total, setPage } = usePagination(children, size);
+  const [count, setCount] = useState(total);
+  if (count !== total) {
+    setCount(total);
+    if (total > count) setPage(pages);
+  }
+  return (
+    <>
+      {children.map((row, index) => {
+        const owner = Math.floor(index / size) + 1;
+        return (
+          <div
+            key={row.key}
+            className={owner === page ? 'contents' : 'hidden'}
+            onInvalidCapture={(event) => {
+              const field = event.target;
+              if (owner === page || !(field instanceof HTMLInputElement)) return;
+              event.preventDefault();
+              if (field === field.form?.querySelector('input:invalid')) {
+                setPage(owner);
+                requestAnimationFrame(() => field.reportValidity());
+              }
+            }}
+          >
+            {row}
+          </div>
+        );
+      })}
+      {pages > 1 && (
+        <div className="wide w-full">
+          <Pagination page={page} pages={pages} total={total} onChange={setPage} />
+        </div>
+      )}
+    </>
+  );
+}
+
 const units = {
   B: 1n,
   KB: 1000n,

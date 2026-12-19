@@ -1,12 +1,13 @@
 import { useState } from 'react';
 import { ArrowRight, Search } from 'lucide-react';
-import type { AdminPolicy, AdminUser } from '../../lib/api';
+import type { AdminPolicy } from '../../lib/api';
 import { useApp } from '../../lib/store';
 import { policyApi, statusLabels, usePolicyBatch } from '../../features/policyApi';
 import Select from '../../components/ui/Select';
-import { admin, bytes, when, value, useResource, useAction } from './data';
+import Pagination from '../../components/ui/Pagination';
+import { bytes, when, value, useResource, useAction, useQuery } from './data';
 import { Input, Field, Choice } from './forms';
-import { ErrorBar, Resource, Table, Badge } from './ui';
+import { ErrorBar, Resource, Table, Badge, Modal, OwnerPicker, PagedTable } from './ui';
 
 export default function PolicyBatches({
   policies,
@@ -15,13 +16,14 @@ export default function PolicyBatches({
   policies: AdminPolicy[];
   close: () => void;
 }) {
-  const source = useResource(policyApi.list);
+  const filters = useQuery({ page: '1' });
+  const source = useResource(policyApi.list, filters.params);
   const action = useAction();
   const { state } = useApp();
   const [kind, setKind] = useState<'move' | 'import'>('move');
   const [from, setFrom] = useState('');
-  const [users, setUsers] = useState<AdminUser[]>();
-  const [owner, setOwner] = useState('');
+  const [picking, setPicking] = useState(false);
+  const [owner, setOwner] = useState({ id: '', label: '' });
   const [scan, setScan] = useState<Record<string, unknown>>();
   const { batch, show, pending, error } = usePolicyBatch();
   const names = Object.fromEntries(policies.filter((p) => p.enabled).map((p) => [p.id, p.label]));
@@ -47,8 +49,8 @@ export default function PolicyBatches({
           {batch ? '返回批次' : '返回存储'}
         </button>
       </div>
-      <Resource source={source}>
-        {({ roots, batches }) =>
+      <Resource source={source} keepPrevious>
+        {({ roots, batches, page = 1, pages = 1, total }) =>
           batch ? (
             <>
               <div className="adm-row">
@@ -110,33 +112,35 @@ export default function PolicyBatches({
                   </button>
                 )}
               </div>
-              <div className="max-h-[55vh] overflow-auto">
-                <Table head={['文件', '版本', '大小', '状态']}>
-                  {batch.items.map((it) => (
-                    <tr key={it.position}>
-                      <td className="break-all">{it.name}</td>
-                      <td>{it.version_no || '—'}</td>
-                      <td>{bytes(it.size_bytes)}</td>
-                      <td>
-                        <Badge
-                          tone={
-                            it.status === 'failed'
-                              ? 'error'
-                              : it.status === 'conflict'
-                                ? 'warn'
-                                : it.status === 'done'
-                                  ? 'success'
-                                  : 'info'
-                          }
-                        >
-                          {statusLabels[it.status]}
-                        </Badge>
-                        {it.message && <small>{it.message}</small>}
-                      </td>
-                    </tr>
-                  ))}
-                </Table>
-              </div>
+              <PagedTable
+                key={batch.id}
+                items={batch.items}
+                head={['文件', '版本', '大小', '状态']}
+              >
+                {(it) => (
+                  <tr key={it.position}>
+                    <td className="break-all">{it.name}</td>
+                    <td>{it.version_no || '—'}</td>
+                    <td>{bytes(it.size_bytes)}</td>
+                    <td>
+                      <Badge
+                        tone={
+                          it.status === 'failed'
+                            ? 'error'
+                            : it.status === 'conflict'
+                              ? 'warn'
+                              : it.status === 'done'
+                                ? 'success'
+                                : 'info'
+                        }
+                      >
+                        {statusLabels[it.status]}
+                      </Badge>
+                      {it.message && <small>{it.message}</small>}
+                    </td>
+                  </tr>
+                )}
+              </PagedTable>
             </>
           ) : (
             <>
@@ -156,32 +160,24 @@ export default function PolicyBatches({
                 <p className="md-text-variant py-3">尚未配置可导入的挂载目录</p>
               ) : (
                 <>
-                  <form
-                    className="adm-row"
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      const q = value(new FormData(e.currentTarget), 'q');
-                      void action.run(async () => {
-                        const results = await admin.listUsers({ q, status: 'active', limit: 50 });
-                        setUsers(results.items);
-                        setOwner('');
-                      }, '');
-                    }}
-                  >
-                    <Input name="q" label="查找文件所有者" type="search" placeholder="姓名或邮箱" />
-                    <button type="submit" className="adm-secondary self-end" disabled={action.busy}>
-                      <Search size={16} />
-                      查找
-                    </button>
-                    {users && !users.length && <span>未找到用户</span>}
-                  </form>
+                  {picking && (
+                    <Modal title="选择文件所有者" close={() => setPicking(false)}>
+                      <OwnerPicker
+                        self={state.user}
+                        pick={(id, label) => {
+                          setOwner({ id, label });
+                          setPicking(false);
+                        }}
+                      />
+                    </Modal>
+                  )}
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
                       const data = new FormData(e.currentTarget);
                       const body = {
                         kind,
-                        owner_id: owner,
+                        owner_id: owner.id,
                         target_id: value(data, 'target_id'),
                         reason: value(data, 'reason'),
                         ...(kind === 'move'
@@ -201,19 +197,14 @@ export default function PolicyBatches({
                   >
                     <fieldset className="adm-form" disabled={action.busy}>
                       <Field label="文件所有者" name="owner_id" wide>
-                        <Select
-                          label="文件所有者"
-                          value={owner}
-                          onChange={setOwner}
-                          options={{
-                            '': '本人 / ' + state.user.email,
-                            ...Object.fromEntries(
-                              (users ?? [])
-                                .filter((u) => u.id !== state.user.id)
-                                .map((u) => [u.id, u.name + ' / ' + u.email]),
-                            ),
-                          }}
-                        />
+                        <button
+                          type="button"
+                          className="adm-secondary justify-self-start"
+                          onClick={() => setPicking(true)}
+                        >
+                          <Search size={16} />
+                          {owner.label || '本人 / ' + state.user.email}
+                        </button>
                       </Field>
                       {kind === 'move' ? (
                         <Field label="源存储" name="source_policy_id">
@@ -254,8 +245,8 @@ export default function PolicyBatches({
               )}
               {!!batches.length && (
                 <>
-                  <h3 className="mp-hairline-t pt-4">最近批次</h3>
-                  <Table head={['创建时间', '任务', '目标存储', '状态', '操作']}>
+                  <h3 className="mp-hairline-t pt-4">批次记录</h3>
+                  <Table page={page} head={['创建时间', '任务', '目标存储', '状态', '操作']}>
                     {batches.map((b) => (
                       <tr key={b.id}>
                         <td>{when(b.created_at)}</td>
@@ -277,6 +268,12 @@ export default function PolicyBatches({
                       </tr>
                     ))}
                   </Table>
+                  <Pagination
+                    page={page}
+                    pages={pages}
+                    total={total}
+                    onChange={(n) => filters.change('page', String(n))}
+                  />
                 </>
               )}
             </>

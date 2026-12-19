@@ -1,18 +1,11 @@
 import Picker from '../../components/ui/Select';
+import Pagination, { usePagination } from '../../components/ui/Pagination';
+import Spinner from '../../components/ui/Spinner';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import { AlertCircle, ChevronLeft, ChevronRight, Inbox, RefreshCw, Search, X } from 'lucide-react';
+import { AlertCircle, Inbox, RefreshCw, Search, X } from 'lucide-react';
 import type { AdminPage } from '../../lib/api';
 import { type Filters, bytes, useAction, admin, useQuery, useResource } from './data';
 
-export function Loading() {
-  return (
-    <div className="adm-skeleton" aria-label="加载中" aria-busy="true">
-      <i />
-      <i />
-      <i />
-    </div>
-  );
-}
 export function ErrorBar({ message, retry }: { message?: string; retry?: () => void }) {
   return message ? (
     <div className="adm-error mp-status-error" role="alert">
@@ -42,7 +35,7 @@ export function Resource<T>({
   if (source.error) return <ErrorBar message={source.error} retry={source.reload} />;
   const refreshing = source.data === undefined;
   const data = refreshing && keepPrevious ? previous : source.data;
-  if (data === undefined) return <Loading />;
+  if (data === undefined) return <Spinner />;
   if (!keepPrevious) return children(data);
   return (
     <div className="adm-results" inert={refreshing} aria-busy={refreshing}>
@@ -69,11 +62,27 @@ export function Badge({
 }) {
   return <span className={'adm-badge mp-status-' + tone}>{children}</span>;
 }
-export function Table({ head, children }: { head: ReactNode[]; children: ReactNode }) {
+export function Table({
+  head,
+  children,
+  page,
+}: {
+  head: ReactNode[];
+  children: ReactNode;
+  page?: number;
+}) {
+  const header = useRef<HTMLTableSectionElement>(null);
+  const previous = useRef(page);
+  useEffect(() => {
+    if (page !== previous.current) {
+      header.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      previous.current = page;
+    }
+  }, [page]);
   return (
     <div className="adm-table">
       <table>
-        <thead>
+        <thead ref={header}>
           <tr>
             {head.map((h, i) => (
               <th key={i}>{h}</th>
@@ -83,6 +92,27 @@ export function Table({ head, children }: { head: ReactNode[]; children: ReactNo
         <tbody>{children}</tbody>
       </table>
     </div>
+  );
+}
+export function PagedTable<T>({
+  head,
+  items,
+  children,
+  pageSize,
+}: {
+  head: ReactNode[];
+  items: T[];
+  children: (item: T) => ReactNode;
+  pageSize?: number;
+}) {
+  const list = usePagination(items, pageSize);
+  return (
+    <>
+      <Table head={head} page={list.page}>
+        {list.items.map(children)}
+      </Table>
+      <Pagination page={list.page} pages={list.pages} total={list.total} onChange={list.setPage} />
+    </>
   );
 }
 export function Meter({ used, total }: { used: string; total: string }) {
@@ -96,7 +126,7 @@ export function Meter({ used, total }: { used: string; total: string }) {
     </div>
   );
 }
-export function Pager({ page, filters }: { page: AdminPage<unknown>; filters: Filters }) {
+function Pager({ page, filters }: { page: AdminPage<unknown>; filters: Filters }) {
   return (
     <div className="adm-pager mp-hairline-t">
       <span>共 {page.total} 条</span>
@@ -106,25 +136,11 @@ export function Pager({ page, filters }: { page: AdminPage<unknown>; filters: Fi
         options={Object.fromEntries([10, 20, 50, 100].map((n) => [n, n + ' 条 / 页']))}
         onChange={(v) => filters.change('limit', v)}
       />
-      <button
-        className="adm-icon"
-        aria-label="上一页"
-        disabled={page.page <= 1}
-        onClick={() => filters.change('page', String(page.page - 1))}
-      >
-        <ChevronLeft size={17} />
-      </button>
-      <span>
-        {page.page} / {Math.max(page.page, page.total_pages)}
-      </span>
-      <button
-        className="adm-icon"
-        aria-label="下一页"
-        disabled={page.page >= page.total_pages}
-        onClick={() => filters.change('page', String(page.page + 1))}
-      >
-        <ChevronRight size={17} />
-      </button>
+      <Pagination
+        page={page.page}
+        pages={page.total_pages}
+        onChange={(n) => filters.change('page', String(n))}
+      />
     </div>
   );
 }
@@ -139,6 +155,12 @@ export function Results<T extends AdminPage<unknown>>({
   children: (data: T) => ReactNode;
   summary?: (data: T) => ReactNode;
 }) {
+  const last = Math.max(1, source.data?.total_pages ?? 1);
+  const pastEnd = (source.data?.page ?? 1) > last;
+  useEffect(() => {
+    if (pastEnd) filters.change('page', String(last));
+  }, [filters, last, pastEnd]);
+  if (pastEnd) return <Spinner />;
   return (
     <Resource source={source} keepPrevious key={JSON.stringify(filters.params)}>
       {(page) => (
@@ -311,7 +333,7 @@ export function ConfirmDialog({
             })
           }
         >
-          {busy ? '处理中…' : '确认' + title}
+          {busy ? '处理中…' : title.startsWith('确认') ? title : '确认' + title}
         </button>
       </footer>
     </Modal>
@@ -381,21 +403,35 @@ export function OwnerFilter({ filters }: { filters: Filters }) {
     </>
   );
 }
-function OwnerPicker({ pick }: { pick: (id: string, name: string) => void }) {
-  const filters = useQuery({ limit: '10' });
+export function OwnerPicker({
+  pick,
+  self,
+}: {
+  pick: (id: string, name: string) => void;
+  self?: { id?: string; email: string };
+}) {
+  const filters = useQuery(self ? { limit: '10', status: 'active' } : { limit: '10' });
   const users = useResource(admin.listUsers, filters.params);
   return (
     <>
       <div className="adm-tools">
         <SearchBox filters={filters} label="搜索姓名或邮箱" />
         <button className="adm-link" onClick={() => pick('', '')}>
-          全部所有者
+          {self ? '本人' : '全部所有者'}
         </button>
       </div>
       <Results source={users} filters={filters}>
         {(page) =>
           page.items.map((u) => (
-            <button className="adm-pick" key={u.id} onClick={() => pick(u.id, u.name)}>
+            <button
+              className="adm-pick"
+              key={u.id}
+              onClick={() =>
+                u.id === self?.id
+                  ? pick('', '')
+                  : pick(u.id, self ? u.name + ' / ' + u.email : u.name)
+              }
+            >
               {u.name}
               <small>{u.email}</small>
             </button>
