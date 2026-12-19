@@ -49,6 +49,7 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/shares/{id}/collection", auth(httpwrap.Endpoint(200, s.collection)))
 	mux.Handle("PUT /api/v1/shares/{id}/collection", auth(csrf(httpwrap.Endpoint(200, s.collection))))
 	mux.Handle("DELETE /api/v1/shares/{id}", auth(csrf(http.HandlerFunc(s.handleRevokeShare))))
+	mux.Handle("PATCH /api/v1/shares/{id}/expiry", auth(csrf(httpwrap.Endpoint(200, s.updateExpiry))))
 	mux.Handle("POST /api/v1/shares/{id}/reset-code", auth(csrf(http.HandlerFunc(s.handleResetCode))))
 
 	var origins []string
@@ -458,15 +459,14 @@ func (s *Service) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		NodeID        string   `json:"node_id"`
-		IDs           []string `json:"node_ids"`
-		Collection    string   `json:"collection_name"`
-		Password      string   `json:"password"`
-		AutoPassword  bool     `json:"auto_password"`
-		ExpiresInDays *int     `json:"expires_in_days"`
-		ExpiresAt     *string  `json:"expires_at"`
-		AllowPreview  *bool    `json:"allow_preview"`
-		AllowDownload *bool    `json:"allow_download"`
+		NodeID       string   `json:"node_id"`
+		IDs          []string `json:"node_ids"`
+		Collection   string   `json:"collection_name"`
+		Password     string   `json:"password"`
+		AutoPassword bool     `json:"auto_password"`
+		expiryFields
+		AllowPreview  *bool `json:"allow_preview"`
+		AllowDownload *bool `json:"allow_download"`
 	}
 	if apiErr := httpwrap.DecodeJSON(r, &req); apiErr != nil {
 		httpwrap.WriteError(w, r, apiErr)
@@ -528,36 +528,13 @@ func (s *Service) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	nowTime := time.Now().UTC()
-	var expiresAt *string
-	if req.ExpiresAt != nil {
-		if req.ExpiresInDays != nil {
-			httpwrap.WriteError(w, r, errInvalid("到期时间与有效天数只能指定一项"))
-			return
-		}
-		expiry, err := db.Expiry(*req.ExpiresAt)
-		if err != nil {
-			httpwrap.WriteError(w, r, asError(err))
-			return
-		}
-		v, ok := expiry.(string)
-		if !ok {
-			httpwrap.WriteError(w, r, errInvalid("请选择到期时间"))
-			return
-		}
-		expiresAt = &v
-	} else {
-		days := 7
-		if req.ExpiresInDays != nil {
-			days = *req.ExpiresInDays
-		}
-		if days < 0 {
-			httpwrap.WriteError(w, r, errInvalid("有效期不能为负数"))
-			return
-		}
-		if days > 0 {
-			v := nowTime.Add(time.Duration(days) * 24 * time.Hour).Format(time.RFC3339Nano)
-			expiresAt = &v
-		}
+	if req.ExpiresAt == nil && req.ExpiresInDays == nil {
+		req.ExpiresInDays = json.RawMessage("7")
+	}
+	expiresAt, ae := req.resolve(nowTime)
+	if ae != nil {
+		httpwrap.WriteError(w, r, ae)
+		return
 	}
 	allowPreview := true
 	if req.AllowPreview != nil {
@@ -664,8 +641,9 @@ func (s *Service) handleResetCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	if _, apiErr := s.loadOwnedShare(r.Context(), p.UserID, id); apiErr != nil {
-		httpwrap.WriteError(w, r, apiErr)
+	sh, ae := s.editableLink(r, false)
+	if ae != nil {
+		httpwrap.WriteError(w, r, ae)
 		return
 	}
 	var req struct {
@@ -694,15 +672,23 @@ func (s *Service) handleResetCode(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "生成提取码失败", true))
 		return
 	}
-	now := nowString()
-	if _, err := s.database.Exec(r.Context(), `
-		UPDATE shares SET password_hash = ?, has_password = 1, auth_version = auth_version + 1, updated_at = ?
-		WHERE id = ? AND owner_id = ?
-	`, hash, now, id, p.UserID); err != nil {
-		httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "重置提取码失败", true))
+	ctx := r.Context()
+	err = s.database.WithTx(ctx, func(tx *db.Tx) error {
+		if err := s.checkLinkEdit(ctx, tx, sh, sh.ExpiresAt); err != nil {
+			return err
+		}
+		return db.Changed(tx.Exec(ctx, `
+			UPDATE shares SET password_hash = ?, has_password = 1, auth_version = auth_version + 1, updated_at = ?
+			WHERE id = ? AND owner_id = ? AND revoked_at IS NULL AND auth_version = ?
+			AND expires_at IS NOT DISTINCT FROM ?
+		`, hash, nowString(), id, p.UserID, sh.AuthVersion, sh.ExpiresAt))
+	})
+	if err != nil {
+		httpwrap.WriteError(w, r, asError(err))
 		return
 	}
 	s.recordAudit(r, p, "share.reset_code", id, map[string]any{"has_password": true})
+	w.Header().Set("Cache-Control", "no-store")
 	httpwrap.WriteJSON(w, r, http.StatusOK, map[string]any{
 		"id":           id,
 		"extract_code": code,

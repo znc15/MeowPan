@@ -27,6 +27,9 @@ func (s *Service) visibleDerived(ctx context.Context, uid, id string, st db.Site
 	if ae != nil {
 		return false, ae
 	}
+	// An expired delegation remains manageable while its source still grants
+	// access. The listing and public endpoint read the actual deadline.
+	sh.ExpiresAt = nil
 	sc, ae := openShare(ctx, s.database, sh, st)
 	if ae != nil && ae.HTTPStatus >= 500 {
 		return false, ae
