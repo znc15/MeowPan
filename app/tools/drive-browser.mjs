@@ -9,7 +9,7 @@ import { createServer } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import puppeteer from 'puppeteer-core';
 
-export async function withTestDrive(run) {
+export async function withTestDrive(run, { worker = false } = {}) {
   const vite = 'http://localhost:5183';
   const tmp = mkdtempSync(join(tmpdir(), 'meowpan-drive-'));
   const dbFile = join(tmp, 'test.db');
@@ -25,19 +25,23 @@ export async function withTestDrive(run) {
     const addr = '127.0.0.1:' + socket.address().port;
     socket.close();
     await once(socket, 'close');
-    server = spawn(exe, ['--role=api', '--web-mode=api-only', '--addr=' + addr], {
-      cwd: '../server',
-      windowsHide: true,
-      env: {
-        ...Object.fromEntries(
-          Object.entries(process.env).filter(([key]) => !/^(MEOWPAN_|DATABASE_URL)/i.test(key)),
-        ),
-        MEOWPAN_DATA_DIR: tmp,
-        MEOWPAN_DATABASE_URL: dbFile,
-        MEOWPAN_BASE_URL: vite,
+    server = spawn(
+      exe,
+      [worker ? '--role=all' : '--role=api', '--web-mode=api-only', '--addr=' + addr],
+      {
+        cwd: '../server',
+        windowsHide: true,
+        env: {
+          ...Object.fromEntries(
+            Object.entries(process.env).filter(([key]) => !/^(MEOWPAN_|DATABASE_URL)/i.test(key)),
+          ),
+          MEOWPAN_DATA_DIR: tmp,
+          MEOWPAN_DATABASE_URL: dbFile,
+          MEOWPAN_BASE_URL: vite,
+        },
+        stdio: ['ignore', 'ignore', 'inherit'],
       },
-      stdio: ['ignore', 'ignore', 'inherit'],
-    });
+    );
     const api = 'http://localhost:' + addr.split(':')[1];
     for (let i = 0; i < 100; ++i) {
       if (server.exitCode !== null) throw Error('API exited before startup');
@@ -73,7 +77,7 @@ export async function withTestDrive(run) {
     });
     page.setDefaultTimeout(9000);
     await page.goto(vite, { waitUntil: 'networkidle2' });
-    await run({ page, browser, db, vite, queries, errors });
+    await run({ page, browser, db, vite, queries, errors, tmp });
   } finally {
     await browser?.close();
     db?.close();
