@@ -1,14 +1,26 @@
-import { useState } from 'react';
-import { Plus } from 'lucide-react';
-import { requestData, requestRaw, type AdminGroup } from '../../lib/api';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Plus, RefreshCw, Search } from 'lucide-react';
+import { ApiError, requestData, requestRaw, type AdminGroup, type AdminJob } from '../../lib/api';
+import { formatError } from '../../lib/i18n/errors';
+import { useApp } from '../../lib/store';
+import { taskNames } from '../../lib/resources';
 import Picker from '../../components/ui/Select';
 import { Check, Editor, Input, Field, PagedFields } from './forms';
-import { Resource, Empty, PagedTable } from './ui';
-import { useApp } from '../../lib/store';
-import { admin, useQuery, useResource, when, value } from './data';
+import { admin, bytes, useQuery, useResource, value, type Filters } from './data';
 import { jobLabels } from './adminTheme';
-import { taskNames } from '../../lib/resources';
-import { Action, Badge, Reload, Results, SearchBox, Select, Table } from './ui';
+import {
+  Badge,
+  Empty,
+  ErrorBar,
+  Modal,
+  PagedTable,
+  Resource,
+  Results,
+  SearchBox,
+  Select,
+  Table,
+} from './ui';
+import './tasks.css';
 
 const base = '/api/v1/admin/offline-nodes';
 const engines = { aria2: 'Aria2', qbittorrent: 'qBittorrent' };
@@ -30,6 +42,48 @@ type TaskNode = {
   checked_at?: string;
 };
 
+const nodeUrl = (id: string) => base + '/' + encodeURIComponent(id);
+const loadNodes = () => requestData<TaskNode[]>(base);
+const parallelChecks = 3;
+
+const dateOptions: Intl.DateTimeFormatOptions = {
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hour12: false,
+};
+const dates = {
+  en: new Intl.DateTimeFormat('en-US', dateOptions),
+  zh: new Intl.DateTimeFormat('zh-CN', dateOptions),
+};
+
+function timestamp(iso: string, en: boolean) {
+  return (en ? dates.en : dates.zh).format(new Date(iso));
+}
+
+function useVisibleRefresh(reload: () => void, enabled: boolean, interval: number) {
+  useEffect(() => {
+    if (!enabled) return;
+    function refresh() {
+      if (!document.hidden) reload();
+    }
+    const timer = window.setInterval(refresh, interval);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [reload, enabled, interval]);
+}
+
+function modeName(mode: unknown, en: boolean) {
+  if (mode === 'drive') return en ? 'Save to drive' : '转存网盘';
+  if (mode === 'node') return en ? 'Node only' : '节点直存';
+}
+
 function NodeEditor({
   node,
   groups,
@@ -41,51 +95,59 @@ function NodeEditor({
   close: () => void;
   done: () => void;
 }) {
+  const en = useApp().state.locale === 'en-US';
   const [engine, setEngine] = useState<Engine>(node?.engine ?? 'aria2');
   const [mode, setMode] = useState(node && !node.mount_path ? 'node' : 'drive');
   const [access, setAccess] = useState(node?.group_ids.length ? 'selected' : 'all');
+  const [clear, setClear] = useState(false);
+  const [endpoint, setEndpoint] = useState(node?.endpoint ?? '');
   const legacy = node?.id === 'legacy-aria2';
   const qb = engine === 'qbittorrent';
+  const changed =
+    node?.secret_configured &&
+    !legacy &&
+    (engine !== node.engine ||
+      (qb ? endpoint.trim().replace(/\/+$/, '') : endpoint.trim()) !== node.endpoint);
+  const engineLabel = en ? 'Engine' : '下载引擎';
+  const modeLabel = en ? 'Save to' : '下载完成后';
+  const accessLabel = en ? 'Allowed groups' : '允许使用的用户组';
   return (
     <Editor
-      title={node ? '编辑节点' : '新增下载节点'}
+      title={node ? (en ? 'Edit node' : '编辑节点') : en ? 'Add download node' : '新增下载节点'}
+      submit={en ? 'Save' : '保存'}
+      message={en ? 'Node saved' : '节点已保存'}
       close={close}
       done={done}
       save={async (data) => {
         const group_ids =
           access === 'all' ? [] : groups.filter((g) => data.has('group:' + g.id)).map((g) => g.id);
-        if (access === 'selected' && !group_ids.length) throw new Error('请选择用户组');
+        if (access === 'selected' && !group_ids.length)
+          throw new Error(en ? 'Select a group.' : '请选择用户组');
         const secret = String(data.get('secret') ?? '');
         const body = {
           name: value(data, 'name'),
           region: value(data, 'region'),
           engine,
           endpoint: value(data, 'endpoint'),
-          username: value(data, 'username'),
-          secret: data.has('clear_secret') ? '' : secret || undefined,
+          username: qb ? value(data, 'username') : '',
+          secret: clear ? '' : secret || undefined,
           speed_limit_kbps: Number(data.get('speed_limit_kbps')),
           enabled: data.has('enabled'),
           group_ids,
           remote_dir: value(data, 'remote_dir'),
-          mount_path: value(data, 'mount_path'),
+          mount_path: mode === 'drive' ? value(data, 'mount_path') : '',
         };
-        await requestData(node ? base + '/' + encodeURIComponent(node.id) : base, {
+        await requestData(node ? nodeUrl(node.id) : base, {
           method: node ? 'PUT' : 'POST',
           body,
         });
       }}
     >
-      <Input
-        name="name"
-        label="节点名称"
-        required
-        defaultValue={node?.name}
-        placeholder="如：华南一号"
-      />
-      <Input name="region" label="地区" defaultValue={node?.region} />
-      <Field name="engine" label="下载引擎">
+      <Input name="name" label={en ? 'Node name' : '节点名称'} required defaultValue={node?.name} />
+      <Input name="region" label={en ? 'Region' : '地区'} defaultValue={node?.region} />
+      <Field name="engine" label={engineLabel}>
         <Picker
-          label="下载引擎"
+          label={engineLabel}
           value={engine}
           disabled={legacy}
           options={engines}
@@ -95,76 +157,115 @@ function NodeEditor({
       <Input
         type="number"
         name="speed_limit_kbps"
-        label="限速（kbps，0 为不限速）"
+        label={en ? 'Speed limit (kbps, 0 for unlimited)' : '限速（kbps，0 为不限速）'}
         required
         min={0}
         max={2147483647}
         defaultValue={node?.speed_limit_kbps ?? 0}
       />
       {legacy ? (
-        <small className="wide">接口与密钥沿用系统设置中的 Aria2 配置</small>
+        <small className="wide">
+          {en
+            ? 'Aria2 URL and credentials are managed in system settings.'
+            : '接口与密钥沿用系统设置中的 Aria2 配置'}
+        </small>
       ) : (
         <>
           <Input
             name="endpoint"
             type="url"
-            label={qb ? 'Web UI 地址' : 'RPC 地址'}
+            label={qb ? (en ? 'Web UI URL' : 'Web UI 地址') : en ? 'RPC URL' : 'RPC 地址'}
             wide
             required
-            defaultValue={node?.endpoint}
+            value={endpoint}
+            onChange={(e) => setEndpoint(e.target.value)}
             placeholder={qb ? 'http://qbittorrent:8080' : 'http://aria2:6800/jsonrpc'}
           />
-          {qb && (
+          <div hidden={!qb}>
             <Input
               name="username"
-              label="用户名"
+              label={en ? 'Username' : '用户名'}
               defaultValue={node?.username}
               autoComplete="off"
             />
-          )}
+          </div>
           <Input
             name="secret"
             type="password"
             autoComplete="new-password"
-            label={qb ? '密码' : 'RPC 密钥'}
-            placeholder={node?.secret_configured ? '留空保留原值' : ''}
+            label={qb ? (en ? 'Password' : '密码') : en ? 'RPC secret' : 'RPC 密钥'}
+            disabled={clear}
+            required={changed && !clear}
+            placeholder={
+              clear
+                ? ''
+                : changed
+                  ? en
+                    ? 'Re-enter credentials'
+                    : '请重新输入凭据'
+                  : node?.secret_configured
+                    ? en
+                      ? 'Leave blank to keep'
+                      : '留空保留原值'
+                    : ''
+            }
           />
-          {node?.secret_configured && <Check name="clear_secret" label="清除凭据" />}
+          {node?.secret_configured && (
+            <label className="adm-check">
+              <input
+                type="checkbox"
+                className="md-switch"
+                name="clear_secret"
+                checked={clear}
+                onChange={(e) => setClear(e.target.checked)}
+              />
+              {en ? 'Clear credentials' : '清除凭据'}
+            </label>
+          )}
         </>
       )}
-      <Field name="mode" label="下载完成后" wide>
+      <Field name="mode" label={modeLabel} wide>
         <Picker
-          label="下载完成后"
+          label={modeLabel}
           value={mode}
-          options={{ drive: '转存到用户网盘', node: '仅保存在下载节点' }}
+          options={
+            en
+              ? { drive: 'User drive', node: 'Download node only' }
+              : { drive: '转存到用户网盘', node: '仅保存在下载节点' }
+          }
           onChange={setMode}
         />
       </Field>
       <Input
         name="remote_dir"
-        label="下载器目录"
+        label={en ? 'Download directory' : '下载器目录'}
         required={mode === 'drive' || qb}
         defaultValue={node?.remote_dir}
         placeholder="/downloads"
       />
-      {mode === 'drive' && (
+      <div hidden={mode !== 'drive'}>
         <Input
           name="mount_path"
-          label="Worker 对应挂载路径"
-          required
+          label={en ? 'Worker mount path' : 'Worker 对应挂载路径'}
+          disabled={mode !== 'drive'}
+          required={mode === 'drive'}
           defaultValue={node?.mount_path}
           placeholder="/mnt/downloads"
         />
-      )}
-      <Field name="access" label="允许使用的用户组" wide>
+      </div>
+      <Field name="access" label={accessLabel} wide>
         <Picker
-          label="允许使用的用户组"
+          label={accessLabel}
           value={access}
-          options={{ all: '全部已开通离线下载的组', selected: '指定用户组' }}
+          options={
+            en
+              ? { all: 'All groups with remote downloads', selected: 'Selected groups' }
+              : { all: '全部已开通离线下载的组', selected: '指定用户组' }
+          }
           onChange={setAccess}
         />
       </Field>
-      {access === 'selected' && (
+      <div className={access === 'selected' ? 'contents' : 'hidden'}>
         <PagedFields>
           {groups.map((g) => (
             <Check
@@ -175,279 +276,724 @@ function NodeEditor({
             />
           ))}
         </PagedFields>
-      )}
-      <Check name="enabled" label="启用节点" initial={node?.enabled ?? true} />
+      </div>
+      <Check
+        name="enabled"
+        label={en ? 'Enable node' : '启用节点'}
+        initial={node?.enabled ?? true}
+      />
     </Editor>
   );
 }
 
-const loadNodes = () => Promise.all([requestData<TaskNode[]>(base), admin.listGroups()]);
+type ProbeProgress = { total: number; done: number; active: string[] };
 
-function Nodes() {
+function useNodeChecks(reload: () => void) {
+  const { locale } = useApp().state;
+  const [progress, setProgress] = useState<ProbeProgress>();
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [passed, setPassed] = useState(0);
+  const controller = useRef<AbortController>(null);
+  useEffect(() => () => controller.current?.abort(), []);
+
+  function clearError(id?: string) {
+    setPassed(0);
+    if (!id) return;
+    setErrors((prev) => {
+      if (!prev[id]) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+  }
+
+  async function probe(nodes: TaskNode[]) {
+    if (controller.current || !nodes.length) return;
+    controller.current = new AbortController();
+    const { signal } = controller.current;
+    const queue = nodes.values();
+    const total = nodes.length;
+    const nextErrors = { ...errors };
+    setPassed(0);
+    setProgress({ total, done: 0, active: [] });
+    async function worker() {
+      for (const { id } of queue) {
+        if (signal.aborted) return;
+        delete nextErrors[id];
+        setProgress((p) => p && { ...p, active: [...p.active, id] });
+        try {
+          await requestData(nodeUrl(id) + '/probe', { method: 'POST', signal });
+        } catch (e) {
+          if (signal.aborted) return;
+          nextErrors[id] =
+            e instanceof ApiError && e.code === 'STORAGE_UNAVAILABLE'
+              ? e.message
+              : formatError(locale, e);
+        }
+        setProgress(
+          (p) => p && { ...p, done: p.done + 1, active: p.active.filter((key) => key !== id) },
+        );
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(total, parallelChecks) }, worker));
+    if (signal.aborted) return;
+    controller.current = null;
+    setErrors(nextErrors);
+    if (nodes.every((n) => !nextErrors[n.id])) setPassed(total);
+    setProgress(undefined);
+    // Failed probes may also update health and checked_at.
+    reload();
+  }
+  return { probe, progress, errors, passed, clearError };
+}
+
+function Health({ node, en }: { node: TaskNode; en: boolean }) {
+  if (!node.enabled)
+    return <span className="adm-badge task-disabled">{en ? 'Disabled' : '已停用'}</span>;
+  if (node.health === 'online') return <Badge tone="success">{en ? 'Online' : '在线'}</Badge>;
+  if (node.health === 'offline') return <Badge tone="error">{en ? 'Offline' : '离线'}</Badge>;
+  return <Badge tone="warn">{en ? 'Unknown' : '未知'}</Badge>;
+}
+
+function Nodes({ visible }: { visible: boolean }) {
+  const en = useApp().state.locale === 'en-US';
   const source = useResource(loadNodes);
+  const groups = useResource(admin.listGroups);
+  const { reload } = source;
+  const { probe, progress, errors, passed, clearError } = useNodeChecks(reload);
   const [edit, setEdit] = useState<TaskNode | null>();
+  const [remove, setRemove] = useState<TaskNode>();
+  const [failedOnly, setFailedOnly] = useState(false);
+  const groupNames = useMemo(() => new Map(groups.data?.map((g) => [g.id, g.name])), [groups.data]);
+  const busy = !!progress;
+  const idle = visible && !busy && edit === undefined && !remove && !!source.data;
+  useVisibleRefresh(reload, idle, 60_000);
+  const wasVisible = useRef(visible);
+  useEffect(() => {
+    if (!wasVisible.current && visible && !busy) reload();
+    wasVisible.current = visible;
+  }, [visible, busy, reload]);
   return (
-    <Resource source={source} keepPrevious>
-      {([nodes, groups]) => (
-        <>
-          <div className="adm-actions">
-            <button type="button" className="adm-primary" onClick={() => setEdit(null)}>
-              <Plus size={18} />
-              新增下载节点
-            </button>
-            <Reload reload={source.reload} />
-          </div>
-          <div className="adm-panel">
-            {nodes.length ? (
-              <PagedTable
-                items={nodes}
-                head={[
-                  '名称 / 地区',
-                  '引擎 / 保存位置',
-                  '限速',
-                  '用户组',
-                  '状态 / 最近心跳',
-                  '操作',
-                ]}
-              >
-                {(n) => {
-                  const url = base + '/' + encodeURIComponent(n.id);
-                  return (
-                    <tr key={n.id}>
-                      <td>
-                        <strong>{n.name}</strong>
-                        <small>{n.region || '—'}</small>
-                      </td>
-                      <td>
-                        {engines[n.engine]}
-                        <small>{n.mount_path ? '转存网盘' : '节点直存'}</small>
-                      </td>
-                      <td>{n.speed_limit_kbps ? n.speed_limit_kbps + ' kbps' : '不限速'}</td>
-                      <td>
-                        {n.group_ids.length
-                          ? n.group_ids
-                              .map((id) => groups.find((g) => g.id === id)?.name ?? '已删除组')
-                              .join('、')
-                          : '全部授权组'}
-                      </td>
-                      <td>
-                        <Badge
-                          tone={
-                            !n.enabled
-                              ? 'warn'
-                              : n.health === 'online'
-                                ? 'success'
-                                : n.health === 'offline'
-                                  ? 'error'
-                                  : 'info'
-                          }
-                        >
-                          {!n.enabled
-                            ? '已停用'
-                            : { online: '在线', offline: '离线', unknown: '待检测' }[n.health]}
-                        </Badge>
-                        <small>{when(n.checked_at)}</small>
-                      </td>
-                      <td>
-                        <div className="adm-row">
-                          <Action
-                            label="检测"
-                            message="连接正常"
-                            action={() => requestData(url + '/probe', { method: 'POST' })}
-                            done={source.reload}
-                          />
-                          <button type="button" className="adm-link" onClick={() => setEdit(n)}>
-                            编辑
-                          </button>
-                          {n.id !== 'legacy-aria2' && (
-                            <Action
-                              label="删除节点"
-                              confirm={'删除节点「' + n.name + '」？'}
-                              message="已删除节点"
-                              action={() => requestRaw(url, { method: 'DELETE' })}
-                              done={source.reload}
-                            />
+    <div className="adm-panel task-nodes" hidden={!visible}>
+      <ErrorBar message={groups.error} retry={groups.reload} />
+      <Resource source={source} keepPrevious>
+        {(nodes) => {
+          const enabled = nodes.filter((n) => n.enabled);
+          const failed = enabled.filter((n) => errors[n.id]);
+          const filtered = failedOnly && failed.length > 0;
+          return (
+            <>
+              <div className="adm-tools">
+                <button
+                  type="button"
+                  className="adm-primary"
+                  disabled={busy || !groups.data}
+                  onClick={() => setEdit(null)}
+                >
+                  <Plus size={17} />
+                  {en ? 'Add node' : '新增下载节点'}
+                </button>
+                <button
+                  type="button"
+                  className="adm-secondary"
+                  disabled={busy || !enabled.length}
+                  onClick={() => {
+                    setFailedOnly(false);
+                    void probe(enabled);
+                  }}
+                >
+                  {en ? 'Check enabled' : '检测已启用节点'} ({enabled.length})
+                </button>
+                <div className="task-check-result" role="status">
+                  {busy ? (
+                    <span>
+                      {en ? 'Checking' : '检测中'} {progress.done} / {progress.total}
+                    </span>
+                  ) : failed.length > 0 ? (
+                    <>
+                      <button
+                        type="button"
+                        className="adm-link"
+                        aria-pressed={filtered}
+                        onClick={() => setFailedOnly(!filtered)}
+                      >
+                        {filtered
+                          ? en
+                            ? 'Show all'
+                            : '显示全部'
+                          : en
+                            ? 'View failures'
+                            : '查看失败项'}
+                      </button>
+                      <button type="button" className="adm-link" onClick={() => void probe(failed)}>
+                        {en ? 'Retry failed' : '重试失败项'} ({failed.length})
+                      </button>
+                    </>
+                  ) : (
+                    passed > 0 && (
+                      <span className="task-passed">
+                        {en ? 'Checks passed' : '检测通过'} ({passed})
+                      </span>
+                    )
+                  )}
+                </div>
+                <button
+                  type="button"
+                  className="adm-icon"
+                  disabled={busy}
+                  aria-label={en ? 'Refresh' : '刷新'}
+                  title={en ? 'Refresh' : '刷新'}
+                  onClick={() => {
+                    clearError();
+                    reload();
+                    groups.reload();
+                  }}
+                >
+                  <RefreshCw size={16} />
+                </button>
+              </div>
+              {nodes.length ? (
+                <PagedTable
+                  items={filtered ? failed : nodes}
+                  head={
+                    en
+                      ? [
+                          'Node / Region',
+                          'Engine / Destination',
+                          'Access / Limit',
+                          'Status / Last check',
+                          'Actions',
+                        ]
+                      : [
+                          '名称 / 地区',
+                          '引擎 / 保存位置',
+                          '用户组 / 限速',
+                          '状态 / 最近检查',
+                          '操作',
+                        ]
+                  }
+                >
+                  {(n) => {
+                    const checking = progress?.active.includes(n.id);
+                    const names = n.group_ids
+                      .map(
+                        (id) =>
+                          groupNames.get(id) ??
+                          (groups.data ? (en ? 'Deleted group' : '已删除组') : id),
+                      )
+                      .join(en ? ', ' : '、');
+                    return (
+                      <tr key={n.id}>
+                        <td>
+                          <strong>{n.name}</strong>
+                          {n.region && <small>{n.region}</small>}
+                        </td>
+                        <td>
+                          {engines[n.engine]}
+                          <small>{modeName(n.mount_path ? 'drive' : 'node', en)}</small>
+                        </td>
+                        <td>
+                          {n.group_ids.length > 2 ? (
+                            <details>
+                              <summary>
+                                {en
+                                  ? `${n.group_ids.length} groups`
+                                  : `${n.group_ids.length} 个用户组`}
+                              </summary>
+                              {names}
+                            </details>
+                          ) : (
+                            names || (en ? 'All eligible groups' : '全部授权组')
                           )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                }}
-              </PagedTable>
-            ) : (
-              <Empty label="暂无下载节点" />
-            )}
-          </div>
-          {edit !== undefined && (
-            <NodeEditor
-              node={edit}
-              groups={groups}
-              close={() => setEdit(undefined)}
-              done={source.reload}
-            />
-          )}
-        </>
+                          <small>
+                            {n.speed_limit_kbps
+                              ? n.speed_limit_kbps + ' kbps'
+                              : en
+                                ? 'Unlimited'
+                                : '不限速'}
+                          </small>
+                        </td>
+                        <td>
+                          <Health node={n} en={en} />
+                          <small>
+                            {n.checked_at ? (
+                              <time dateTime={n.checked_at}>{timestamp(n.checked_at, en)}</time>
+                            ) : en ? (
+                              'Never checked'
+                            ) : (
+                              '尚未检查'
+                            )}
+                          </small>
+                          {errors[n.id] && !checking && (
+                            <small className="task-error">
+                              {en ? 'Last manual check failed: ' : '上次手动检测失败：'}
+                              {errors[n.id]}
+                            </small>
+                          )}
+                        </td>
+                        <td>
+                          <div className="adm-row">
+                            <button
+                              type="button"
+                              className="adm-link"
+                              disabled={busy}
+                              onClick={() => {
+                                setFailedOnly(filtered);
+                                void probe([n]);
+                              }}
+                            >
+                              {checking ? (en ? 'Checking…' : '检测中…') : en ? 'Check' : '检测'}
+                            </button>
+                            <button
+                              type="button"
+                              className="adm-link"
+                              disabled={busy || !groups.data}
+                              onClick={() => setEdit(n)}
+                            >
+                              {en ? 'Edit' : '编辑'}
+                            </button>
+                            {n.id !== 'legacy-aria2' && (
+                              <button
+                                type="button"
+                                className="adm-link danger"
+                                disabled={busy}
+                                onClick={() => setRemove(n)}
+                              >
+                                {en ? 'Delete' : '删除节点'}
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  }}
+                </PagedTable>
+              ) : (
+                <Empty label={en ? 'No download nodes' : '暂无下载节点'} />
+              )}
+            </>
+          );
+        }}
+      </Resource>
+      {edit !== undefined && groups.data && (
+        <NodeEditor
+          node={edit}
+          groups={groups.data}
+          close={() => setEdit(undefined)}
+          done={() => {
+            clearError(edit?.id);
+            setFailedOnly(false);
+            reload();
+          }}
+        />
       )}
-    </Resource>
+      {remove && (
+        <Editor
+          title={en ? 'Delete node' : '删除节点'}
+          close={() => setRemove(undefined)}
+          submit={en ? 'Delete' : '确认删除节点'}
+          danger
+          message={en ? 'Node deleted' : '已删除节点'}
+          save={() => requestRaw(nodeUrl(remove.id), { method: 'DELETE' })}
+          done={() => {
+            clearError(remove.id);
+            reload();
+          }}
+        >
+          <p className="wide">{en ? `Delete “${remove.name}”?` : `删除节点「${remove.name}」？`}</p>
+        </Editor>
+      )}
+    </div>
   );
 }
 
 export default function Tasks() {
+  const en = useApp().state.locale === 'en-US';
   const [nodes, show] = useState(false);
+  const [visited, setVisited] = useState(false);
+  const filters = useQuery();
   return (
-    <>
-      <div className="adm-row" role="group" aria-label="任务管理">
+    <div className="adm-tasks">
+      <div className="adm-row" role="group" aria-label={en ? 'Task management' : '任务管理'}>
         <button
           type="button"
           aria-pressed={!nodes}
           className={nodes ? 'adm-secondary' : 'adm-primary'}
           onClick={() => show(false)}
         >
-          任务列表
+          {en ? 'Tasks' : '任务列表'}
         </button>
         <button
           type="button"
           aria-pressed={nodes}
           className={nodes ? 'adm-primary' : 'adm-secondary'}
-          onClick={() => show(true)}
+          onClick={() => {
+            setVisited(true);
+            show(true);
+          }}
         >
-          下载节点
+          {en ? 'Download nodes' : '下载节点'}
         </button>
       </div>
-      {nodes ? <Nodes /> : <JobList />}
+      {!nodes && <JobList filters={filters} />}
+      {visited && <Nodes visible={nodes} />}
+    </div>
+  );
+}
+
+const englishStatuses: typeof jobLabels = {
+  queued: 'Queued',
+  running: 'Running',
+  paused: 'Paused',
+  succeeded: 'Completed',
+  failed: 'Failed',
+  canceled: 'Canceled',
+};
+
+const kinds: Record<string, string> = {
+  ...taskNames,
+  cleanup_expired_uploads: '清理过期上传',
+  purge_objects: '清理存储对象',
+  revoke_drive_token: '撤销云盘授权',
+};
+const englishKinds: Record<string, string> = {
+  offline_download: 'Remote download',
+  compress: 'Compress',
+  extract: 'Extract',
+  policy_batch: 'Storage migration and import',
+  cleanup_expired_uploads: 'Clean up expired uploads',
+  purge_objects: 'Purge objects',
+  revoke_drive_token: 'Revoke drive access',
+};
+
+const stages: Record<string, [string, string]> = {
+  parse: ['解析来源', 'Parsing'],
+  fetch: ['下载', 'Downloading'],
+  verify: ['校验', 'Verifying'],
+  store: ['转存', 'Saving'],
+  queued: ['排队', 'Queued'],
+  running: ['执行', 'Running'],
+  completed: ['完成', 'Completed'],
+  failed: ['失败', 'Failed'],
+  canceled: ['已取消', 'Canceled'],
+};
+
+function JobProgress({ job, en }: { job: AdminJob; en: boolean }) {
+  const { status, stage, progress, result } = job;
+  const downloaded = typeof result?.downloaded_bytes === 'string' ? result.downloaded_bytes : '';
+  const total = typeof result?.total_bytes === 'string' ? result.total_bytes : '';
+  const showStage = stage && stage !== status && !(stage === 'completed' && status === 'succeeded');
+  return (
+    <div className="adm-meter" data-job={status}>
+      <div className="task-progress">
+        <Badge
+          tone={
+            status === 'succeeded'
+              ? 'success'
+              : status === 'failed'
+                ? 'error'
+                : status === 'paused'
+                  ? 'warn'
+                  : 'info'
+          }
+        >
+          {(en ? englishStatuses : jobLabels)[status]}
+        </Badge>
+        {showStage && <span>{stages[stage]?.[en ? 1 : 0] ?? stage}</span>}
+        <strong>{progress}%</strong>
+      </div>
+      <progress value={progress} max={100} aria-label={en ? 'Task progress' : '任务进度'} />
+      {(downloaded || total) && (
+        <span title={[downloaded, total].filter(Boolean).join(' / ') + ' B'}>
+          {downloaded && total
+            ? bytes(downloaded) + ' / ' + bytes(total)
+            : downloaded
+              ? (en ? 'Downloaded: ' : '已下载 ') + bytes(downloaded)
+              : (en ? 'Total: ' : '总计 ') + bytes(total)}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function JobDetails({ job, en }: { job: AdminJob; en: boolean }) {
+  const { result, kind, error_code, error_message } = job;
+  const executor = typeof result?.executor_name === 'string' ? result.executor_name : '';
+  const preferred = typeof result?.preferred_name === 'string' ? result.preferred_name : '';
+  const region = typeof result?.region === 'string' ? result.region : '';
+  const engine = typeof result?.engine === 'string' ? result.engine : '';
+  const info = [region, engines[engine as Engine] ?? engine, modeName(result?.mode, en)].filter(
+    Boolean,
+  );
+  const saved = result?.saved_count;
+  return (
+    <>
+      {executor && <strong>{executor}</strong>}
+      {info.length > 0 && <small>{info.join(' / ')}</small>}
+      {result?.reassigned === true && (
+        <small className="task-switch">
+          {en ? 'Switched to backup' : '已切换备用节点'}
+          {preferred && (en ? ' / Preferred: ' : ' / 首选：') + preferred}
+        </small>
+      )}
+      {typeof saved === 'number' && (
+        <small>{en ? `Files saved: ${saved}` : `已转存 ${saved} 个文件`}</small>
+      )}
+      {kind === 'offline_download' ? (
+        <small>
+          {en ? 'Attempts: ' : '执行次数：'}
+          {job.attempt}
+        </small>
+      ) : (
+        <small>
+          {en ? 'Retries: ' : '重试：'}
+          {Math.max(0, job.attempt - 1)} / {Math.max(0, job.max_attempts - 1)}
+        </small>
+      )}
+      {(error_code || error_message) && (
+        <small className="task-error">
+          {[error_code, error_message].filter(Boolean).join(' / ')}
+        </small>
+      )}
     </>
   );
 }
 
-const stageName: Record<string, string> = {
-  queued: '排队',
-  parse: '解析来源',
-  fetch: '下载',
-  verify: '校验',
-  store: '转存',
-  completed: '完成',
-  failed: '失败',
-  canceled: '已取消',
-};
-function JobList() {
-  const { refreshJobs } = useApp();
-  const filters = useQuery();
-  const source = useResource(admin.listJobs, filters.params);
-  const done = () => {
-    source.reload();
-    void refreshJobs();
-  };
+function JobIds({ job, en }: { job: AdminJob; en: boolean }) {
+  const result = job.result;
   return (
-    <div className="adm-panel">
+    <details className="task-ids">
+      <summary>
+        <span>{job.id}</span>
+      </summary>
+      {job.user_id && (
+        <small>
+          {en ? 'User ID' : '用户 ID'}: {job.user_id}
+        </small>
+      )}
+      {typeof result?.executor_id === 'string' && result.executor_id && (
+        <small>
+          {en ? 'Executor ID' : '执行节点 ID'}: {result.executor_id}
+        </small>
+      )}
+      {typeof result?.node_id === 'string' && result.node_id && (
+        <small>
+          {en ? 'File ID' : '文件 ID'}: {result.node_id}
+        </small>
+      )}
+    </details>
+  );
+}
+
+type JobAction = 'retry' | 'pause' | 'cancel';
+
+function JobList({ filters }: { filters: Filters }) {
+  const {
+    state: { locale },
+    toast,
+    refreshJobs,
+  } = useApp();
+  const en = locale === 'en-US';
+  const types = en ? englishKinds : kinds;
+  const source = useResource(admin.listJobs, filters.params);
+  const { data, reload } = source;
+  const [cancel, setCancel] = useState<AdminJob>();
+  const [busy, setBusy] = useState('');
+  const active = data?.items.some((j) => j.status === 'queued' || j.status === 'running');
+  useVisibleRefresh(reload, !!active && !busy && !cancel, 10_000);
+
+  async function act(job: AdminJob, action: JobAction) {
+    setBusy(job.id);
+    try {
+      if (action === 'pause') {
+        await requestData('/api/v1/jobs/' + encodeURIComponent(job.id) + '/pause', {
+          method: 'POST',
+        });
+        toast(en ? 'Task paused' : '任务已暂停', 'success');
+      } else if (action === 'cancel') {
+        await admin.cancelJob(job.id);
+        toast(en ? 'Task canceled' : '任务已取消', 'success');
+      } else {
+        await admin.retryJob(job.id);
+        toast(en ? 'Task queued' : '已重新加入队列', 'success');
+      }
+      void refreshJobs();
+    } catch (error) {
+      const conflict = error instanceof ApiError && error.code === 'VERSION_CONFLICT';
+      toast(
+        conflict
+          ? en
+            ? 'Task status changed. Refreshing…'
+            : '任务状态已变更，正在刷新'
+          : formatError(locale, error),
+        'error',
+      );
+    } finally {
+      setBusy('');
+      setCancel(undefined);
+      reload();
+    }
+  }
+
+  const kindLabel = en ? 'Task type' : '任务类型';
+  return (
+    <div className="adm-panel task-jobs">
       <div className="adm-tools">
-        <SearchBox filters={filters} label="搜索任务或用户" />
-        <Select name="status" label="全部状态" filters={filters} items={jobLabels} />
-        <SearchBox filters={filters} label="任务类型" name="kind" />
-        <Reload reload={source.reload} />
+        <SearchBox filters={filters} label={en ? 'Search tasks or users' : '任务、用户或错误码'} />
+        <Select
+          name="status"
+          label={en ? 'All statuses' : '全部状态'}
+          filters={filters}
+          items={en ? englishStatuses : jobLabels}
+        />
+        <form
+          className="adm-search"
+          onSubmit={(e) => {
+            e.preventDefault();
+            filters.change('kind', value(new FormData(e.currentTarget), 'kind'));
+          }}
+        >
+          <input
+            type="search"
+            name="kind"
+            key={filters.params.kind}
+            defaultValue={filters.params.kind}
+            aria-label={kindLabel}
+            placeholder={kindLabel}
+            list="task-kinds"
+            onChange={(e) => {
+              const kind = e.target.value;
+              if (!kind || Object.hasOwn(types, kind)) filters.change('kind', kind);
+            }}
+          />
+          <datalist id="task-kinds">
+            {Object.entries(types).map(([key, label]) => (
+              <option key={key} value={key}>
+                {label}
+              </option>
+            ))}
+          </datalist>
+          <button type="submit" aria-label={en ? 'Filter by task type' : '按任务类型筛选'}>
+            <Search size={16} />
+          </button>
+        </form>
+        <button
+          type="button"
+          className="adm-icon"
+          onClick={reload}
+          aria-label={en ? 'Refresh' : '刷新'}
+          title={en ? 'Refresh' : '刷新'}
+        >
+          <RefreshCw size={16} />
+        </button>
       </div>
       <Results filters={filters} source={source}>
-        {({ items }) => (
+        {({ items, page }) => (
           <Table
-            head={[
-              '任务类型 / ID',
-              '状态 / 阶段',
-              '进度',
-              '所属用户',
-              '重试 / 上限',
-              '错误信息',
-              '更新时间',
-              '操作',
-            ]}
+            page={page}
+            head={
+              en
+                ? ['Task / Owner', 'Status / Progress', 'Execution details', 'Updated / Actions']
+                : ['任务 / 所属用户', '状态 / 进度', '执行详情', '更新时间 / 操作']
+            }
           >
-            {items.map((j) => (
-              <tr key={j.id}>
-                <td>
-                  <strong>{taskNames[j.kind] ?? j.kind}</strong>
-                  {typeof j.result?.executor_name === 'string' && (
+            {items.map((j) => {
+              const running = j.status === 'queued' || j.status === 'running';
+              const paused = j.status === 'paused';
+              return (
+                <tr key={j.id}>
+                  <td>
+                    <strong title={j.kind}>{types[j.kind] ?? j.kind}</strong>
                     <small>
-                      {j.result.executor_name} /{' '}
-                      {j.result.mode === 'node' ? '节点直存' : '转存网盘'}
+                      {j.user_name || j.user_id || (en ? 'System' : '系统')}
+                      {j.user_email && ' / ' + j.user_email}
                     </small>
-                  )}
-                  <small>{j.id}</small>
-                </td>
-                <td>
-                  <Badge
-                    tone={
-                      j.status === 'succeeded'
-                        ? 'success'
-                        : j.status === 'failed'
-                          ? 'error'
-                          : j.status === 'paused'
-                            ? 'warn'
-                            : 'info'
-                    }
-                  >
-                    {jobLabels[j.status]}
-                  </Badge>
-                  <small>{stageName[j.stage] ?? j.stage}</small>
-                </td>
-                <td>
-                  <div className="adm-meter">
-                    {j.progress}%<progress value={j.progress} max={100} aria-label="任务进度" />
-                  </div>
-                </td>
-                <td>
-                  {j.user_name || j.user_id || '系统'}
-                  <small>{j.user_email}</small>
-                </td>
-                <td>
-                  {Math.max(0, j.attempt - 1)} / {Math.max(0, j.max_attempts - 1)}
-                </td>
-                <td>
-                  {j.error_code || j.error_message ? (
-                    <>
-                      <strong>{j.error_code}</strong>
-                      <small>{j.error_message}</small>
-                    </>
-                  ) : (
-                    '—'
-                  )}
-                </td>
-                <td>{when(j.updated_at)}</td>
-                <td>
-                  <div className="adm-row">
-                    {['failed', 'paused', 'canceled'].includes(j.status) && (
-                      <Action
-                        label={j.status === 'paused' ? '继续' : '重试'}
-                        action={() => admin.retryJob(j.id)}
-                        message="已重新加入队列"
-                        done={done}
-                      />
-                    )}
-                    {j.kind === 'offline_download' && ['queued', 'running'].includes(j.status) && (
-                      <Action
-                        label="暂停"
-                        action={() =>
-                          requestData('/api/v1/jobs/' + encodeURIComponent(j.id) + '/pause', {
-                            method: 'POST',
-                          })
-                        }
-                        message="任务已暂停"
-                        done={done}
-                      />
-                    )}
-                    {['queued', 'running', 'paused'].includes(j.status) && (
-                      <Action
-                        label="取消任务"
-                        confirm={'取消任务 ' + j.kind + '（' + j.id + '）？'}
-                        action={() => admin.cancelJob(j.id)}
-                        message="任务已取消"
-                        done={done}
-                      />
-                    )}
-                  </div>
-                </td>
-              </tr>
-            ))}
+                    <JobIds job={j} en={en} />
+                  </td>
+                  <td>
+                    <JobProgress job={j} en={en} />
+                  </td>
+                  <td>
+                    <JobDetails job={j} en={en} />
+                  </td>
+                  <td>
+                    <small>
+                      <time dateTime={j.updated_at}>{timestamp(j.updated_at, en)}</time>
+                    </small>
+                    <div className="adm-row">
+                      {busy === j.id ? (
+                        <small>{en ? 'Processing…' : '处理中…'}</small>
+                      ) : (
+                        <>
+                          {(paused || j.status === 'failed' || j.status === 'canceled') && (
+                            <button
+                              type="button"
+                              className="adm-link"
+                              disabled={!!busy}
+                              onClick={() => void act(j, 'retry')}
+                            >
+                              {paused ? (en ? 'Resume' : '继续') : en ? 'Retry' : '重试'}
+                            </button>
+                          )}
+                          {j.kind === 'offline_download' && running && (
+                            <button
+                              type="button"
+                              className="adm-link"
+                              disabled={!!busy}
+                              onClick={() => void act(j, 'pause')}
+                            >
+                              {en ? 'Pause' : '暂停'}
+                            </button>
+                          )}
+                          {(running || paused) && (
+                            <button
+                              type="button"
+                              className="adm-link danger"
+                              disabled={!!busy}
+                              onClick={() => setCancel(j)}
+                            >
+                              {en ? 'Cancel task' : '取消任务'}
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
           </Table>
         )}
       </Results>
+      {cancel && (
+        <Modal
+          title={en ? 'Cancel task' : '取消任务'}
+          close={() => setCancel(undefined)}
+          busy={!!busy}
+        >
+          <p>
+            {types[cancel.kind] ?? cancel.kind} /{' '}
+            {cancel.user_name || cancel.user_id || (en ? 'System' : '系统')}
+          </p>
+          <small>{cancel.id}</small>
+          <footer>
+            <button
+              className="adm-secondary"
+              disabled={!!busy}
+              onClick={() => setCancel(undefined)}
+            >
+              {en ? 'Keep task' : '保留任务'}
+            </button>
+            <button
+              className="adm-danger"
+              disabled={!!busy}
+              onClick={() => void act(cancel, 'cancel')}
+            >
+              {en ? 'Confirm cancellation' : '确认取消任务'}
+            </button>
+          </footer>
+        </Modal>
+      )}
     </div>
   );
 }
