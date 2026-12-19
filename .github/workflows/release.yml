@@ -7,6 +7,21 @@ on:
   workflow_dispatch:
 
 jobs:
+  windows-sync:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Build Windows x64 sync client
+        shell: pwsh
+        run: ./desktop/build.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: meowpan-windows-sync
+          path: desktop/publish/MeowPan.Sync.exe
+          if-no-files-found: error
   build-release:
     runs-on: ubuntu-latest
     steps:
