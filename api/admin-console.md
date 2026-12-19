@@ -5,7 +5,7 @@
 - 使用现有会话，管理入口只向 `user.role === 'admin'` 展示。服务端根据会话查询角色，匿名 401，`user` 和 `operator` 均为 403，包括审计和监控。
 - POST、PATCH、DELETE 发送 `X-CSRF-Token`，取自 `/api/v1/bootstrap` 或 `/api/v1/auth/me` 的 `data.csrf_token`。成功响应为 `{data, request_id}`；204 无响应体。失败为 `{request_id, error: {code, message, retryable, field_errors?}}`。400 按 `field_errors` 展示字段提示，409 提示冲突。
 - `Page<T>` 为 `{items: T[], total, page, limit, total_pages}`。查询 `page` 从 1 起，`limit` 默认 20、上限 100。时间采用 RFC 3339 UTC，字节响应为十进制字符串，写入优先传字符串，避免 JavaScript 大整数精度损失。
-- 接入时先改 `app/src/lib/api.ts` 的管理用户列表：原 `UserDTO[]` 改为 `Page<AdminUser>`，从 `data.items` 取当前页。用户组、策略和接入配置仍为数组，审计日志保留顶层游标分页。
+- 用户列表从 `data.items` 读取当前页。用户组、策略和接入配置为数组。审计日志使用顶层游标，刷新和追加时按事件 ID 合并。
 
 ## 账号与权限
 
@@ -26,7 +26,7 @@
 
 用户排序键为 `created_at`、`last_login_at`、`quota_used_bytes`、`name`；`order` 为 `asc` 或 `desc`，默认创建时间倒序。`last_login_at` 来源为最近会话认证时间，无记录返回空字符串。用户含 `group_name` 及 `quota_limit_bytes`、`quota_used_bytes`、`quota_reserved_bytes`。角色为 `admin / operator / user`，状态为 `active / disabled`。
 
-Group 可写字段：`name, default_policy_id, quota_limit_bytes, max_file_size_bytes, trash_retention_days, share_enabled, drive_enabled, webdav_enabled, speed_limit_kbps, allow_remote_download`。只读字段含 `id, default_policy_name, member_count, created_at`。
+Group 可写字段：`name, default_policy_id, policy_ids, balance_weights, balance_region, allow_policy_migration, quota_limit_bytes, max_file_size_bytes, trash_retention_days, share_enabled, drive_enabled, webdav_enabled, speed_limit_kbps, allow_remote_download`。只读字段含 `id, default_policy_name, member_count, created_at`。
 
 ## 策略、文件、分享与回收站
 
@@ -50,8 +50,8 @@ Group 可写字段：`name, default_policy_id, quota_limit_bytes, max_file_size_
 | DELETE /trash/{id} | 无 | 204 |
 | POST /trash/purge-expired | 无 | `{purged_count, released_bytes, purged_objects, cleanup_pending}` |
 
-- 策略配置：`name, label, driver, endpoint, region, bucket, prefix, secret_ref, options, capabilities, allowed_mime_types, quota_total_bytes, max_file_size_bytes, enabled, is_default`。驱动表单使用 `GET /api/v1/storage/drivers`。保留密钥时省略对应键。切换默认策略会同步跟随旧默认值的内置组。上传策略优先级为显式指定、用户组默认、全局默认。
-- 文件排序键为 `updated_at`、`size_bytes`、`display_name`、`created_at`，默认更新时间倒序。`parent_id` 为同一用户目录 ID 或 `root`。移入回收站撤销子树分享并保留配额；永久删除释放配额，零引用对象进入 `purge_objects` 任务。`cleanup_pending=true` 表示物理清理尚有待重试项。
+- 策略配置：`name, label, driver, endpoint, region, bucket, prefix, secret_ref, options, capabilities, allowed_mime_types, quota_total_bytes, max_file_size_bytes, enabled, is_default`。驱动表单使用 `GET /api/v1/storage/drivers`。保留密钥时省略对应键。切换默认策略会同步跟随旧默认值的内置组。`group_ids` 将策略设为所选组的默认值。组内授权使用 `PATCH /groups/{id}`，`policy_ids` 包含默认策略，`balance_weights` 按策略 ID 分配 0 至 10000 的权重，`balance_region` 可限定地域。写入优先采用手动选择，其次为可用的目录首选，最后按组内权重或组默认分配。`speed_limit_kbps` 为每个下载响应的速率上限。
+- 文件排序键为 `updated_at`、`size_bytes`、`display_name`、`created_at`，默认更新时间倒序。`parent_id` 为同一用户目录 ID 或 `root`。移入回收站时撤销子树分享和直链，当前文件与保留的历史版本继续占用账户配额；永久删除释放配额，零引用对象进入 `purge_objects` 任务。`cleanup_pending=true` 表示物理清理尚有待重试项。
 - 分享状态为 `active / expired / revoked`。`revoked: false` 恢复授权，过期分享还需更新有效期。`expires_at` 传 `null` 或空字符串表示永久，省略保留原值。
 
 ## 设置、接入与运维
@@ -66,11 +66,19 @@ Group 可写字段：`name, default_policy_id, quota_limit_bytes, max_file_size_
 | POST /jobs/{id}/retry | 无，允许 failed、paused、canceled | AdminJob |
 | POST /jobs/{id}/cancel | 无，允许 queued、running、paused | AdminJob |
 | GET /audit-logs | since（默认 1h）、service、storage_backend、level、request_id、cursor、limit（默认 50） | `{data: AuditEvent[], page: {has_more, next_cursor}, request_id}` |
+| GET /reports | q、status、target、page、limit | 举报及处理记录 |
+| PATCH /reports/{id} | status 为 resolved、dismissed 或 revoked，附 resolution | revoked 同时撤销关联分享 |
+| GET /audit-archives | page、limit | 归档批次及事件数 |
+| POST /audit-archives | `{"before_date":"2026-12-01"}` | 归档所选 UTC 日期零点之前的未归档事件 |
+| GET /audit-archives/{id} | 无 | NDJSON 下载 |
+| DELETE /audit-archives/{id} | 无 | 204，永久删除该批次及所含事件 |
 | GET /metrics | 无 | Metrics：latency_p95_ms、error_rate、total_requests、oldest_queued_wait_seconds、policies、free_disk_bytes、updated_at |
 
-SiteSettings 键：`site_name, site_subtitle, site_announcement, registration_enabled, default_group_id, default_policy_id, max_upload_bytes, default_chunk_bytes, trash_retention_days, public_share_enabled, drive_enabled, offline_enabled`。
+站点设置包括名称、副标题、公告、注册默认组、上传与回收站限制、分享、离线下载、计费和下载开关。`site_announcement` 更新后按版本展示，用户确认后通过 `/api/v1/announcement/read` 记录已读。
 
-连接器键：`google, entra, github, google_drive, onedrive, dropbox, box, yandex_disk, webdav_drive`。管理端 `enabled` 为持久化开关，`credentials_ready` 表示环境凭据齐备，`available` 表示入口可用；另含 `redirect_uri, connected_count, purpose, protocol`。前台 `oauth_providers[].enabled` 为实际入口状态。
+- 登录服务：`GET /settings/oauth-login`，`PATCH /settings/oauth-login/{provider_key}`。`GET/PUT /settings/registration-domains` 配置注册域名和发件服务。前台按 `oauth_providers[].enabled` 展示入口。
+- 下载节点：`GET/POST /offline-nodes`，`PUT/DELETE /offline-nodes/{id}`，`POST /offline-nodes/{id}/probe`。
+- 会员与支付：`/billing` 下管理商品、订单、兑换码及对账。[配置与调用示例](v2-upgrade.md) 给出了支付回调、人工复核与转存流程。
 
 ## 主题与启动数据
 

@@ -19,25 +19,29 @@
 
 ## 管理员：系统设置
 
-- `GET /admin/settings/oauth-login`，`PATCH /admin/settings/oauth-login/{provider_key}`：`google|github|entra`。写 `enabled,display_name,client_id,client_secret?,tenant_id?`，租户仅 Entra；空密钥保留。读 `provider_key,display_name,enabled,protocol,client_id,tenant_id,redirect_uri,secret_configured,credentials_ready,available,connected_count`。保存后刷新 bootstrap；旧 `/admin/oauth-providers` 保留兼容。登录与绑定继续用 `POST /oauth/{provider}/start` 的 `purpose=login|bind`。
+- `GET /admin/settings/oauth-login`、`PATCH /admin/settings/oauth-login/{provider_key}`：Google、GitHub、Entra、QQ、Logto 和通用 OIDC。Logto 与 OIDC 支持多个命名实例，如 `oidc-staff`、`logto-team`。提交 `enabled,display_name,client_id,client_secret?,tenant_id?,issuer?,mapping?`，空密钥保留。按返回的 `redirect_uri` 配置回调，保存后刷新 bootstrap。`POST /oauth/{provider}/start` 可选 `purpose=login|bind|add`；绑定和添加账号需会话与 CSRF。QQ 需先在个人中心绑定。
+- `GET /auth/accounts` 列出本机账号，`POST /auth/accounts/login` 添加密码账号，`POST /auth/accounts/{id}/switch` 切换，`DELETE /auth/accounts/{id}` 移除。切换后刷新会话、CSRF、工作区及其他标签页。
+- `GET/PUT /admin/settings/registration-domains` 管理注册域名与邮件服务。启用过滤后，密码注册先调用 `POST /auth/registration-code` 验证邮箱。域名按完整名称匹配，拒绝优先。
 - `GET/PATCH /admin/settings`：`offline_enabled,billing_enabled,download_enabled` 默认开启；`offline_max_size_bytes` 默认 `"5368709120"`。`aria2_enabled,aria2_rpc_url,aria2_rpc_secret` 配置 RPC，URL 不带账号或查询串；只返回 `aria2_secret_configured`，空密钥保留。
 
 ## 离线下载
 
-`POST /jobs/offline` 发送 `{url,parent_id?,policy_id?,filename?}`，返回 201 Job。目标目录默认 root，策略默认取用户组。`GET /jobs` 查询，`GET /jobs/stream` 先发 `snapshot` 数组，随后 `job` 事件按 id 合并。Job 含 `id,user_id,kind,status,stage,progress,attempt,max_attempts,payload?,result?,error_code?,error_message?,request_id?,created_at,updated_at`。
+调用 `GET /jobs/offline-nodes` 选择组内节点。`POST /jobs/offline` 传 `url` 或 `torrent_base64` 二选一，可带 `node_id,parent_id,policy_id,filename`，返回 201 Job。目标目录默认 `root`。`GET /jobs/stream` 先发 `snapshot`，随后按 `job` 事件的 id 更新；断开后从 `GET /jobs` 刷新。
 
-- `kind=offline_download`。HTTP(S) 只接受公网地址，至多 5 次重定向。`parse → fetch → verify → store`，进度 0–100。`succeeded` 后用 `result.node_id` 定位文件。下载地址不回显。
-- 磁力链接 `magnet:?xt=urn:btih:…` 由 Aria2 节点接收，跟踪节点完成状态，文件保存在该节点；未启用时展示任务错误。
-- `POST /jobs/{id}/retry` 重试失败或取消任务，`POST /jobs/{id}/cancel` 取消排队或运行任务。限本人离线任务或管理员；管理员全局操作仍可走 `/admin/jobs/{id}/retry|cancel`。
+- HTTP(S) 下载写入目标目录。磁力链接及种子使用 Aria2 或 qBittorrent；在 `/admin/offline-nodes` 配置节点、组范围和限速。
+- 转存模式下，下载进程的 `remote_dir` 与 worker 的 `mount_path` 需要映射到同一实际目录，worker 按文件逐个转存。`result.mode=drive` 表示网盘转存，`node` 表示文件保留在节点上。旧 Aria2 RPC 配置可继续直存。
+- `POST /jobs/{id}/pause` 暂停，`POST /jobs/{id}/retry` 继续或重试，`POST /jobs/{id}/cancel` 取消。恢复 HTTP 任务会重新拉取，BT 任务沿用远端记录。
 
 ## 会员、订单和兑换
 
-`GET /billing/catalog` 返回 `{plans,packs,membership}`。套餐与扩容包共用 `id,name,quota_bytes,enabled`；Plan 增加 `group_id,monthly_price_cents,yearly_price_cents,benefits`；Pack 增加 `price_cents,duration_days`。默认 50 GB、500 GB、2 TB 与注册默认额度一致，按十进制 GB、TB 计量。三种预置扩容包价格为 0，显示“待定价”，管理员设置正价后可下单。会员字段 `plan_id,group_id,status,starts_at,expires_at,auto_renew,extra_quota_bytes,quota_limit_bytes,quota_used_bytes,quota_reserved_bytes`，总额度已含扩容。
+`GET /billing/catalog` 返回 `{plans,packs,membership}`。套餐与扩容包共用 `id,name,quota_bytes,enabled`；Plan 增加 `group_id,monthly_price_cents,yearly_price_cents,benefits`；Pack 增加 `price_cents,duration_days`。预置套餐分别为 50 GB、500 GB、2 TB，按十进制 GB、TB 计量。三种预置扩容包价格为 0，显示“待定价”，管理员设置正价后可下单。会员字段 `plan_id,group_id,status,starts_at,expires_at,auto_renew,extra_quota_bytes,quota_limit_bytes,quota_used_bytes,quota_reserved_bytes`，总额度已含扩容。
 
-- `POST /billing/orders`：`{type:"plan",product_id:"plan-pro",cycle:"monthly"}`。套餐周期 `monthly|yearly`，扩容包 `type=pack,cycle=once`。返回 pending。`GET /billing/orders` 返回本人订单数组：`id,order_no,user_id,type,product_id,product_name,cycle,amount_cents,status,payment_method,created_at,paid_at,expires_at`。
-- `POST /billing/orders/{id}/pay` 站内模拟确认，无外部扣款；重复支付返回原 paid 订单。`POST /billing/orders/{id}/cancel` 取消 pending。`POST /billing/redeem` 传 `{code}` 返回更新后的 catalog，同一用户同一码一次。支付、退款、兑换后刷新会员和用户信息。
-- `GET/POST /admin/billing/plans`、`GET/POST /admin/billing/packs`，`PATCH/DELETE` 对应 `/{id}`。写入商品字段，修改支持部分字段。`GET /admin/billing/orders` 支持 `page,limit,q,user_id,type,status,product_id,sort,order`，返回 `items,total,page,limit,total_pages`；`PATCH /admin/billing/orders/{id}` 传 `{status:"paid"|"refunded"|"canceled",payment_method?}`，退款只撤回该订单权益。
-- `GET/POST /admin/billing/redeem-codes`，`DELETE /admin/billing/redeem-codes/{id}`。生成参数 `type:plan|pack|quota,target_id?,quota_bytes?,duration_days?,max_uses?,count?,expires_at?,enabled?`。商品类用 target_id，自定义扩容用 quota_bytes；count 为 1–500，max_uses 默认 1，expires_at 为兑换截止时间。duration_days 为权益天数，0 时沿用扩容包期限或永久。返回数组，另含 `id,code,used_count,created_at`。
+- `POST /billing/orders` 支持 `Idempotency-Key`。例：`{"type":"plan","product_id":"plan-pro","cycle":"monthly"}`。套餐周期 `monthly|yearly`；扩容包 `pack` 或积分充值 `points` 用 `once`。积分充值的 `product_id` 为积分数字符串，100 积分抵 1 元。
+- `GET /billing/wallet` 取得渠道与积分余额。`POST /billing/orders/{id}/pay` 传 `payment_method`，按可用渠道选择 `points|manual|wechat|alipay|stripe|custom`。从 `GET /billing/orders/{id}` 读取 `amount_cents,status,checkout_until,refunded_cents,refund_request`。外部跳转返回后查询到账状态，`paid` 后刷新权益；`POST /billing/orders/{id}/cancel` 取消允许撤回的待付订单。
+- 支付渠道通知入口是 `POST /api/v1/billing/notify/{channel}`。密钥配置、签名和通知字段见 [OpenAPI](openapi.yaml) 中的 `/billing/notify/{channel}`。Stripe 使用正式环境事件。接入时核对原订单金额、重复通知和退款撤权。
+- `GET /public/shares/{token}/checkout` 获取分享现价和订单状态，访客浏览器需保留购买凭据 Cookie。`POST` 传 `price_cents,payment_method`。价格变化返回 409，刷新后由用户确认；已送审或在途订单按锁定金额处理。分享收益按下单时的 `MEOWPAN_SHARE_BPS` 计算，默认 8000 基点，冻结 7 天。
+- `/admin/billing/plans` 和 `/admin/billing/packs` 管理商品。`GET /admin/billing/orders` 查询订单，`PATCH /admin/billing/orders/{id}` 提交 `status=paid|refunded|reject|canceled`。线下到账和退款须两名不同管理员复核；账目核对见 `/admin/billing/reconciliation`。
+- `POST /admin/billing/redeem-codes` 生成 `plan|pack|quota|points` 兑换码，分别指定 `target_id`、`quota_bytes` 或 `points`，可设置份数、次数及有效期。仅生成时返回完整码。`POST /billing/redeem` 传 `{code}` 核销，按商品刷新会员、额度或钱包。
 
 ## 个人中心与文件
 
@@ -46,6 +50,21 @@
 - `GET /auth/me/stats`：`file_types` 内 image/doc/video/audio/archive/code/other 各含 `count,size_bytes`（在用文件）；`policies[]` 为 `policy_id,size_bytes`（含回收站）。另有 `share_count,trash_count,api_token_count,webdav_account_count,recent_events[]`。最近 20 条事件为 `id,action,level,occurred_at,target_type,target_id,error_code`。
 - `GET/POST /auth/tokens`、`DELETE /auth/tokens/{id}`。传 `{name,scope:"read"|"write",expires_at?}`；read 仅 GET/HEAD。元数据 `id,name,scope,token_prefix,expires_at,last_used_at,revoked_at,created_at`，仅创建时返回 `token`。`DELETE /auth/sessions` 下线其他设备。
 - `POST /auth/2fa/setup` 返回 `secret,otpauth_uri`，用于配对。`POST /auth/2fa/verify` 传 `{code:"012345"}`，`POST /auth/2fa/disable` 传 `{password}` 或 `{code}`，返回 `two_fa_enabled`。`POST /auth/login` 返回 401 `MFA_REQUIRED` 时保留登录表单，带六位字符串 `totp_code` 重新提交 `email,password,remember_me?`。动态码为 SHA-1、30 秒，容差前后各一周期。
-- `GET/POST /webdav/accounts`、`PATCH/DELETE /webdav/accounts/{id}`。创建 `{name,username?,password?,root_path?,read_only?,enabled?}`，缺省自动生成凭据，密码仅创建时返回。自定义密码至少 12 位且含三类字符。列表另有 `id,last_used_at,created_at`；修改名称、根目录、只读及启用状态。客户端连接站点根路径 `/dav/`，Basic 独立凭据；支持 OPTIONS、PROPFIND（Depth 0/1）、GET、HEAD、PUT、MKCOL、DELETE、MOVE、COPY。移动或复制使用同源 Destination，重名返回 412，删除进回收站。
+- `GET/POST /webdav/accounts`、`PATCH/DELETE /webdav/accounts/{id}`。创建 `{name,username?,password?,root_path?,read_only?,enabled?}`，缺省自动生成凭据，密码仅创建时返回。自定义密码至少 12 位且含三类字符。列表另有 `id,last_used_at,created_at`；修改名称、根目录、只读及启用状态。客户端连接站点根路径 `/dav/`，Basic 独立凭据；支持 OPTIONS、PROPFIND（Depth 0/1）、GET、HEAD、PUT、MKCOL、DELETE、MOVE、COPY、LOCK、UNLOCK。移动或复制使用同源 Destination，重名返回 412，删除进回收站。
 - `POST /files/archive` 传 `{node_ids,filename?}`，直接读取 ZIP 流。`PUT /files/{id}/content` 传 `{content}`，可带 `If-Match` 版本号或 ETag，返回新版 Node；JSON 请求体上限 2 MiB。
-- `GET/POST /files/{id}/direct-links`、`DELETE /direct-links/{id}`。可传 `{max_downloads?,expires_at?}`，0 为不限次数。返回 `id,node_id,url,downloads,max_downloads,expires_at,created_at`。公开根路径 `GET /d/{token}/{filename}` 支持 Range（206），每次成功 GET 计一次，HEAD 不计，失效返回 404。
+- `GET/POST /files/{id}/direct-links`、`DELETE /direct-links/{id}`。可传 `{max_downloads?,expires_at?}`，0 为不限次数。返回 `id,node_id,url,downloads,max_downloads,expires_at,created_at`。公开根路径 `GET /d/{token}/{filename...}` 支持 Range（206），每次成功 GET 计一次，HEAD 不计，失效返回 404。
+
+## 浏览、写入与历史版本
+
+- `GET /browse` 按目录、搜索条件、排序和签名游标取页，支持定位单项。筛选条件变更后清空游标。`GET /files/{id}/policy` 读取策略来源，`PUT` 传 `{"policy_id":""}` 恢复继承。未手动指定策略时，写入依次尝试可用的最近目录首选、组内加权分配或组默认。
+- `POST /uploads` 创建会话，普通失败后用 `GET /uploads/{id}` 找出待补分片。S3 直传先请求 `/uploads/{id}/parts/{part_no}/sign`，上传成功后调用 `confirm`。直传失败可在原会话使用代理。`DELETE /uploads/{id}` 放弃上传并释放预留。
+- `POST /policy-batches` 预演迁移或导入，`POST /policy-batches/{id}/run` 执行。`MEOWPAN_IMPORT_ROOTS` 指定挂载目录，按操作系统路径列表分隔符分隔，以目录末级名称选择。迁移旧对象保留 24 小时后进入回收流程。
+- `GET /auth/me/version-usage` 分列历史用量与其中的回收站历史。`GET/PUT /files/{id}/version-policy` 控制单文件历史保留数量，默认 10，可设 0 至 100。版本下载和还原分别使用 `GET /files/{id}/versions/{version_id}/download`、`POST /files/{id}/versions/{version_id}/restore`。
+- `POST /files/compress` 和 `POST /files/extract` 生成后台任务。ZIP 处理上限为 2,000 项、512 MiB。启用在线 Office 时将 `MEOWPAN_WOPI_URL` 指向启用 WOPI 的 ONLYOFFICE 服务，并确保该服务能通过 HTTPS 回访本站 `/api/v1/wopi/files/`。
+
+## 分享、通知与举报
+
+- `GET/PUT /shares/{id}/access` 读取或更新 `auth_version,public_read,price_cents,rules`。`GET /shares/incoming` 返回授权项目和组默认分享；`/share-submissions` 供所有者检查及处理匿名投稿。目录直链以 `/d/{token}/` 为前缀，按路径段编码，默认 7 天有效。
+- 登录后读取 `GET /announcement`，确认后 `POST /announcement/read` 传回该次 `revision`。收件箱及订阅、邮件验证和 Webhook 配置使用 `/notifications` 下的接口。
+- `POST /public/reports` 传 `share_id,target,reason,description`，凭返回的单号查询 `GET /public/reports/{id}`。网页查询地址为 `/reports/{id}`，可在原分享撤销后查看状态和时间。管理员在 `/admin/reports` 处理。
+- `GET /desktop/windows` 提供 Windows 客户端，入口由 `features.windows_sync_available` 控制。同步与按需取回见 [Windows 客户端](../desktop/README.md)。
