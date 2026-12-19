@@ -4,17 +4,26 @@ import { Icon } from '../components/ui/Icon';
 import {
   ApiError,
   api,
-  loginProviders as availableProviders,
+  requestData,
+  requestRaw,
+  setCsrfToken,
+  type UserDTO,
   formatApiErrorMessage,
 } from '../lib/api';
 import { useApp, loginRedirect } from '../lib/store';
+import { enabledLogins, accountChanged } from '../lib/accountSession';
 
 type FieldErrors = Record<string, string>;
 
-export default function AuthOverlay() {
+export default function AuthOverlay({ onCancelAdd }: { onCancelAdd?: () => void } = {}) {
+  const adding = !!onCancelAdd;
   const { state, set, toast, openOverlay, finishLogin, refreshAll, refreshBootstrap } = useApp();
-  const needsSetup = state.needsSetup;
-  const registrationEnabled = state.features.registration_enabled || needsSetup;
+  const needsSetup = !adding && state.needsSetup;
+  const registrationEnabled = !adding && (state.features.registration_enabled || needsSetup);
+  const back = () => {
+    if (adding) onCancelAdd();
+    else openOverlay('home');
+  };
   const isLogin = !needsSetup && (state.authMode === 'login' || !registrationEnabled);
   const [showPwd, setShowPwd] = useState(false);
   const [email, setEmail] = useState('');
@@ -98,7 +107,41 @@ export default function AuthOverlay() {
     };
   }, []);
 
-  const loginProviders = availableProviders(state.oauthProviders);
+  const loginProviders = enabledLogins(state.oauthProviders);
+  const [verifyEmail, askForCode] = useState(false);
+  const [verificationCode, setVerificationCode] = useState('');
+  const [sent, setSent] = useState(false);
+  const sendCode = async () => {
+    setSubmitting(true);
+    setFormError(null);
+    setSent(false);
+    try {
+      await requestRaw<void>('/api/v1/auth/registration-code', {
+        method: 'POST',
+        body: { email: email.trim() },
+      });
+      setVerificationCode('');
+      setSent(true);
+      requestAnimationFrame(() => document.getElementById('registration-code')?.focus());
+    } catch (e) {
+      setFormError(formatApiErrorMessage(e));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+  const register = async () => {
+    const data = await requestData<{ user: UserDTO; csrf_token: string }>('/api/v1/auth/register', {
+      method: 'POST',
+      body: {
+        email: email.trim(),
+        name: name.trim(),
+        password,
+        verification_code: verifyEmail ? verificationCode : undefined,
+      },
+    });
+    setCsrfToken(data.csrf_token);
+    return data;
+  };
   const [mfa, setMfa] = useState(false);
   const [code, setCode] = useState('');
 
@@ -109,6 +152,9 @@ export default function AuthOverlay() {
     setFormError(null);
     setFieldErrors({});
     setPassword('');
+    askForCode(false);
+    setVerificationCode('');
+    setSent(false);
   };
 
   const clearFieldError = (key: string) => {
@@ -128,6 +174,19 @@ export default function AuthOverlay() {
     setFieldErrors({});
     try {
       const wasSetup = needsSetup;
+      if (adding) {
+        await requestData('/api/v1/auth/accounts/login', {
+          method: 'POST',
+          body: {
+            email: email.trim(),
+            password,
+            remember_me: rememberMe,
+            totp_code: mfa ? code : undefined,
+          },
+        });
+        accountChanged();
+        return;
+      }
       const { user } = isLogin
         ? await api.auth.login({
             email: email.trim(),
@@ -135,7 +194,7 @@ export default function AuthOverlay() {
             remember_me: rememberMe,
             totp_code: mfa ? code : undefined,
           })
-        : await api.auth.register({ email: email.trim(), name: name.trim(), password });
+        : await register();
       // Resolve site features and quota before opening the workspace. Large
       // personal file lists must not hold up an admin redirect.
       await refreshBootstrap();
@@ -143,6 +202,11 @@ export default function AuthOverlay() {
       void refreshAll();
       toast(wasSetup ? '注册成功，已设为系统管理员' : isLogin ? '登录成功' : '注册成功', 'success');
     } catch (err) {
+      if (!isLogin && err instanceof ApiError && err.code === 'EMAIL_VERIFICATION_REQUIRED') {
+        askForCode(true);
+        await sendCode();
+        return;
+      }
       if (isLogin && err instanceof ApiError && err.status === 401 && err.code === 'MFA_REQUIRED') {
         setMfa(true);
         setCode('');
@@ -167,10 +231,15 @@ export default function AuthOverlay() {
     setFormError(null);
     setFieldErrors({});
     try {
-      const res = await api.oauth.start(providerKey, {
-        purpose: 'login',
-        return_to: loginRedirect(),
-      });
+      const res = adding
+        ? await requestData<{ authorize_url: string }>(
+            '/api/v1/oauth/' + encodeURIComponent(providerKey) + '/start',
+            { method: 'POST', body: { purpose: 'add', return_to: '/profile?account_added=1' } },
+          )
+        : await api.oauth.start(providerKey, {
+            purpose: 'login',
+            return_to: loginRedirect(),
+          });
       window.location.assign(res.authorize_url);
     } catch (err) {
       setFormError(formatApiErrorMessage(err));
@@ -188,7 +257,7 @@ export default function AuthOverlay() {
       id="auth-page-overlay"
       role="dialog"
       aria-modal="true"
-      aria-label="MeowPan 登录"
+      aria-label={adding ? '添加账号' : 'MeowPan 登录'}
       tabIndex={-1}
       className="md-shell cv-overlay-enter fixed inset-0 z-50 block overflow-x-hidden overflow-y-auto"
       style={{ outline: 'none' }}
@@ -203,7 +272,7 @@ export default function AuthOverlay() {
             <button
               id="auth-brand-home-btn"
               type="button"
-              onClick={() => openOverlay('home')}
+              onClick={back}
               className="flex min-w-0 items-center gap-3 text-left"
             >
               <div
@@ -224,11 +293,11 @@ export default function AuthOverlay() {
             <button
               id="auth-back-home-desktop"
               type="button"
-              onClick={() => openOverlay('home')}
+              onClick={back}
               className="md-btn-text md-ripple inline-flex h-9 shrink-0 items-center gap-1.5 rounded-[10px] px-3 text-[12px] font-medium"
             >
               <Icon name="arrow-left" className="h-4 w-4" />
-              <span id="auth-back-home-label">返回首页</span>
+              <span id="auth-back-home-label">{adding ? '返回个人中心' : '返回首页'}</span>
             </button>
           </div>
 
@@ -327,11 +396,11 @@ export default function AuthOverlay() {
             <button
               id="auth-mob-back-btn"
               type="button"
-              onClick={() => openOverlay('home')}
+              onClick={back}
               className="md-btn-text md-ripple flex h-10 shrink-0 items-center gap-1 rounded-[10px] px-2 text-[12px] font-medium"
             >
               <Icon name="chevron-left" className="h-5 w-5" />
-              <span id="auth-mob-back-label">首页</span>
+              <span id="auth-mob-back-label">{adding ? '返回' : '首页'}</span>
             </button>
             <span className="min-w-0 flex-1 truncate text-center text-[15px] font-semibold md-text">
               {state.brand}
@@ -380,7 +449,9 @@ export default function AuthOverlay() {
                   {mfa
                     ? '两步验证'
                     : isLogin
-                      ? '欢迎回来'
+                      ? adding
+                        ? '添加账号'
+                        : '欢迎回来'
                       : needsSetup
                         ? '初始化站点管理员'
                         : '创建 MeowPan 账号'}
@@ -552,6 +623,9 @@ export default function AuthOverlay() {
                         value={email}
                         onChange={(event) => {
                           setEmail(event.target.value);
+                          setVerificationCode('');
+                          askForCode(false);
+                          setSent(false);
                           clearFieldError('email');
                         }}
                         aria-invalid={emailError ? true : undefined}
@@ -574,6 +648,49 @@ export default function AuthOverlay() {
                     </div>
 
                     <div>
+                      {!isLogin && verifyEmail && (
+                        <div className="mb-4">
+                          <label
+                            htmlFor="registration-code"
+                            className="mb-1.5 block text-[12px] font-medium md-text-variant"
+                          >
+                            {sent ? '验证码已发送至 ' + email : '邮箱验证码'}
+                          </label>
+                          <div className="mp-row">
+                            <input
+                              id="registration-code"
+                              className="md-container md-text h-11 min-w-0 flex-1 rounded-[12px] px-4 text-[15px]"
+                              autoComplete="one-time-code"
+                              inputMode="numeric"
+                              required
+                              pattern="[0-9]{6}"
+                              maxLength={6}
+                              value={verificationCode}
+                              onChange={(e) => {
+                                setVerificationCode(e.target.value.replace(/\D/g, ''));
+                                clearFieldError('verification_code');
+                              }}
+                            />
+                            <button
+                              className="mp-text"
+                              type="button"
+                              disabled={submitting}
+                              onClick={() => void sendCode()}
+                            >
+                              {sent ? '重新发送' : '发送验证码'}
+                            </button>
+                          </div>
+                          {fieldErrors.verification_code && (
+                            <p
+                              role="alert"
+                              className="text-[12px]"
+                              style={{ color: 'var(--rx-red-11)' }}
+                            >
+                              {fieldErrors.verification_code}
+                            </p>
+                          )}
+                        </div>
+                      )}
                       <label
                         id="auth-pwd-label"
                         htmlFor="auth-pwd-input"
@@ -663,7 +780,9 @@ export default function AuthOverlay() {
                       : isLogin
                         ? mfa
                           ? '验证并登录'
-                          : '立即登录'
+                          : adding
+                            ? '登录并切换'
+                            : '立即登录'
                         : '创建账号并进入'}
                   </span>
                 </button>
@@ -718,10 +837,10 @@ export default function AuthOverlay() {
               <button
                 id="auth-footer-home-btn"
                 type="button"
-                onClick={() => openOverlay('home')}
+                onClick={back}
                 className="shrink-0 font-medium hover:underline md-text"
               >
-                返回首页
+                {adding ? '返回个人中心' : '返回首页'}
               </button>
             </div>
           </div>

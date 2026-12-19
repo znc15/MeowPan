@@ -1,0 +1,79 @@
+import { useCallback, useEffect } from 'react';
+import { LockKeyhole } from 'lucide-react';
+import { Readout } from '../components/ui/Common';
+import { ApiError, requestData } from '../lib/api';
+import type { Methods, Purchase } from '../lib/billingPayments';
+import { money, useResource } from '../lib/resources';
+import { PaymentPanel } from './CheckoutDialog';
+
+type Access = Methods & { paid: boolean; order?: Purchase; price_cents: number };
+type Props = { token: string; priceCents: number; onPaid: () => void };
+
+export default function ShareCheckout({ token, priceCents, onPaid }: Props) {
+  const path = '/api/v1/public/shares/' + encodeURIComponent(token) + '/checkout';
+  const load = useCallback(() => requestData<Access>(path), [path]);
+  const source = useResource(load);
+  const paid = source.data?.paid;
+  const price = source.data?.price_cents ?? priceCents;
+  const pending = source.data?.order;
+  useEffect(() => {
+    if (paid) onPaid();
+  }, [paid, onPaid]);
+  return (
+    <section className="mp-panel mp-stack w-full max-w-md mx-auto text-left">
+      <div className="mp-split">
+        <h2 className="mp-row">
+          <LockKeyhole size={18} />
+          解锁分享
+        </h2>
+        <strong>{money(pending?.amount_cents ?? price)}</strong>
+      </div>
+      {pending && pending.amount_cents !== price && (
+        <span role="status">本单按原价结算，分享现价 {money(price)}</span>
+      )}
+      {!pending && !paid && price !== priceCents && (
+        <span role="status">分享价格已更新，请确认金额</span>
+      )}
+      <Readout source={source}>
+        {(data) =>
+          data.paid ? (
+            <span>已解锁</span>
+          ) : (
+            <PaymentPanel
+              key={token}
+              order={data.order}
+              amount={data.order?.amount_cents ?? data.price_cents}
+              methods={data}
+              pay={async (payment_method) => {
+                let result: Access;
+                try {
+                  result = await requestData<Access>(path, {
+                    method: 'POST',
+                    body: { price_cents: data.price_cents, payment_method },
+                  });
+                } catch (error) {
+                  if (error instanceof ApiError && error.status === 409) {
+                    const latest = await load();
+                    if (latest.paid) return { status: 'paid' };
+                    if (latest.price_cents !== data.price_cents) source.reload();
+                  }
+                  throw error;
+                }
+                if (result.paid) return { status: 'paid' };
+                if (!result.order) throw Error('未获取订单');
+                return result.order;
+              }}
+              refresh={async () => {
+                const latest = await load();
+                if (!latest.paid && (!latest.order || latest.price_cents !== data.price_cents))
+                  source.reload();
+                return latest.paid;
+              }}
+              onPaid={onPaid}
+            />
+          )
+        }
+      </Readout>
+    </section>
+  );
+}

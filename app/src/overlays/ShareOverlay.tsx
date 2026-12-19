@@ -1,3 +1,6 @@
+import ShareActions, { can, type SharedNode } from '../features/ShareActions';
+import ShareCheckout from '../features/ShareCheckout';
+import ReportButton from '../features/ReportButton';
 import ThemeButton from '../components/ui/ThemeButton';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Icon } from '../components/ui/Icon';
@@ -5,12 +8,28 @@ import {
   ApiError,
   api,
   formatApiErrorMessage,
-  type NodeDTO,
-  type PublicShareDTO,
+  requestData,
+  type PublicShareDTO as BasePublicShare,
 } from '../lib/api';
 import { formatBytes, getFileMeta } from '../lib/format';
 import { useApp } from '../lib/store';
 
+type PublicShareDTO = BasePublicShare & {
+  payment_required?: boolean;
+  price_cents?: number;
+  auth_version?: number;
+  node?: SharedNode;
+  children?: SharedNode[];
+};
+function focusedPath(token: string, action = '') {
+  const id = new URLSearchParams(window.location.search).get('node_id');
+  return (
+    '/api/v1/public/shares/' +
+    encodeURIComponent(token) +
+    action +
+    (id ? '?node_id=' + encodeURIComponent(id) : '')
+  );
+}
 interface PreviewTarget {
   id?: string;
   name: string;
@@ -19,14 +38,11 @@ interface PreviewTarget {
   mediaKind?: string;
 }
 
-interface FolderCrumb {
-  id: string;
-  name: string;
-}
+type FolderCrumb = SharedNode;
 
 interface ChildrenResult {
   key: string;
-  items: NodeDTO[];
+  items: SharedNode[];
   error: string | null;
 }
 
@@ -142,8 +158,10 @@ function ShareErrorCard({
   const { state, set, openOverlay, closeOverlay } = useApp();
 
   const goLogin = () => {
+    const target = location.pathname + location.search;
     set('authMode', 'login');
     openOverlay('auth');
+    history.replaceState({}, '', '/login?redirect=' + encodeURIComponent(target));
   };
 
   return (
@@ -244,7 +262,10 @@ function UnlockCard({
     setSubmitting(true);
     setUnlockError(null);
     try {
-      const unlocked = await api.shares.unlockPublic(token, trimmed);
+      const unlocked = await requestData<PublicShareDTO>(focusedPath(token, '/unlock'), {
+        method: 'POST',
+        body: { code: trimmed },
+      });
       if (unlocked.locked) {
         setUnlockError('提取码验证失败，请重试');
         inputRef.current?.focus();
@@ -314,7 +335,7 @@ function UnlockCard({
               aria-invalid={message ? true : undefined}
               aria-describedby={message ? 'share-unlock-error' : undefined}
               className="md-container md-text h-12 w-full rounded-[12px] px-4 text-center font-mono text-[15px] tracking-widest"
-              style={message ? { boxShadow: 'inset 0 0 0 1px var(--rx-red-8)' } : undefined}
+              style={message ? { boxShadow: 'inset 0 0 0 0.5px var(--rx-red-8)' } : undefined}
             />
           </div>
           {message ? (
@@ -367,7 +388,7 @@ function PreviewPanel({ token, target }: { token: string; target: PreviewTarget 
   if (kind === 'audio') {
     return (
       <div className="md-container flex min-h-[180px] flex-col items-center justify-center gap-4 rounded-[20px] p-6">
-        <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-violet-500/15 text-violet-700 dark:text-violet-300">
+        <div className="flex h-16 w-16 items-center justify-center rounded-2xl mp-status-info">
           <Icon name="music" className="h-8 w-8" />
         </div>
         <audio controls src={url} className="w-full max-w-md" />
@@ -376,7 +397,7 @@ function PreviewPanel({ token, target }: { token: string; target: PreviewTarget 
   }
   if (kind === 'video') {
     return (
-      <div className="flex min-h-[220px] max-h-[420px] items-center justify-center overflow-hidden rounded-[20px] bg-zinc-950">
+      <div className="flex min-h-[220px] max-h-[420px] items-center justify-center overflow-hidden rounded-[20px] md-container">
         <video controls src={url} className="max-h-[420px] w-full rounded-[20px]" />
       </div>
     );
@@ -388,7 +409,7 @@ function PreviewPanel({ token, target }: { token: string; target: PreviewTarget 
           src={url}
           sandbox=""
           title={`${target.name} 预览`}
-          className="h-[420px] w-full rounded-[16px] border-0 bg-white"
+          className="h-[420px] w-full rounded-[16px] border-0 md-sheet"
         />
       </div>
     );
@@ -409,7 +430,7 @@ function PreviewPanel({ token, target }: { token: string; target: PreviewTarget 
 function NoPreviewCard({ name }: { name: string }) {
   return (
     <div className="md-container flex h-64 flex-col items-center justify-center gap-3 rounded-[20px] p-6 text-center">
-      <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-zinc-500/15 text-zinc-700 dark:text-zinc-300">
+      <div className="flex h-16 w-16 items-center justify-center rounded-2xl md-container-high md-text-variant">
         <Icon name="file" className="h-8 w-8" />
       </div>
       <p className="break-all text-[15px] font-semibold md-text">{name}</p>
@@ -426,8 +447,7 @@ function FolderBrowser({
   loading,
   error,
   selectedFile,
-  allowPreview,
-  allowDownload,
+  canList,
   onOpenFolder,
   onGoCrumb,
   onSelectFile,
@@ -436,15 +456,14 @@ function FolderBrowser({
   token: string;
   rootName: string;
   trail: FolderCrumb[];
-  items: NodeDTO[];
+  items: SharedNode[];
   loading: boolean;
   error: string | null;
-  selectedFile: NodeDTO | null;
-  allowPreview: boolean;
-  allowDownload: boolean;
-  onOpenFolder: (node: NodeDTO) => void;
+  selectedFile: SharedNode | null;
+  canList: boolean;
+  onOpenFolder: (node: SharedNode) => void;
   onGoCrumb: (index: number) => void;
-  onSelectFile: (node: NodeDTO | null) => void;
+  onSelectFile: (node: SharedNode | null) => void;
   onRetry: () => void;
 }) {
   return (
@@ -469,9 +488,9 @@ function FolderBrowser({
               className={`max-w-[160px] truncate rounded-full px-3 py-1.5 text-[12px] font-semibold ${
                 index === trail.length - 1 ? 'md-container md-text' : 'md-btn-text'
               }`}
-              title={crumb.name}
+              title={crumb.display_name}
             >
-              {crumb.name}
+              {crumb.display_name}
             </button>
           </span>
         ))}
@@ -492,7 +511,7 @@ function FolderBrowser({
               {selectedFile.display_name}
             </span>
           </div>
-          {allowPreview ? (
+          {can(selectedFile, 'read') ? (
             <PreviewPanel
               token={token}
               target={{
@@ -507,7 +526,7 @@ function FolderBrowser({
             <NoPreviewCard name={selectedFile.display_name} />
           )}
           <div className="flex flex-wrap items-center gap-2">
-            {allowDownload ? (
+            {can(selectedFile, 'download') ? (
               <a
                 href={api.shares.publicDownloadUrl(token, selectedFile.id)}
                 className="md-btn-filled md-ripple inline-flex h-10 items-center justify-center gap-2 rounded-[10px] px-4 text-[15px] font-semibold"
@@ -544,7 +563,7 @@ function FolderBrowser({
             重新加载
           </button>
         </div>
-      ) : items.length === 0 ? (
+      ) : !canList ? null : items.length === 0 ? (
         <div className="md-container flex h-40 flex-col items-center justify-center rounded-[16px] text-center text-[15px] md-text-variant">
           此文件夹为空
         </div>
@@ -579,45 +598,28 @@ function FolderBrowser({
                   </button>
                 ) : (
                   <>
-                    {allowPreview ? (
-                      <button
-                        type="button"
-                        onClick={() => onSelectFile(item)}
-                        className="flex min-w-0 flex-1 items-center gap-3 rounded-[10px] px-1.5 py-1.5 text-left"
-                        aria-label={`预览 ${item.display_name}`}
+                    <button
+                      type="button"
+                      disabled={!item.actions?.length}
+                      onClick={() => onSelectFile(item)}
+                      className="flex min-w-0 flex-1 items-center gap-3 rounded-[10px] px-1.5 py-1.5 text-left"
+                      aria-label={(can(item, 'read') ? '预览 ' : '查看 ') + item.display_name}
+                    >
+                      <span
+                        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${meta.bg} ${meta.text}`}
                       >
-                        <span
-                          className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${meta.bg} ${meta.text}`}
-                        >
-                          <Icon name={meta.icon} className="h-5 w-5" />
+                        <Icon name={meta.icon} className="h-5 w-5" />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-[15px] font-semibold md-text">
+                          {item.display_name}
                         </span>
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate text-[15px] font-semibold md-text">
-                            {item.display_name}
-                          </span>
-                          <span className="mt-0.5 block text-[12px] md-text-variant">
-                            {formatBytes(Number(item.size_bytes) || 0)}
-                          </span>
+                        <span className="mt-0.5 block text-[12px] md-text-variant">
+                          {formatBytes(Number(item.size_bytes) || 0)}
                         </span>
-                      </button>
-                    ) : (
-                      <div className="flex min-w-0 flex-1 items-center gap-3 px-1.5 py-1.5">
-                        <span
-                          className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${meta.bg} ${meta.text}`}
-                        >
-                          <Icon name={meta.icon} className="h-5 w-5" />
-                        </span>
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate text-[15px] font-semibold md-text">
-                            {item.display_name}
-                          </span>
-                          <span className="mt-0.5 block text-[12px] md-text-variant">
-                            {formatBytes(Number(item.size_bytes) || 0)}
-                          </span>
-                        </span>
-                      </div>
-                    )}
-                    {allowDownload ? (
+                      </span>
+                    </button>
+                    {can(item, 'download') ? (
                       <a
                         href={api.shares.publicDownloadUrl(token, item.id)}
                         className="md-btn-tonal md-ripple flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px]"
@@ -637,7 +639,15 @@ function FolderBrowser({
   );
 }
 
-function UnlockedView({ token, data }: { token: string; data: PublicShareDTO }) {
+function UnlockedView({
+  token,
+  data,
+  reload,
+}: {
+  token: string;
+  data: PublicShareDTO;
+  reload: () => void;
+}) {
   const { toast } = useApp();
   const rootNode = data.node;
   const nodeKind = rootNode?.kind || data.node_kind || 'file';
@@ -649,15 +659,19 @@ function UnlockedView({ token, data }: { token: string; data: PublicShareDTO }) 
   const rootSize = Number(rootNode?.size_bytes ?? 0) || 0;
 
   const [trail, setTrail] = useState<FolderCrumb[]>([]);
-  const [selectedFile, setSelectedFile] = useState<NodeDTO | null>(null);
+  const [selectedFile, setSelectedFile] = useState<SharedNode | null>(null);
   const [childrenResult, setChildrenResult] = useState<ChildrenResult | null>(null);
   const [childrenAttempt, setChildrenAttempt] = useState(0);
 
-  const currentFolderId = trail.length > 0 ? trail[trail.length - 1].id : undefined;
+  const currentFolder = trail.at(-1) ?? rootNode;
+  const currentFolderId = currentFolder?.id;
+  const current = selectedFile ?? currentFolder;
+  const canList = can(currentFolder, 'list');
+  const atRoot = trail.length === 0 && childrenAttempt === 0;
   const folderKey = currentFolderId ?? 'root';
 
   useEffect(() => {
-    if (!isFolder) return;
+    if (!isFolder || !canList || atRoot) return;
     let cancelled = false;
     api.shares
       .listPublicChildren(token, currentFolderId)
@@ -672,14 +686,18 @@ function UnlockedView({ token, data }: { token: string; data: PublicShareDTO }) 
     return () => {
       cancelled = true;
     };
-  }, [isFolder, token, currentFolderId, folderKey, childrenAttempt]);
+  }, [isFolder, token, currentFolderId, folderKey, childrenAttempt, canList, atRoot]);
 
-  const childrenLoading = isFolder && childrenResult?.key !== folderKey;
-  const childrenItems = childrenResult?.key === folderKey ? childrenResult.items : [];
+  const childrenLoading = isFolder && canList && !atRoot && childrenResult?.key !== folderKey;
+  const childrenItems = atRoot
+    ? (data.children ?? [])
+    : childrenResult?.key === folderKey
+      ? childrenResult.items
+      : [];
   const childrenError = childrenResult?.key === folderKey ? childrenResult.error : null;
 
-  const openFolder = (node: NodeDTO) => {
-    setTrail((prev) => [...prev, { id: node.id, name: node.display_name }]);
+  const openFolder = (node: SharedNode) => {
+    setTrail((prev) => [...prev, node]);
     setSelectedFile(null);
   };
 
@@ -694,9 +712,10 @@ function UnlockedView({ token, data }: { token: string; data: PublicShareDTO }) 
   };
 
   const copyShareLink = () => {
+    const focus = new URLSearchParams(window.location.search).get('node_id');
     const url =
       typeof window !== 'undefined'
-        ? `${window.location.origin}/s/${encodeURIComponent(token)}`
+        ? `${window.location.origin}/s/${encodeURIComponent(token)}${focus ? '?node_id=' + encodeURIComponent(focus) : ''}`
         : '';
     const clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : undefined;
     if (!clipboard || !url) {
@@ -721,6 +740,29 @@ function UnlockedView({ token, data }: { token: string; data: PublicShareDTO }) 
     <div className="w-full min-w-0">
       <div className="md-sheet animate-dialog grid w-full min-w-0 grid-cols-1 gap-6 p-5 shadow-lg sm:p-6 lg:grid-cols-5">
         <div className="min-w-0 lg:col-span-3">
+          {current && data.auth_version && (
+            <div className="mb-3">
+              <ShareActions
+                key={current.id}
+                token={token}
+                node={current}
+                version={data.auth_version}
+                changed={(action) => {
+                  if (action === 'upload') {
+                    retryChildren();
+                    return;
+                  }
+                  if (current.id === rootNode?.id) {
+                    reload();
+                    return;
+                  }
+                  if (!selectedFile) setTrail((prev) => prev.slice(0, -1));
+                  setSelectedFile(null);
+                  retryChildren();
+                }}
+              />
+            </div>
+          )}
           {isFolder ? (
             <FolderBrowser
               token={token}
@@ -730,8 +772,7 @@ function UnlockedView({ token, data }: { token: string; data: PublicShareDTO }) 
               loading={childrenLoading}
               error={childrenError}
               selectedFile={selectedFile}
-              allowPreview={allowPreview}
-              allowDownload={allowDownload}
+              canList={canList}
               onOpenFolder={openFolder}
               onGoCrumb={goCrumb}
               onSelectFile={setSelectedFile}
@@ -748,7 +789,7 @@ function UnlockedView({ token, data }: { token: string; data: PublicShareDTO }) 
           <div className="min-w-0">
             <div className="mb-3 flex items-center gap-2.5">
               <div
-                className="md-avatar-organic flex h-9 w-9 shrink-0 items-center justify-center text-[12px] font-bold text-white"
+                className="md-avatar-organic flex h-9 w-9 shrink-0 items-center justify-center text-[12px] font-bold text-[var(--md-on-primary)]"
                 style={{ backgroundColor: 'var(--md-primary)' }}
               >
                 {(data.owner_name || 'M').slice(0, 2).toUpperCase()}
@@ -777,20 +818,16 @@ function UnlockedView({ token, data }: { token: string; data: PublicShareDTO }) 
                 <div className="flex items-center justify-between gap-3">
                   <span className="md-text-variant">内容</span>
                   <span className="font-semibold md-text">
-                    {childrenLoading
-                      ? '加载中...'
-                      : childrenError
-                        ? '—'
-                        : `${childrenItems.length} 项`}
+                    {!canList
+                      ? '仅协作'
+                      : childrenLoading
+                        ? '加载中...'
+                        : childrenError
+                          ? '—'
+                          : `${childrenItems.length} 项`}
                   </span>
                 </div>
               )}
-              <div className="flex items-center justify-between gap-3">
-                <span className="md-text-variant">有效期</span>
-                <span className="text-right font-semibold md-text">
-                  {expiryLabel(data.expires_at)}
-                </span>
-              </div>
             </div>
           </div>
 
@@ -840,8 +877,7 @@ function ShareBody({ token }: { token: string }) {
 
   useEffect(() => {
     let cancelled = false;
-    api.shares
-      .getPublic(token)
+    requestData<PublicShareDTO>(focusedPath(token))
       .then((res) => {
         if (cancelled) return;
         if (isExpired(res.expires_at)) {
@@ -879,17 +915,33 @@ function ShareBody({ token }: { token: string }) {
 
   const data = load.data;
 
-  if (data.locked) {
-    return (
-      <UnlockCard
-        token={token}
-        data={data}
-        onUnlocked={(unlocked) => setLoad({ token, status: 'ready', data: unlocked, error: null })}
-      />
-    );
-  }
-
-  return <UnlockedView token={token} data={data} />;
+  const reload = () => {
+    setLoad({ token, status: 'loading', data: null, error: null });
+    setAttempt((v) => v + 1);
+  };
+  return (
+    <>
+      <div className="mb-2 flex justify-end">
+        <ReportButton shareId={data.share_id} />
+      </div>
+      {data.locked ? (
+        <UnlockCard
+          token={token}
+          data={data}
+          onUnlocked={(unlocked) =>
+            setLoad({ token, status: 'ready', data: unlocked, error: null })
+          }
+        />
+      ) : data.payment_required && data.price_cents ? (
+        <div className="md-sheet m-auto w-full max-w-md p-6">
+          <h1 className="mb-4 break-all text-[20px] font-bold md-text">{data.node_name}</h1>
+          <ShareCheckout token={token} priceCents={data.price_cents} onPaid={reload} />
+        </div>
+      ) : (
+        <UnlockedView token={token} data={data} reload={reload} />
+      )}
+    </>
+  );
 }
 
 export default function ShareOverlay() {
@@ -971,8 +1023,10 @@ export default function ShareOverlay() {
   }, []);
 
   const goLogin = () => {
+    const target = location.pathname + location.search;
     set('authMode', 'login');
     openOverlay('auth');
+    history.replaceState({}, '', '/login?redirect=' + encodeURIComponent(target));
   };
 
   return (
@@ -987,7 +1041,7 @@ export default function ShareOverlay() {
       style={{ outline: 'none' }}
     >
       <header
-        className="sticky top-0 z-20 shrink-0 border-b md-border-subtle backdrop-blur-md"
+        className="sticky top-0 z-20 shrink-0 border-b-[0.5px] md-border-subtle backdrop-blur-md"
         style={{ backgroundColor: 'color-mix(in srgb, var(--md-surface) 86%, transparent)' }}
       >
         <div className="mx-auto flex h-14 w-full max-w-5xl items-center justify-between gap-2 px-3 sm:h-16 sm:px-6">
@@ -1047,7 +1101,7 @@ export default function ShareOverlay() {
         className="mx-auto flex w-full max-w-5xl min-w-0 flex-1 flex-col px-4 py-6 sm:px-6"
       >
         {token ? (
-          <ShareBody key={token} token={token} />
+          <ShareBody key={token + window.location.search} token={token} />
         ) : (
           <ShareErrorCard message="分享链接无效或缺少访问令牌" showRetry={false} />
         )}

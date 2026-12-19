@@ -4,6 +4,7 @@ import { useApp } from '../../lib/store';
 import { Icon } from '../ui/Icon';
 import { MoveDialog, ShareDialog } from './FileDialogs';
 import { useFileActions } from './fileUtils';
+import { ArchiveDialog, isZip } from '../../features/FileApps';
 
 const BTN_CLASS =
   'md-ripple flex h-8 shrink-0 items-center gap-1.5 rounded-[9px] px-2.5 text-[12px] font-semibold leading-none transition-colors hover:bg-black/10 disabled:opacity-50 dark:hover:bg-white/10';
@@ -17,6 +18,7 @@ export default function SelectionBar() {
   if (count === 0) return null;
 
   const ids = Array.from(state.selectedIds);
+  const selected = state.files.filter((file) => state.selectedIds.has(file.id));
 
   async function archive() {
     setBusy(true);
@@ -125,6 +127,29 @@ export default function SelectionBar() {
       >
         已选 {count} 项
       </span>
+      {selected.length === count && (
+        <>
+          {selected.every(isZip) && (
+            <button
+              className={BTN_CLASS}
+              disabled={busy}
+              type="button"
+              onClick={() => openModal(<ArchiveDialog files={selected} extract />)}
+            >
+              解压到…
+            </button>
+          )}
+          <button
+            className={BTN_CLASS}
+            disabled={busy}
+            type="button"
+            onClick={() => openModal(<ArchiveDialog files={selected} />)}
+          >
+            <Icon name="archive" className="h-4 w-4" />
+            压缩
+          </button>
+        </>
+      )}
       {state.features.download_enabled && (
         <button
           type="button"
@@ -133,14 +158,13 @@ export default function SelectionBar() {
           disabled={busy}
           onClick={() => void archive()}
         >
-          <Icon name="archive" className="h-4 w-4" />
           打包下载
         </button>
       )}
       <button
         id="batch-download-btn"
         type="button"
-        disabled={busy}
+        disabled={busy || !state.features.download_enabled}
         onClick={() => downloadItems(ids)}
         className={BTN_CLASS}
       >

@@ -1,17 +1,10 @@
 import type { AppState } from './store';
 import type { FileItem, NavKey } from './types';
+import { messages } from './i18n';
+import { folderPath, isFileSearch } from './browse';
 
 export const NAV_TITLES: Record<NavKey, string> = {
-  files: '我的文件',
-  images: '图片',
-  docs: '文档',
-  media: '视频与音频',
-  shares: '我的分享',
-  tasks: '任务中心',
-  billing: '会员扩容',
-  trash: '回收站',
-  settings: '设置',
-  profile: '个人中心',
+  ...messages['zh-CN'].nav,
   admin: '后台管理与监控',
 };
 
@@ -65,19 +58,20 @@ export function getVisibleFiles(state: AppState): FileItem[] {
   }
   if (state.advPolicy !== 'all') list = list.filter((f) => f.policy === state.advPolicy);
   if (state.advSize !== 'all') {
-    const MB = 1024 * 1024;
-    if (state.advSize === 'small')
-      list = list.filter((f) => f.type !== 'folder' && f.size < 10 * MB);
-    else if (state.advSize === 'medium')
-      list = list.filter((f) => f.size >= 10 * MB && f.size <= 100 * MB);
-    else if (state.advSize === 'large') list = list.filter((f) => f.size > 100 * MB);
+    const MiB = 1024 * 1024;
+    list = list.filter((f) => {
+      if (f.type === 'folder') return false;
+      if (state.advSize === 'small') return f.size < 10 * MiB;
+      if (state.advSize === 'medium') return f.size >= 10 * MiB && f.size < 100 * MiB;
+      return f.size >= 100 * MiB;
+    });
   }
 
   list.sort((a, b) => {
     if (a.type === 'folder' && b.type !== 'folder') return -1;
     if (a.type !== 'folder' && b.type === 'folder') return 1;
     let cmp: number;
-    if (state.sortBy === 'name') cmp = a.name.localeCompare(b.name, 'zh-CN');
+    if (state.sortBy === 'name') cmp = a.name.localeCompare(b.name, state.locale);
     else if (state.sortBy === 'size') cmp = (a.size || 0) - (b.size || 0);
     else cmp = (a.updatedAt || '').localeCompare(b.updatedAt || '');
     return state.sortDir === 'asc' ? cmp : -cmp;
@@ -86,7 +80,25 @@ export function getVisibleFiles(state: AppState): FileItem[] {
 }
 
 export function getBreadcrumbPath(state: AppState): Array<{ id: string; name: string }> {
-  if (state.nav !== 'files') return [{ id: state.nav, name: NAV_TITLES[state.nav] }];
+  const titles = state.locale === 'zh-CN' ? NAV_TITLES : messages[state.locale].nav;
+  if (state.nav !== 'files') return [{ id: state.nav, name: titles[state.nav] }];
+  const root = { id: 'root', name: titles.files };
+  if (isFileSearch(state) && state.fileScope !== 'folder') {
+    const en = state.locale === 'en-US';
+    const name = state.search.trim()
+      ? en
+        ? 'Search results'
+        : '搜索结果'
+      : en
+        ? 'Filtered results'
+        : '筛选结果';
+    return [root, { id: 'search', name }];
+  }
+  if (state.filePage) {
+    const path = folderPath(state.currentFolderId, state.filePage);
+    path[0] = root;
+    return path;
+  }
   const chain: Array<{ id: string; name: string }> = [];
   let cursor = state.currentFolderId;
   while (cursor && cursor !== 'root') {
@@ -95,7 +107,7 @@ export function getBreadcrumbPath(state: AppState): Array<{ id: string; name: st
     chain.unshift({ id: folder.id, name: folder.name });
     cursor = folder.parentId;
   }
-  chain.unshift({ id: 'root', name: NAV_TITLES.files });
+  chain.unshift(root);
   return chain;
 }
 
@@ -111,33 +123,44 @@ export function getFilteredShares(state: AppState) {
 }
 
 export function getCountLabel(state: AppState): string {
+  const en = state.locale === 'en-US';
+  const count = (n: number, unit: string, noun: string) =>
+    en ? `${n.toLocaleString(state.locale)} ${noun}${n === 1 ? '' : 's'}` : `共 ${n} ${unit}`;
   switch (state.nav) {
     case 'files':
-      return `共 ${getVisibleFiles(state).length} 项`;
     case 'images':
-      return `共 ${getVisibleFiles(state).length} 张图片`;
     case 'docs':
-      return `共 ${getVisibleFiles(state).length} 份文档`;
-    case 'media':
-      return `共 ${getVisibleFiles(state).length} 个影音`;
-    case 'shares':
-      return `共 ${getFilteredShares(state).length} 条分享`;
-    case 'tasks':
-      return `共 ${state.backendJobs.length} 个任务`;
-    case 'billing':
-      return '';
-    case 'trash':
-      return `共 ${state.trash.length} 项`;
-    case 'settings': {
-      const activeCount = state.policies.filter((p) => p.enabled !== false).length;
-      return `${activeCount} 个可用存储策略`;
+    case 'media': {
+      const page = state.filePage;
+      if (page && !Number.isFinite(page.total)) return '';
+      if (page?.prev_cursor || page?.next_cursor) {
+        return `${page.offset + 1}–${page.offset + state.files.length} / ${page.total}`;
+      }
+      if (page) return count(page.total, '项', 'item');
+      const n = getVisibleFiles(state).length;
+      if (state.nav === 'images') return count(n, '张图片', 'photo');
+      if (state.nav === 'docs') return count(n, '份文档', 'document');
+      if (state.nav === 'media') return count(n, '个影音', 'media file');
+      return count(n, '项', 'item');
     }
+    case 'shares':
+      return count(getFilteredShares(state).length, '条分享', 'share');
+    case 'tasks':
+      return count(state.backendJobs.length, '个任务', 'task');
+    case 'trash':
+      return count(state.trash.length, '项', 'item');
+    case 'settings':
+      return messages[state.locale].availablePolicies(
+        state.policies.filter((p) => p.enabled !== false).length,
+      );
+    case 'admin':
+      return en ? 'Admin view' : '管理员视图';
+    case 'billing':
     case 'profile':
       return '';
-    case 'admin':
-      return '管理员视图';
   }
 }
+
 export function selectionClass(selected: boolean, count: number) {
   return (
     'md-checkbox mp-select-item transition-opacity duration-150 ease-out ' +

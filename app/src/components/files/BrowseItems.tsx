@@ -1,0 +1,187 @@
+import { useRef, type DragEvent, type MouseEvent, type KeyboardEvent } from 'react';
+import { useApp } from '../../lib/store';
+import { api, formatApiErrorMessage } from '../../lib/api';
+import { folderPath, isFileSearch, selectionRoots } from '../../lib/browse';
+import type { FileItem } from '../../lib/types';
+import { Icon } from '../ui/Icon';
+
+export function usePageSelection() {
+  const { state, set } = useApp();
+  const anchor = useRef<string | null>(null);
+  const toggle = (id: string, checked?: boolean, range = false) => {
+    const start = range ? state.files.findIndex((f) => f.id === anchor.current) : -1;
+    const end = state.files.findIndex((f) => f.id === id);
+    const targets =
+      start >= 0
+        ? state.files.slice(Math.min(start, end), Math.max(start, end) + 1).map((f) => f.id)
+        : [id];
+    if (start < 0) anchor.current = id;
+    set('inspectedId', id);
+    set('selectedIds', (prev) => {
+      const next = new Set(prev);
+      const add = checked ?? (range || !prev.has(id));
+      for (const target of targets) {
+        if (add) next.add(target);
+        else next.delete(target);
+      }
+      return next;
+    });
+  };
+  const click = (event: MouseEvent, file: FileItem) => {
+    if ((event.target as HTMLElement).closest('[data-no-open]')) return;
+    if (event.ctrlKey || event.metaKey || event.shiftKey) {
+      toggle(file.id, undefined, event.shiftKey);
+    } else {
+      anchor.current = file.id;
+      set('inspectedId', file.id);
+    }
+  };
+  const keyDown = (event: KeyboardEvent, file: FileItem, open: (file: FileItem) => void) => {
+    if (event.target !== event.currentTarget) return;
+    if (event.key === ' ' || event.key === 'Spacebar') {
+      event.preventDefault();
+      toggle(file.id, undefined, event.shiftKey);
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      open(file);
+    } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
+      event.preventDefault();
+      set('selectedIds', new Set(state.files.map((f) => f.id)));
+    } else if (event.key === 'Escape') {
+      set('selectedIds', new Set());
+    }
+  };
+  return { toggle, click, keyDown };
+}
+
+export function BrowseName({ file }: { file: FileItem }) {
+  const dot = file.name.lastIndexOf('.');
+  const extension =
+    file.type !== 'folder' && dot > 0 && file.name.length - dot <= 12 ? file.name.slice(dot) : '';
+  return (
+    <span className="flex min-w-0" title={file.name}>
+      <span className="truncate">{extension ? file.name.slice(0, dot) : file.name}</span>
+      {extension && <span className="shrink-0">{extension}</span>}
+    </span>
+  );
+}
+
+export function FileLocation({ file }: { file: FileItem }) {
+  const { state, patch, goNav } = useApp();
+  if (state.nav === 'files' && !isFileSearch(state) && state.activeTag === '全部') return null;
+  const path = folderPath(file.parentId, state.filePage);
+  const title = '在 ' + path.map((p) => p.name).join(' / ') + ' 中显示';
+  return (
+    <button
+      type="button"
+      data-no-open="true"
+      data-locate-id={file.id}
+      title={title}
+      aria-label={title}
+      className="md-btn-text mt-1 flex max-w-full items-center gap-1 rounded-md text-[12px] font-medium"
+      onClick={() => {
+        goNav('files');
+        patch({
+          currentFolderId: file.parentId,
+          inspectedId: file.id,
+          selectedIds: new Set([file.id]),
+        });
+      }}
+    >
+      <Icon name="folder-open" className="h-3.5 w-3.5 shrink-0" />
+      <span className="truncate">{path.at(-1)?.name}</span>
+    </button>
+  );
+}
+
+const dragType = 'application/x-meowpan-file';
+
+export function dragFile(file: FileItem) {
+  return {
+    draggable: true,
+    onDragStart: (event: DragEvent) => {
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData(dragType, file.id);
+    },
+  };
+}
+
+export function useFolderDrop() {
+  const { state, set, refreshFiles, toast } = useApp();
+  const busy = useRef(false);
+  async function move(source: string, target: string) {
+    if (busy.current || !state.files.some((f) => f.id === source)) return;
+    const ids = state.selectedIds.has(source) ? [...state.selectedIds] : [source];
+    const roots = selectionRoots(ids, state);
+    const ancestors = folderPath(
+      state.files.find((f) => f.id === target)?.parentId ?? target,
+      state.filePage,
+    );
+    if (roots.includes(target) || ancestors.some((f) => roots.includes(f.id))) {
+      toast('目标目录位于所选文件夹内，请更换位置', 'error');
+      return;
+    }
+    const files = state.files.filter((f) => roots.includes(f.id) && f.parentId !== target);
+    if (!files.length) return;
+    busy.current = true;
+    const failed: string[] = [];
+    const succeeded = new Set<string>();
+    try {
+      for (const file of files) {
+        try {
+          await api.files.patch(file.id, { parent_id: target }, file.etag);
+          succeeded.add(file.id);
+        } catch (err) {
+          failed.push(file.name + '：' + formatApiErrorMessage(err));
+        }
+      }
+      if (succeeded.size) {
+        set(
+          'selectedIds',
+          (prev) =>
+            new Set(
+              [...prev].filter((id) => {
+                const f = state.files.find((file) => file.id === id);
+                return (
+                  !succeeded.has(id) &&
+                  (!f || !folderPath(f.parentId, state.filePage).some((p) => succeeded.has(p.id)))
+                );
+              }),
+            ),
+        );
+        await refreshFiles();
+        toast('已移动 ' + succeeded.size + ' 项', 'success');
+      }
+      if (failed.length) toast(failed.join('；'), 'error');
+    } finally {
+      busy.current = false;
+    }
+  }
+  const clear = (element: Element) =>
+    element.classList.remove('ring-2', 'ring-inset', 'ring-[var(--rx-blue-9)]');
+  return (id: string) => ({
+    onDragEnter(event: DragEvent) {
+      if (!event.dataTransfer.types.includes(dragType)) return;
+      event.stopPropagation();
+      event.preventDefault();
+      event.currentTarget.classList.add('ring-2', 'ring-inset', 'ring-[var(--rx-blue-9)]');
+    },
+    onDragOver(event: DragEvent) {
+      if (!event.dataTransfer.types.includes(dragType)) return;
+      event.stopPropagation();
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'move';
+    },
+    onDragLeave(event: DragEvent) {
+      if (!event.currentTarget.contains(event.relatedTarget as Node | null))
+        clear(event.currentTarget);
+    },
+    onDrop(event: DragEvent) {
+      if (!event.dataTransfer.types.includes(dragType)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      clear(event.currentTarget);
+      void move(event.dataTransfer.getData(dragType), id);
+    },
+  });
+}

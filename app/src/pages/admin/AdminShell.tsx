@@ -24,6 +24,7 @@ import Settings from './Settings';
 import Billing from './Billing';
 import Tasks from './Tasks';
 import Logs from './Logs';
+import Reports from './Reports';
 
 const pages = {
   overview: Overview,
@@ -37,6 +38,7 @@ const pages = {
   billing: Billing,
   tasks: Tasks,
   logs: Logs,
+  reports: Reports,
 };
 function Navigation({
   current,

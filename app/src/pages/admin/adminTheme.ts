@@ -10,6 +10,7 @@ import {
   BadgeDollarSign,
   ListChecks,
   Activity,
+  Flag,
 } from 'lucide-react';
 
 export const modules = {
@@ -19,6 +20,7 @@ export const modules = {
   storages: { name: '存储管理', icon: HardDrive },
   files: { name: '文件管理', icon: Files },
   shares: { name: '分享管理', icon: Share2 },
+  reports: { name: '举报处理', icon: Flag },
   trash: { name: '回收站清理', icon: Trash2 },
   settings: { name: '系统设置', icon: Settings2 },
   billing: { name: '会员与计费管理', icon: BadgeDollarSign },
@@ -29,7 +31,7 @@ export type Section = keyof typeof modules;
 export const groups: { name: string; items: Section[] }[] = [
   { name: '运行总览', items: ['overview'] },
   { name: '账户与权限', items: ['users', 'groups', 'billing'] },
-  { name: '存储与内容', items: ['storages', 'files', 'shares', 'trash'] },
+  { name: '存储与内容', items: ['storages', 'files', 'shares', 'reports', 'trash'] },
   { name: '系统', items: ['settings'] },
   { name: '运维与审计', items: ['tasks', 'logs'] },
 ];

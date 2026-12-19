@@ -109,7 +109,7 @@ interface RequestOptions {
   stream?: boolean;
 }
 
-async function requestRaw<T>(path: string, opts: RequestOptions = {}): Promise<T> {
+export async function requestRaw<T>(path: string, opts: RequestOptions = {}): Promise<T> {
   const method = (opts.method ?? 'GET').toUpperCase();
   const headers: Record<string, string> = { ...(opts.headers ?? {}) };
   if (csrfToken && method !== 'GET' && method !== 'HEAD') {
@@ -160,7 +160,7 @@ async function requestRaw<T>(path: string, opts: RequestOptions = {}): Promise<T
   return (await resp.json()) as T;
 }
 
-async function requestData<T>(path: string, opts: RequestOptions = {}): Promise<T> {
+export async function requestData<T>(path: string, opts: RequestOptions = {}): Promise<T> {
   const env = await requestRaw<ApiEnvelope<T>>(path, opts);
   return env.data;
 }
@@ -168,6 +168,7 @@ async function requestData<T>(path: string, opts: RequestOptions = {}): Promise<
 /* ---------- Domain DTOs matching Go Backend ---------- */
 
 export interface FeatureFlags {
+  windows_sync_available?: boolean;
   public_share_enabled?: boolean;
   registration_enabled: boolean;
   offline_enabled: boolean;
@@ -380,6 +381,12 @@ export interface TrashItemDTO {
 
 export interface UploadSessionDTO {
   upload_id: string;
+  status?: 'open' | 'completed' | 'expired' | 'canceled';
+  display_name?: string;
+  parent_id?: string;
+  total_size_bytes?: string | number;
+  result_node_id?: string;
+  direct_upload?: boolean;
   chunk_size_bytes: string | number;
   expires_at: string;
   policy_id: string;
@@ -658,13 +665,20 @@ export interface BillingOrder {
   id: string;
   order_no: string;
   user_id: string;
-  type: 'plan' | 'pack';
+  type: 'plan' | 'pack' | 'points' | 'share';
   product_id: string;
   product_name: string;
   cycle: 'monthly' | 'yearly' | 'once';
   amount_cents: number;
   status: 'pending' | 'paid' | 'refunded' | 'canceled' | 'expired';
   payment_method: string;
+  checkout_url?: string;
+  checkout_until?: string | null;
+  product_version?: number;
+  refunded_cents?: number;
+  review_by?: string;
+  transaction_id?: string;
+  refund_request?: string;
   created_at: string;
   paid_at: string | null;
   expires_at: string | null;
@@ -672,7 +686,9 @@ export interface BillingOrder {
 export interface RedeemCode {
   id: string;
   code: string;
-  type: 'plan' | 'pack' | 'quota';
+  type: 'plan' | 'pack' | 'quota' | 'points';
+  points?: number;
+  batch_id?: string;
   target_id: string;
   quota_bytes: string;
   duration_days: number;
@@ -684,6 +700,7 @@ export interface RedeemCode {
 }
 type GenerateCodes = {
   type: RedeemCode['type'];
+  points?: number;
   count: number;
   target_id?: string;
   quota_bytes?: string;
@@ -732,7 +749,7 @@ export interface QuotaPreview {
 }
 type QuotaChange = { user_ids: string[]; new_quota_limit_bytes: string };
 export type AdminQuery = Record<string, string | number | boolean | undefined>;
-function query(params: AdminQuery = {}) {
+export function query(params: AdminQuery = {}) {
   const qs = new URLSearchParams();
   for (const [k, v] of Object.entries(params))
     if (v !== '' && v !== undefined) qs.set(k, String(v));
@@ -760,13 +777,7 @@ function products<T extends Product>(kind: 'plans' | 'packs') {
 }
 export function loginProviders(providers: OAuthProviderDTO[]) {
   // Public bootstrap projects the resolved availability onto enabled.
-  return providers.filter(
-    (p) =>
-      p.purpose === 'login' &&
-      ['google', 'github', 'entra'].includes(p.provider_key) &&
-      p.enabled &&
-      (p.available ?? p.enabled),
-  );
+  return providers.filter((p) => p.purpose === 'login' && p.enabled && (p.available ?? p.enabled));
 }
 /* ---------- API Endpoint Methods ---------- */
 
@@ -987,8 +998,10 @@ export const api = {
         headers: idemKey ? { 'Idempotency-Key': idemKey } : undefined,
       });
     },
-    get(uploadId: string) {
-      return requestData<UploadSessionDTO>(`/api/v1/uploads/${encodeURIComponent(uploadId)}`);
+    get(uploadId: string, signal?: AbortSignal) {
+      return requestData<UploadSessionDTO>(`/api/v1/uploads/${encodeURIComponent(uploadId)}`, {
+        signal,
+      });
     },
     uploadPart(uploadId: string, partNo: number, chunk: Blob, signal?: AbortSignal) {
       return requestData<{
@@ -1013,53 +1026,153 @@ export const api = {
         method: 'DELETE',
       });
     },
+    cancelPending(idemKey: string) {
+      return requestRaw<void>('/api/v1/uploads/pending', {
+        method: 'DELETE',
+        headers: { 'Idempotency-Key': idemKey },
+      });
+    },
+    async directPart(uploadId: string, partNo: number, chunk: Blob, signal?: AbortSignal) {
+      const path = `/api/v1/uploads/${encodeURIComponent(uploadId)}/parts/${partNo}`;
+      const ticket = await requestData<{ url: string; size_bytes: string }>(`${path}/sign`, {
+        method: 'POST',
+        signal,
+      });
+      if (Number(ticket.size_bytes) !== chunk.size) throw new Error('分片大小不匹配');
+      const response = await fetch(ticket.url, {
+        method: 'PUT',
+        body: chunk,
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer',
+        redirect: 'error',
+        signal,
+      });
+      if (!response.ok) throw new Error('直传分片失败');
+      return requestData<{ size_bytes: string; confirmed_bytes: string }>(`${path}/confirm`, {
+        method: 'POST',
+        signal,
+      });
+    },
     async uploadFileResumable(
       file: File,
       opts: {
         parentId: string;
         policyId?: string;
+        uploadId?: string;
+        idemKey?: string;
         signal?: AbortSignal;
         onProgress?: (confirmedBytes: number, totalBytes: number, speedBps: number) => void;
+        onCreateAttempt?: (key: string) => void;
         onSessionCreated?: (uploadId: string) => void;
+        onCompleting?: () => void;
       },
     ): Promise<NodeDTO> {
-      const randId =
-        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-          ? crypto.randomUUID()
-          : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-      const idemKey = `up-${file.size}-${file.lastModified}-${randId}`;
-      const session = await api.uploads.create(
-        {
-          parent_id: opts.parentId,
-          display_name: file.name,
-          total_size_bytes: String(file.size),
-          mime_type: file.type || 'application/octet-stream',
-          policy_id: opts.policyId,
-        },
-        idemKey,
-      );
-      opts.onSessionCreated?.(session.upload_id);
-      const chunkSize = Number(session.chunk_size_bytes) || 8 * 1024 * 1024;
-      const startTime = Date.now();
-      if (file.size > 0) {
-        const totalParts = Math.ceil(file.size / chunkSize);
-        for (let partNo = 1; partNo <= totalParts; partNo++) {
-          if (opts.signal?.aborted) {
-            await api.uploads.cancel(session.upload_id).catch(() => undefined);
-            throw new DOMException('Upload aborted', 'AbortError');
-          }
-          const start = (partNo - 1) * chunkSize;
-          const end = Math.min(file.size, start + chunkSize);
-          const blob = file.slice(start, end);
-          const res = await api.uploads.uploadPart(session.upload_id, partNo, blob, opts.signal);
-          const confirmed = Number(res.confirmed_bytes) || end;
-          const elapsedSec = Math.max(0.1, (Date.now() - startTime) / 1000);
-          opts.onProgress?.(confirmed, file.size, confirmed / elapsedSec);
+      const { signal } = opts;
+      signal?.throwIfAborted();
+      let session: UploadSessionDTO | undefined;
+      if (opts.uploadId) {
+        try {
+          session = await api.uploads.get(opts.uploadId, signal);
+        } catch (err) {
+          if (!(err instanceof ApiError && err.code === 'RESOURCE_NOT_FOUND')) throw err;
         }
-      } else {
-        opts.onProgress?.(0, 0, 0);
+        if (session?.status === 'expired') {
+          // The cleanup worker may not have released this reservation yet.
+          await api.uploads.cancel(session.upload_id);
+          session = undefined;
+        }
+        if (session?.status === 'canceled') session = undefined;
+        if (
+          session &&
+          (session.parent_id !== opts.parentId ||
+            session.display_name !== file.name.trim().normalize() ||
+            Number(session.total_size_bytes) !== file.size ||
+            (opts.policyId && opts.policyId !== session.policy_id))
+        ) {
+          throw new Error('文件与上传会话不匹配，请重新选择');
+        }
       }
-      return api.uploads.complete(session.upload_id);
+      if (!session) {
+        signal?.throwIfAborted();
+        const key =
+          (!opts.uploadId && opts.idemKey) ||
+          `up-${globalThis.crypto?.randomUUID?.() ?? Date.now() + '-' + Math.random()}`;
+        opts.onCreateAttempt?.(key);
+        // Collect the ID even when canceled during creation so the queue can release it.
+        session = await api.uploads.create(
+          {
+            parent_id: opts.parentId,
+            display_name: file.name,
+            total_size_bytes: String(file.size),
+            mime_type: file.type || 'application/octet-stream',
+            policy_id: opts.policyId,
+          },
+          key,
+        );
+        opts.onSessionCreated?.(session.upload_id);
+      }
+      signal?.throwIfAborted();
+      const { upload_id: id } = session;
+      if (session.status === 'completed') return api.uploads.complete(id);
+      const chunkSize = Number(session.chunk_size_bytes);
+      if (!Number.isSafeInteger(chunkSize) || chunkSize <= 0) throw new Error('上传分片大小无效');
+      const totalParts = Math.ceil(file.size / chunkSize);
+      const received = new Set<number>();
+      let confirmed = 0;
+      for (const part of session.parts ?? []) {
+        const start = (part.part_no - 1) * chunkSize;
+        const size = Number(part.size_bytes);
+        if (start >= 0 && start < file.size && size === Math.min(chunkSize, file.size - start)) {
+          received.add(part.part_no);
+          confirmed += size;
+        }
+      }
+      opts.onProgress?.(confirmed, file.size, 0);
+      const startedAt = Date.now();
+      const resumedBytes = confirmed;
+      let direct = session.direct_upload;
+      let next = 1;
+      let stopped = false;
+      async function send(partNo: number, blob: Blob) {
+        if (direct) {
+          try {
+            return await api.uploads.directPart(id, partNo, blob, signal);
+          } catch (err) {
+            signal?.throwIfAborted();
+            if (err instanceof ApiError && [401, 403, 429].includes(err.status)) throw err;
+            if (navigator.onLine === false) throw err;
+            direct = false;
+          }
+        }
+        return api.uploads.uploadPart(id, partNo, blob, signal);
+      }
+      async function worker() {
+        while (!stopped && next <= totalParts) {
+          signal?.throwIfAborted();
+          const partNo = next++;
+          if (received.has(partNo)) continue;
+          const start = (partNo - 1) * chunkSize;
+          const blob = file.slice(start, start + chunkSize);
+          try {
+            const receipt = await send(partNo, blob);
+            if (Number(receipt.size_bytes) !== blob.size) throw new Error('分片写入不完整');
+            // Concurrent replies may arrive out of order. Count each acknowledged part once.
+            confirmed += blob.size;
+            const seconds = Math.max(0.1, (Date.now() - startedAt) / 1000);
+            opts.onProgress?.(confirmed, file.size, (confirmed - resumedBytes) / seconds);
+          } catch (err) {
+            stopped = true;
+            throw err;
+          }
+        }
+      }
+      const results = await Promise.allSettled(
+        Array.from({ length: Math.min(3, totalParts - received.size) }, worker),
+      );
+      signal?.throwIfAborted();
+      for (const result of results) if (result.status === 'rejected') throw result.reason;
+      opts.onCompleting?.();
+      return api.uploads.complete(id);
     },
   },
 
@@ -1160,8 +1273,13 @@ export const api = {
     orders: () => requestData<BillingOrder[]>(billingBase + '/orders'),
     createOrder: (body: Pick<BillingOrder, 'type' | 'product_id' | 'cycle'>) =>
       post<BillingOrder>(billingBase + '/orders', body),
-    pay: (id: string) =>
-      post<BillingOrder>(billingBase + '/orders/' + encodeURIComponent(id) + '/pay'),
+    pay: (
+      id: string,
+      payment_method: 'points' | 'manual' | 'wechat' | 'alipay' | 'stripe' | 'custom',
+    ) =>
+      post<BillingOrder>(billingBase + '/orders/' + encodeURIComponent(id) + '/pay', {
+        payment_method,
+      }),
     cancel: (id: string) =>
       post<BillingOrder>(billingBase + '/orders/' + encodeURIComponent(id) + '/cancel'),
     redeem: (code: string) => post<Catalog>(billingBase + '/redeem', { code }),

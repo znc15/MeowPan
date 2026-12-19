@@ -39,7 +39,7 @@ export function NewFolderDialog() {
         {
           parent_id: targetFolderId,
           display_name: trimmed,
-          policy_id: state.defaultPolicyId || undefined,
+          policy_id: state.manualPolicyId || undefined,
         },
         idemRef.current.key,
       );
@@ -163,7 +163,7 @@ export function NewMarkdownDialog() {
         parent_id: targetFolderId,
         name: nextName,
         content,
-        policy_id: state.defaultPolicyId || undefined,
+        policy_id: state.manualPolicyId || undefined,
       });
       await Promise.allSettled([refreshFiles(), refreshUser()]);
       patch({

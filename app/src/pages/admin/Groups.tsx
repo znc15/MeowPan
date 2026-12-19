@@ -1,23 +1,129 @@
 import { useState } from 'react';
 import { Plus } from 'lucide-react';
-import type { AdminGroup } from '../../lib/api';
+import type { AdminGroup, AdminPolicy } from '../../lib/api';
+import Select from '../../components/ui/Select';
 import { useApp } from '../../lib/store';
 import { admin, bytes, changed, useResource, value } from './data';
-import { Check, Choice, Editor, Input, Size } from './forms';
+import { Check, Field, Editor, Input, Size } from './forms';
 import { Action, Badge, Empty, Resource, Table } from './ui';
+
+type RoutedGroup = AdminGroup & {
+  policy_ids: string[];
+  balance_weights: Record<string, number>;
+  balance_region: string;
+  allow_policy_migration: boolean;
+};
 
 const permissions = {
   share_enabled: '分享',
   drive_enabled: '云盘连接',
   webdav_enabled: 'WebDAV',
   allow_remote_download: '远程下载',
+  allow_policy_migration: '存储迁移',
 };
 const keys = Object.keys(permissions) as (keyof typeof permissions)[];
-const load = () => Promise.all([admin.listGroups(), admin.listPolicies(), admin.getSettings()]);
+const load = () =>
+  Promise.all([
+    admin.listGroups() as Promise<RoutedGroup[]>,
+    admin.listPolicies(),
+    admin.getSettings(),
+  ]);
+
+function PolicyFields({
+  group,
+  policies,
+  initial,
+}: {
+  group?: RoutedGroup | null;
+  policies: AdminPolicy[];
+  initial: string;
+}) {
+  const [selected, select] = useState(group?.policy_ids ?? [initial]);
+  const [primary, setPrimary] = useState(initial);
+  const [balance, setBalance] = useState(Object.keys(group?.balance_weights ?? {}).length > 0);
+  const shown = policies.filter((p) => p.enabled || group?.policy_ids.includes(p.id));
+  const active = shown.filter((p) => p.enabled && selected.includes(p.id));
+  const areas = [...new Set(active.map((p) => p.region).filter(Boolean))];
+  return (
+    <>
+      <h3 className="wide mp-hairline-t pt-4">可用存储</h3>
+      {shown.map((p) => (
+        <div key={p.id} className="wide flex items-center gap-3">
+          <label className="adm-check min-w-0 flex-1">
+            <input
+              type="checkbox"
+              className="md-checkbox"
+              checked={selected.includes(p.id)}
+              disabled={primary === p.id}
+              onChange={(e) =>
+                select(
+                  e.target.checked ? [...selected, p.id] : selected.filter((id) => id !== p.id),
+                )
+              }
+            />
+            <span className="truncate">
+              {p.label}
+              {p.region ? ' / ' + p.region : ''}
+              {!p.enabled && ' / 已停用'}
+            </span>
+          </label>
+          {selected.includes(p.id) && <input type="hidden" name="policy_ids" value={p.id} />}
+          {balance && selected.includes(p.id) && (
+            <div className="w-28">
+              <Input
+                label="权重"
+                aria-label={p.label + '权重'}
+                type="number"
+                min={0}
+                max={10000}
+                step={1}
+                required
+                name={'weight:' + p.id}
+                defaultValue={
+                  group?.balance_weights[p.id] ??
+                  (group && Object.keys(group.balance_weights).length ? 0 : 1)
+                }
+              />
+            </div>
+          )}
+        </div>
+      ))}
+      <Field label="默认存储" name="default_policy_id">
+        <Select
+          name="default_policy_id"
+          label="默认存储"
+          value={primary}
+          options={Object.fromEntries(active.map((p) => [p.id, p.label]))}
+          onChange={setPrimary}
+        />
+      </Field>
+      <label className="adm-check">
+        <input
+          type="checkbox"
+          className="md-switch"
+          name="balance"
+          checked={balance}
+          onChange={(e) => setBalance(e.target.checked)}
+        />
+        按权重分配
+      </label>
+      {balance && (
+        <Field label="分配区域" name="balance_region" wide>
+          <Select
+            label="分配区域"
+            name="balance_region"
+            options={{ '': '全部区域', ...Object.fromEntries(areas.map((area) => [area, area])) }}
+            defaultValue={group?.balance_region ?? ''}
+          />
+        </Field>
+      )}
+    </>
+  );
+}
 export default function Groups() {
   const source = useResource(load);
   const { refreshBootstrap } = useApp();
-  const [editing, edit] = useState<AdminGroup | null>();
+  const [editing, edit] = useState<RoutedGroup | null>();
   const done = () => {
     source.reload();
     void refreshBootstrap();
@@ -53,7 +159,14 @@ export default function Groups() {
                       {settings.default_group_id === g.id && <small>注册默认组</small>}
                     </td>
                     <td>{g.member_count}</td>
-                    <td>{g.default_policy_name || g.default_policy_id}</td>
+                    <td>
+                      {g.default_policy_name || g.default_policy_id}
+                      <small>
+                        {policies.filter((p) => p.enabled && g.policy_ids.includes(p.id)).length}{' '}
+                        个可用存储
+                        {Object.keys(g.balance_weights).length ? ' / 加权分配' : ''}
+                      </small>
+                    </td>
                     <td>
                       {bytes(g.quota_limit_bytes)}
                       <small>{bytes(g.max_file_size_bytes)}</small>
@@ -96,7 +209,14 @@ export default function Groups() {
               close={() => edit(undefined)}
               done={done}
               save={async (data) => {
+                const ids = data.getAll('policy_ids').map(String);
                 const body = {
+                  policy_ids: ids,
+                  allow_policy_migration: data.has('allow_policy_migration'),
+                  balance_weights: data.has('balance')
+                    ? Object.fromEntries(ids.map((id) => [id, Number(data.get('weight:' + id))]))
+                    : {},
+                  balance_region: value(data, 'balance_region'),
                   name: value(data, 'name'),
                   default_policy_id: value(data, 'default_policy_id'),
                   quota_limit_bytes: value(data, 'quota_limit_bytes'),
@@ -119,16 +239,6 @@ export default function Groups() {
                 defaultValue={editing?.name}
                 required
                 maxLength={120}
-              />
-              <Choice
-                name="default_policy_id"
-                label="默认存储策略"
-                items={Object.fromEntries(
-                  policies
-                    .filter((p) => p.enabled || p.id === editing?.default_policy_id)
-                    .map((p) => [p.id, p.label]),
-                )}
-                initial={editing?.default_policy_id ?? settings.default_policy_id}
               />
               <Size
                 name="quota_limit_bytes"
@@ -158,8 +268,19 @@ export default function Groups() {
                 required
                 defaultValue={editing?.trash_retention_days ?? settings.trash_retention_days}
               />
+              <PolicyFields
+                policies={policies}
+                group={editing}
+                initial={editing?.default_policy_id ?? settings.default_policy_id}
+              />
+              <h3 className="wide mp-hairline-t pt-4">权限</h3>
               {keys.map((k) => (
-                <Check name={k} label={permissions[k]} key={k} initial={editing?.[k] ?? true} />
+                <Check
+                  name={k}
+                  label={permissions[k]}
+                  key={k}
+                  initial={editing?.[k] ?? k !== 'allow_policy_migration'}
+                />
               ))}
             </Editor>
           )}

@@ -1,10 +1,12 @@
 import { useApp } from '../../lib/store';
+import { messages } from '../../lib/i18n';
 import { Icon } from './Icon';
 
 export default function ThemeButton({ id, className }: { id?: string; className: string }) {
   const { state, toggleTheme } = useApp();
   const dark = state.theme === 'dark';
-  const label = dark ? '切换到浅色主题' : '切换到深色主题';
+  const { toLight, toDark } = messages[state.locale].appearance;
+  const label = dark ? toLight : toDark;
   return (
     <button
       id={id}

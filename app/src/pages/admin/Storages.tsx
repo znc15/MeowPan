@@ -31,6 +31,7 @@ import { CopyValue } from '../../components/ui/Common';
 import { bytes } from './data';
 import { storageCallback, draftKey, type StorageReturn } from '../../lib/storageCallback';
 import { Action, Badge, Empty, ErrorBar, Meter, Resource } from './ui';
+import PolicyBatches from './PolicyBatches';
 
 const load = () => Promise.all([admin.listPolicies(), api.storage.drivers(), admin.listGroups()]);
 export default function Storages() {
@@ -38,6 +39,7 @@ export default function Storages() {
   const { refreshBootstrap } = useApp();
   const [callback, clear] = useState(storageCallback);
   const [editing, edit] = useState<AdminPolicy | null | undefined>(callback ? null : undefined);
+  const [batches, showBatches] = useState(false);
   useEffect(() => {
     storageCallback.clear();
   }, []);
@@ -52,7 +54,15 @@ export default function Storages() {
   return (
     <Resource source={source}>
       {([list, drivers, groups]) =>
-        editing !== undefined ? (
+        batches ? (
+          <PolicyBatches
+            policies={list}
+            close={() => {
+              showBatches(false);
+              done();
+            }}
+          />
+        ) : editing !== undefined ? (
           <Wizard
             drivers={drivers}
             groups={groups}
@@ -70,6 +80,10 @@ export default function Storages() {
               <button className="adm-primary" onClick={() => edit(null)}>
                 <Plus size={17} />
                 添加存储
+              </button>
+              <button className="adm-secondary" onClick={() => showBatches(true)}>
+                <FolderSync size={17} />
+                迁移与导入
               </button>
             </div>
             <div className="adm-grid">
@@ -672,7 +686,7 @@ function Wizard({
               <Input
                 name="mime"
                 label="允许的 MIME 类型"
-                placeholder="例如 image/png, image/jpeg"
+                placeholder="例如 image/*, text/plain"
                 defaultValue={settings.allowed_mime_types?.join(', ')}
               />
               <label className="adm-check">

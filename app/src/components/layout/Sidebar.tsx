@@ -3,19 +3,15 @@ import { Icon } from '../ui/Icon';
 import { useApp } from '../../lib/store';
 import { NewFolderDialog, NewMarkdownDialog } from '../../features/FileCreateDialogs';
 import OfflineTaskDialog from '../../features/OfflineTaskDialog';
+import { DefaultShareLinks } from '../../features/SharedInbox';
 import { useUploadQueue } from '../../features/upload';
-
-const NAV_ITEMS = [
-  { key: 'shares', label: '我的分享', icon: 'share-2' },
-  { key: 'trash', label: '回收站', icon: 'trash-2' },
-] as const;
-
-function formatNumber(n: number, digits = 1): string {
-  return new Intl.NumberFormat('zh-CN', { maximumFractionDigits: digits }).format(n);
-}
+import { formatCapacityGB, messages } from '../../lib/i18n';
 
 export default function Sidebar() {
   const { state, set, patch, toast, goNav, openModal } = useApp();
+  const { locale } = state;
+  const t = messages[locale];
+  const side = t.sidebar;
   const { startUploads } = useUploadQueue();
   const newMenuOpen = state.activePopover === 'new-action';
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -66,6 +62,7 @@ export default function Sidebar() {
       <div className="flex h-16 shrink-0 items-center justify-between px-1">
         <button
           id="brand-home-btn"
+          aria-label={state.brand}
           type="button"
           className="md-ctrl flex min-w-0 items-center gap-2.5 text-left"
           onClick={() =>
@@ -80,7 +77,7 @@ export default function Sidebar() {
           }
         >
           <div
-            className="md-ctrl flex h-10 w-10 shrink-0 items-center justify-center shadow-sm transition-transform hover:scale-[1.03]"
+            className="md-ctrl flex h-10 w-10 shrink-0 items-center justify-center"
             style={{ backgroundColor: 'var(--md-primary)', color: 'var(--md-on-primary)' }}
           >
             <Icon name="cloud" className="h-5 w-5" />
@@ -89,8 +86,8 @@ export default function Sidebar() {
             <div className="truncate text-[15px] font-semibold leading-none tracking-tight md-text">
               {state.brand}
             </div>
-            <div className="mt-1 text-[12px] leading-none md-text-variant">
-              {state.siteSubtitle || '私有云存储'}
+            <div className="mt-1 truncate text-[12px] leading-none md-text-variant">
+              {state.siteSubtitle || t.home.product}
             </div>
           </div>
         </button>
@@ -98,13 +95,13 @@ export default function Sidebar() {
           id="rail-toggle-btn"
           type="button"
           className="md-btn-text md-ripple md-ctrl-sm hidden h-9 w-9 items-center justify-center lg:flex"
-          aria-label={state.railMode ? '展开侧边栏' : '折叠侧边栏'}
+          aria-label={state.railMode ? side.expand : side.collapse}
           aria-expanded={!state.railMode}
-          title="折叠 / 展开侧边栏"
+          title={state.railMode ? side.expand : side.collapse}
           onClick={() => {
             const next = !state.railMode;
             set('railMode', next);
-            toast(next ? '侧边栏已折叠' : '侧边栏已展开');
+            toast(next ? side.collapsed : side.expanded);
           }}
         >
           <Icon
@@ -120,14 +117,17 @@ export default function Sidebar() {
           id="new-action-btn"
           type="button"
           className="md-fab md-ripple flex h-11 w-full items-center justify-center gap-2 px-4 text-[13px] font-semibold leading-none"
-          title="新建 / 上传"
+          title={t.topbar.create}
+          aria-label={t.topbar.create}
+          aria-controls="new-action-menu"
+          aria-expanded={newMenuOpen}
           onClick={(e) => {
             e.stopPropagation();
             set('activePopover', state.activePopover === 'new-action' ? null : 'new-action');
           }}
         >
           <Icon name="plus" className="h-[18px] w-[18px] shrink-0" />
-          <span className="rail-hide whitespace-nowrap">新建 / 上传</span>
+          <span className="rail-hide whitespace-nowrap">{t.topbar.create}</span>
         </button>
         <div
           id="new-action-menu"
@@ -154,8 +154,10 @@ export default function Sidebar() {
               <Icon name="upload" className="h-4 w-4" />
             </div>
             <div className="min-w-0">
-              <div className="font-semibold leading-tight md-text">上传文件</div>
-              <div className="mt-0.5 text-[12px] leading-tight md-text-variant">直传至当前目录</div>
+              <div className="font-semibold leading-tight md-text">{side.upload}</div>
+              <div className="mt-0.5 text-[12px] leading-tight md-text-variant">
+                {side.uploadHere}
+              </div>
             </div>
           </button>
           <button
@@ -177,8 +179,10 @@ export default function Sidebar() {
               <Icon name="folder" className="h-4 w-4" />
             </div>
             <div className="min-w-0">
-              <div className="font-semibold leading-tight md-text">上传文件夹</div>
-              <div className="mt-0.5 text-[12px] leading-tight md-text-variant">保留目录结构</div>
+              <div className="font-semibold leading-tight md-text">{side.directory}</div>
+              <div className="mt-0.5 text-[12px] leading-tight md-text-variant">
+                {side.preserve}
+              </div>
             </div>
           </button>
           <button
@@ -194,8 +198,8 @@ export default function Sidebar() {
               <Icon name="folder-plus" className="h-4 w-4" />
             </div>
             <div className="min-w-0">
-              <div className="font-semibold leading-tight md-text">新建文件夹</div>
-              <div className="mt-0.5 text-[12px] leading-tight md-text-variant">在当前目录创建</div>
+              <div className="font-semibold leading-tight md-text">{side.folder}</div>
+              <div className="mt-0.5 text-[12px] leading-tight md-text-variant">{side.here}</div>
             </div>
           </button>
           <button
@@ -211,8 +215,8 @@ export default function Sidebar() {
               <Icon name="file-plus-2" className="h-4 w-4" />
             </div>
             <div className="min-w-0">
-              <div className="font-semibold leading-tight md-text">新建 Markdown 文档</div>
-              <div className="mt-0.5 text-[12px] leading-tight md-text-variant">在线编写并保存</div>
+              <div className="font-semibold leading-tight md-text">{side.markdown}</div>
+              <div className="mt-0.5 text-[12px] leading-tight md-text-variant">{side.edit}</div>
             </div>
           </button>
           {offlineEnabled ? (
@@ -229,7 +233,7 @@ export default function Sidebar() {
                 <Icon name="magnet" className="h-4 w-4" />
               </div>
               <div className="min-w-0">
-                <div className="font-semibold leading-tight md-text">离线下载</div>
+                <div className="font-semibold leading-tight md-text">{side.offline}</div>
                 <div className="mt-0.5 text-[12px] leading-tight md-text-variant">
                   HTTP / HTTPS / Magnet
                 </div>
@@ -255,10 +259,7 @@ export default function Sidebar() {
         />
       </div>
 
-      <nav
-        className="min-h-0 flex-1 space-y-4 overflow-y-auto px-0.5 pb-3"
-        aria-label="Main Navigation"
-      >
+      <nav className="min-h-0 flex-1 space-y-4 overflow-y-auto px-0.5 pb-3" aria-label={side.nav}>
         <div className="space-y-1">
           <button
             data-nav="files"
@@ -266,7 +267,7 @@ export default function Sidebar() {
             className={`md-nav-pill md-ripple flex h-10 w-full items-center justify-between px-3 text-[13px] leading-none${
               state.nav === 'files' ? ' active' : ''
             }`}
-            title="我的文件"
+            title={t.nav.files}
             onClick={() => {
               goNav('files');
               set('selectedIds', new Set<string>());
@@ -274,14 +275,14 @@ export default function Sidebar() {
           >
             <span className="flex items-center gap-3">
               <Icon name="hard-drive" className="h-[18px] w-[18px]" />
-              <span className="rail-hide">我的文件</span>
+              <span className="rail-hide">{t.nav.files}</span>
             </span>
           </button>
         </div>
 
         <div className="space-y-1">
           <div className="rail-hide px-3 pb-1 text-[12px] font-semibold tracking-wide md-text-variant">
-            流转与管理
+            {side.manage}
           </div>
           <button
             data-nav="shares"
@@ -289,7 +290,7 @@ export default function Sidebar() {
             className={`md-nav-pill md-ripple flex h-10 w-full items-center justify-between px-3 text-[13px] leading-none${
               state.nav === 'shares' ? ' active' : ''
             }`}
-            title="我的分享"
+            title={t.nav.shares}
             onClick={() => {
               goNav('shares');
               set('selectedIds', new Set<string>());
@@ -297,7 +298,7 @@ export default function Sidebar() {
           >
             <span className="flex items-center gap-3">
               <Icon name="share-2" className="h-[18px] w-[18px]" />
-              <span className="rail-hide">我的分享</span>
+              <span className="rail-hide">{t.nav.shares}</span>
             </span>
             <span
               id="badge-shares"
@@ -306,6 +307,7 @@ export default function Sidebar() {
               {badgeShares}
             </span>
           </button>
+          <DefaultShareLinks />
           {offlineEnabled ? (
             <button
               data-nav="tasks"
@@ -313,7 +315,7 @@ export default function Sidebar() {
               className={`md-nav-pill md-ripple flex h-10 w-full items-center justify-between px-3 text-[13px] leading-none${
                 state.nav === 'tasks' ? ' active' : ''
               }`}
-              title="任务中心"
+              title={t.nav.tasks}
               onClick={() => {
                 goNav('tasks');
                 set('selectedIds', new Set<string>());
@@ -321,7 +323,7 @@ export default function Sidebar() {
             >
               <span className="flex items-center gap-3">
                 <Icon name="git-branch" className="h-[18px] w-[18px]" />
-                <span className="rail-hide">任务中心</span>
+                <span className="rail-hide">{t.nav.tasks}</span>
               </span>
               <span
                 id="badge-tasks"
@@ -331,49 +333,46 @@ export default function Sidebar() {
               </span>
             </button>
           ) : null}
-          {NAV_ITEMS.filter((item) => item.key === 'trash').map((item) => (
-            <button
-              key={item.key}
-              data-nav={item.key}
-              type="button"
-              className={`md-nav-pill md-ripple flex h-10 w-full items-center justify-between px-3 text-[13px] leading-none${
-                state.nav === item.key ? ' active' : ''
-              }`}
-              title={item.label}
-              onClick={() => {
-                goNav(item.key);
-                set('selectedIds', new Set<string>());
-              }}
+          <button
+            data-nav="trash"
+            type="button"
+            className={`md-nav-pill md-ripple flex h-10 w-full items-center justify-between px-3 text-[13px] leading-none${
+              state.nav === 'trash' ? ' active' : ''
+            }`}
+            title={t.nav.trash}
+            onClick={() => {
+              goNav('trash');
+              set('selectedIds', new Set<string>());
+            }}
+          >
+            <span className="flex items-center gap-3">
+              <Icon name="trash-2" className="h-[18px] w-[18px]" />
+              <span className="rail-hide">{t.nav.trash}</span>
+            </span>
+            <span
+              id="badge-trash"
+              className="rail-hide tabular-nums rounded-[6px] px-1.5 py-0.5 text-[12px] font-semibold md-container-high"
             >
-              <span className="flex items-center gap-3">
-                <Icon name={item.icon} className="h-[18px] w-[18px]" />
-                <span className="rail-hide">{item.label}</span>
-              </span>
-              <span
-                id={`badge-${item.key}`}
-                className="rail-hide tabular-nums rounded-[6px] px-1.5 py-0.5 text-[12px] font-semibold md-container-high"
-              >
-                {item.key === 'trash' ? badgeTrash : 0}
-              </span>
-            </button>
-          ))}
+              {badgeTrash}
+            </span>
+          </button>
         </div>
 
         <div className="space-y-1">
           <div className="rail-hide px-3 pb-1 text-[12px] font-semibold tracking-wide md-text-variant">
-            系统
+            {side.system}
           </div>
           <button
             className={
               'md-nav-pill flex h-10 w-full items-center gap-3 px-3 text-[13px]' +
               (state.nav === 'profile' ? ' active' : '')
             }
-            title="个人中心"
+            title={t.nav.profile}
             data-nav="profile"
             onClick={() => goNav('profile')}
           >
             <Icon name="user-round" className="h-[18px] w-[18px]" />
-            <span className="rail-hide">个人中心</span>
+            <span className="rail-hide">{t.nav.profile}</span>
           </button>
           <button
             data-nav="settings"
@@ -381,7 +380,7 @@ export default function Sidebar() {
             className={`md-nav-pill md-ripple flex h-10 w-full items-center justify-between px-3 text-[13px] leading-none${
               state.nav === 'settings' ? ' active' : ''
             }`}
-            title="设置"
+            title={t.nav.settings}
             onClick={() => {
               goNav('settings');
               set('selectedIds', new Set<string>());
@@ -389,7 +388,7 @@ export default function Sidebar() {
           >
             <span className="flex items-center gap-3">
               <Icon name="sliders-horizontal" className="h-[18px] w-[18px]" />
-              <span className="rail-hide">设置</span>
+              <span className="rail-hide">{t.nav.settings}</span>
             </span>
           </button>
           {isAdmin ? (
@@ -399,7 +398,7 @@ export default function Sidebar() {
               className={`md-nav-pill md-ripple flex h-10 w-full items-center justify-between px-3 text-[13px] leading-none${
                 state.nav === 'admin' ? ' active' : ''
               }`}
-              title="后台管理与监控"
+              title={t.nav.admin}
               onClick={() => {
                 goNav('admin');
                 set('selectedIds', new Set<string>());
@@ -407,7 +406,7 @@ export default function Sidebar() {
             >
               <span className="flex items-center gap-3">
                 <Icon name="shield" className="h-[18px] w-[18px]" />
-                <span className="rail-hide">后台管理</span>
+                <span className="rail-hide">{t.nav.admin}</span>
               </span>
             </button>
           ) : null}
@@ -418,32 +417,38 @@ export default function Sidebar() {
       <div className="rail-hide md-container mt-2 shrink-0 rounded-[16px] p-3.5">
         <div className="mb-2 flex items-baseline justify-between gap-2">
           <span className="flex items-center gap-1.5 text-[13px] font-semibold md-text">
-            存储空间
+            {side.storage}
           </span>
           <span
             id="quota-percent"
             className="font-mono text-[12px] font-semibold"
             style={{ color: 'var(--md-primary)' }}
           >
-            {hasLimit ? `${pct.toFixed(1)}%` : '暂无数据'}
+            {hasLimit
+              ? pct.toLocaleString(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) +
+                '%'
+              : t.noData}
           </span>
         </div>
         <div
           className="md-sheet mb-2 flex h-2 w-full overflow-hidden rounded-[6px]"
           role="progressbar"
-          aria-label="存储空间用量"
+          aria-label={side.usage}
           aria-valuemin={0}
           aria-valuemax={100}
-          aria-valuenow={Math.round(pct)}
+          aria-valuenow={hasLimit ? Math.round(pct) : undefined}
         >
           <div
             id="quota-bar-img"
-            className="h-full rounded-[6px] transition-all duration-700"
+            className="h-full rounded-[6px] mp-transition"
             style={{ width: `${pct.toFixed(1)}%`, backgroundColor: 'var(--md-primary)' }}
           />
         </div>
         <div id="quota-text" className="tabular-nums mb-3 text-[12px] md-text-variant">
-          已用 {formatNumber(usedGB, 2)} GB / 共 {formatNumber(limitGB, 2)} GB
+          {side.used(
+            formatCapacityGB(locale, usedGB),
+            hasLimit ? formatCapacityGB(locale, limitGB) : null,
+          )}
         </div>
         <div className={billingEnabled ? 'grid grid-cols-2 gap-1.5' : 'grid grid-cols-1 gap-1.5'}>
           {billingEnabled ? (
@@ -454,7 +459,7 @@ export default function Sidebar() {
               onClick={() => goNav('billing')}
             >
               <Icon name="crown" className="h-3.5 w-3.5" />
-              <span>会员扩容</span>
+              <span>{t.nav.billing}</span>
             </button>
           ) : null}
           <button

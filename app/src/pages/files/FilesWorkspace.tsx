@@ -1,11 +1,13 @@
 import { selectionClass } from '../../lib/select';
-import type {
-  CSSProperties,
-  KeyboardEvent as ReactKeyboardEvent,
-  MouseEvent as ReactMouseEvent,
-} from 'react';
+import type { CSSProperties, MouseEvent as ReactMouseEvent } from 'react';
 import { useApp } from '../../lib/store';
-import { getVisibleFiles } from '../../lib/select';
+import {
+  BrowseName,
+  dragFile,
+  FileLocation,
+  usePageSelection,
+  useFolderDrop,
+} from '../../components/files/BrowseItems';
 import { formatBytes, getFileMeta } from '../../lib/format';
 import type { FileItem } from '../../lib/types';
 import { Icon } from '../../components/ui/Icon';
@@ -41,8 +43,13 @@ export default function FilesWorkspace() {
   const { state, set, patch, openModal, refreshFiles } = useApp();
   const { toggleStar } = useFileActions();
   const openFileMenu = useFileContextMenu();
-  const files = getVisibleFiles(state);
-  const animCls = state.animateEntrance ? 'md-stagger' : '';
+  const files = state.files;
+  const selection = usePageSelection();
+  const drop = useFolderDrop();
+  const animCls =
+    state.animateEntrance && !state.filePage?.next_cursor && !state.filePage?.prev_cursor
+      ? 'md-stagger'
+      : '';
 
   const hasFilter =
     state.search.trim() !== '' ||
@@ -59,64 +66,17 @@ export default function FilesWorkspace() {
     });
   };
 
-  const selectFile = (id: string, additive: boolean) => {
-    if (additive) {
-      set('selectedIds', (prev) => {
-        const next = new Set(prev);
-        if (next.has(id)) next.delete(id);
-        else next.add(id);
-        return next;
-      });
-    }
-    set('inspectedId', id);
-  };
-
-  const selectCheckbox = (id: string, checked: boolean) => {
-    if (checked) set('inspectedId', id);
-    set('selectedIds', (prev) => {
-      const next = new Set(prev);
-      if (checked) next.add(id);
-      else next.delete(id);
-      return next;
-    });
-  };
-
-  const toggleSelection = (id: string) => {
-    set('inspectedId', id);
-    set('selectedIds', (prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  };
-
   const openPreview = (file: FileItem) => openModal(<PreviewDialog file={file} />);
   const openShare = (file: FileItem) => openModal(<ShareDialog file={file} />);
 
-  const handleCardClick = (e: ReactMouseEvent, file: FileItem) => {
-    const target = e.target as HTMLElement;
-    if (target.closest('[data-no-open]')) return;
-    selectFile(file.id, e.ctrlKey || e.metaKey);
-  };
-
-  const handleCardDoubleClick = (e: ReactMouseEvent, file: FileItem) => {
-    const target = e.target as HTMLElement;
-    if (target.closest('[data-no-open]')) return;
+  const openItem = (file: FileItem) => {
     if (file.type === 'folder') goIntoFolder(file.id);
     else openPreview(file);
   };
 
-  const handleCardKeyDown = (e: ReactKeyboardEvent, file: FileItem) => {
-    if (e.target !== e.currentTarget) return;
-    if (e.key === ' ' || e.key === 'Spacebar') {
-      e.preventDefault();
-      toggleSelection(file.id);
-    } else if (e.key === 'Enter') {
-      e.preventDefault();
-      if (file.type === 'folder') goIntoFolder(file.id);
-      else openPreview(file);
-    }
+  const handleCardDoubleClick = (e: ReactMouseEvent, file: FileItem) => {
+    if ((e.target as HTMLElement).closest('[data-no-open]')) return;
+    openItem(file);
   };
 
   const handleContextMenu = (e: ReactMouseEvent, file: FileItem) => {
@@ -172,6 +132,15 @@ export default function FilesWorkspace() {
         >
           重试
         </button>
+        {state.fileTarget || state.currentFolderId !== 'root' ? (
+          <button
+            type="button"
+            className="md-btn-text mt-2 rounded-lg px-4 py-2 text-[12px]"
+            onClick={() => goIntoFolder(state.fileTarget ? state.currentFolderId : 'root')}
+          >
+            {state.fileTarget ? '查看目录' : '返回我的文件'}
+          </button>
+        ) : null}
       </div>
     );
   }
@@ -212,29 +181,6 @@ export default function FilesWorkspace() {
     );
   }
 
-  const errorBanner = state.filesError ? (
-    <div
-      role="alert"
-      className="mp-status-error mb-3 flex items-center justify-between gap-2 rounded-[10px] px-3 py-2 text-[12px]"
-    >
-      <span className="min-w-0 break-words">{state.filesError}</span>
-      <button
-        type="button"
-        onClick={() => void refreshFiles()}
-        className="shrink-0 rounded-[7px] px-2 py-1 font-semibold underline"
-      >
-        重试
-      </button>
-    </div>
-  ) : null;
-
-  const updatingBanner =
-    state.loadingFiles && state.files.length > 0 ? (
-      <div role="status" className="mb-2 text-[12px] md-text-variant">
-        正在更新列表...
-      </div>
-    ) : null;
-
   if (state.viewMode === 'grid') {
     const folders = files.filter((f) => f.type === 'folder');
     const regularFiles = files.filter((f) => f.type !== 'folder');
@@ -242,8 +188,6 @@ export default function FilesWorkspace() {
 
     return (
       <div onClick={handleWorkspaceClick} aria-busy={state.loadingFiles}>
-        {errorBanner}
-        {updatingBanner}
         {folders.length ? (
           <section className="mb-6">
             <div className="mb-3 text-[12px] font-semibold tracking-wide md-text-variant">
@@ -253,7 +197,7 @@ export default function FilesWorkspace() {
               {folders.map((f, idx) => {
                 const isSelected = state.selectedIds.has(f.id);
                 const fv = getFolderVisual(f);
-                const subCount = state.files.filter((x) => x.parentId === f.id).length;
+                const subCount = state.filePage?.child_counts[f.id];
                 const cardStyle: CustomStyle = {
                   '--i': Math.min(idx, 10),
                   padding: 'var(--md-card-pad)',
@@ -262,6 +206,8 @@ export default function FilesWorkspace() {
                   <div
                     key={f.id}
                     data-file-id={f.id}
+                    {...dragFile(f)}
+                    {...(f.type === 'folder' ? drop(f.id) : {})}
                     tabIndex={0}
                     role="group"
                     aria-label={`${f.name} 文件夹`}
@@ -269,10 +215,10 @@ export default function FilesWorkspace() {
                     className={`md-block-card md-ripple ${animCls} group relative flex cursor-pointer items-center gap-3 pr-2 ${
                       isSelected ? 'selected' : ''
                     }`}
-                    onClick={(e) => handleCardClick(e, f)}
+                    onClick={(e) => selection.click(e, f)}
                     onDoubleClick={(e) => handleCardDoubleClick(e, f)}
                     onContextMenu={(e) => handleContextMenu(e, f)}
-                    onKeyDown={(e) => handleCardKeyDown(e, f)}
+                    onKeyDown={(e) => selection.keyDown(e, f, openItem)}
                   >
                     <div
                       className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-[12px] ${fv.bg} ${fv.text}`}
@@ -284,13 +230,20 @@ export default function FilesWorkspace() {
                       )}
                     </div>
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-[15px] font-semibold md-text" title={f.name}>
-                        {f.name}
+                      <div className="flex min-w-0 items-center gap-1.5 text-[13px] font-semibold md-text">
+                        <BrowseName file={f} />
+                        {f.starred && (
+                          <Icon
+                            name="star"
+                            className="h-3.5 w-3.5 shrink-0 fill-[var(--rx-amber-9)] text-[var(--rx-amber-11)]"
+                          />
+                        )}
                       </div>
                       <div className="mt-1 flex items-center gap-2 whitespace-nowrap text-[12px] font-medium md-text-variant">
-                        <span className="shrink-0">{subCount} 项</span>
+                        {subCount !== undefined && <span className="shrink-0">{subCount} 项</span>}
                         <span className="truncate">{f.policy}</span>
                       </div>
+                      <FileLocation file={f} />
                     </div>
                     <div className="flex shrink-0 items-center gap-1" data-no-open="true">
                       <input
@@ -300,7 +253,13 @@ export default function FilesWorkspace() {
                         aria-label={`选择 ${f.name}`}
                         className={selectionClass(isSelected, state.selectedIds.size)}
                         onClick={(e) => e.stopPropagation()}
-                        onChange={(e) => selectCheckbox(f.id, e.target.checked)}
+                        onChange={(e) =>
+                          selection.toggle(
+                            f.id,
+                            e.target.checked,
+                            (e.nativeEvent as MouseEvent).shiftKey,
+                          )
+                        }
                       />
                       <button
                         type="button"
@@ -337,6 +296,8 @@ export default function FilesWorkspace() {
                   <div
                     key={f.id}
                     data-file-id={f.id}
+                    {...dragFile(f)}
+                    {...(f.type === 'folder' ? drop(f.id) : {})}
                     tabIndex={0}
                     role="group"
                     aria-label={`${f.name} ${meta.label}`}
@@ -344,10 +305,10 @@ export default function FilesWorkspace() {
                     className={`md-block-card md-ripple ${animCls} group relative flex cursor-pointer flex-col overflow-hidden ${
                       isSelected ? 'selected' : ''
                     }`}
-                    onClick={(e) => handleCardClick(e, f)}
+                    onClick={(e) => selection.click(e, f)}
                     onDoubleClick={(e) => handleCardDoubleClick(e, f)}
                     onContextMenu={(e) => handleContextMenu(e, f)}
-                    onKeyDown={(e) => handleCardKeyDown(e, f)}
+                    onKeyDown={(e) => selection.keyDown(e, f, openItem)}
                   >
                     <div className="mb-2.5 flex items-center justify-between gap-2 px-1">
                       <div className="flex min-w-0 items-center gap-2">
@@ -356,8 +317,8 @@ export default function FilesWorkspace() {
                         >
                           <Icon name={meta.icon} className="h-4 w-4" />
                         </div>
-                        <span className="truncate text-[13px] font-semibold md-text" title={f.name}>
-                          {f.name}
+                        <span className="min-w-0 text-[13px] font-semibold md-text">
+                          <BrowseName file={f} />
                         </span>
                         {f.starred ? (
                           <Icon
@@ -380,7 +341,13 @@ export default function FilesWorkspace() {
                           aria-label={`选择 ${f.name}`}
                           className={selectionClass(isSelected, state.selectedIds.size)}
                           onClick={(e) => e.stopPropagation()}
-                          onChange={(e) => selectCheckbox(f.id, e.target.checked)}
+                          onChange={(e) =>
+                            selection.toggle(
+                              f.id,
+                              e.target.checked,
+                              (e.nativeEvent as MouseEvent).shiftKey,
+                            )
+                          }
                         />
                         <button
                           type="button"
@@ -493,12 +460,13 @@ export default function FilesWorkspace() {
 
                     <div className="mt-2.5 flex items-center justify-between gap-2 px-1 text-[12px] md-text-variant">
                       <span className="tabular-nums truncate font-medium">
-                        {formatBytes(f.size)}
+                        {f.size === 0 ? '0 B' : formatBytes(f.size)}
                       </span>
                       <span className="md-sheet shrink-0 rounded-[7px] px-2 py-0.5 text-[12px] font-medium md-text">
                         {f.policy}
                       </span>
                     </div>
+                    <FileLocation file={f} />
                   </div>
                 );
               })}
@@ -521,8 +489,6 @@ export default function FilesWorkspace() {
 
   return (
     <div onClick={handleWorkspaceClick} aria-busy={state.loadingFiles}>
-      {errorBanner}
-      {updatingBanner}
       <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
         <span className="text-[12px] md-text-variant">显示列</span>
         <div className="mp-chip-strip">
@@ -554,7 +520,8 @@ export default function FilesWorkspace() {
                   type="checkbox"
                   id="select-all-cb"
                   checked={allSelected}
-                  aria-label="全选"
+                  aria-label="全选本页"
+                  title="全选本页"
                   className="md-checkbox"
                   onChange={(e) => {
                     const checked = e.target.checked;
@@ -582,7 +549,7 @@ export default function FilesWorkspace() {
               <th className="w-40 whitespace-nowrap py-3.5 pr-4 text-right">操作</th>
             </tr>
           </thead>
-          <tbody className="divide-y-[0.5px] md-border-subtle">
+          <tbody className="divide-y-[0.5px] divide-[var(--md-outline-variant)]">
             {files.map((f, idx) => {
               const meta = getFileMeta(f.type);
               const isSelected = state.selectedIds.has(f.id);
@@ -592,14 +559,16 @@ export default function FilesWorkspace() {
                 <tr
                   key={f.id}
                   data-file-id={f.id}
+                  {...dragFile(f)}
+                  {...(f.type === 'folder' ? drop(f.id) : {})}
                   tabIndex={0}
                   aria-label={`${f.name} ${meta.label}`}
                   style={rowStyle}
                   className={`md-list-row ${animCls} group cursor-pointer ${isSelected ? 'selected' : ''}`}
-                  onClick={(e) => handleCardClick(e, f)}
+                  onClick={(e) => selection.click(e, f)}
                   onDoubleClick={(e) => handleCardDoubleClick(e, f)}
                   onContextMenu={(e) => handleContextMenu(e, f)}
-                  onKeyDown={(e) => handleCardKeyDown(e, f)}
+                  onKeyDown={(e) => selection.keyDown(e, f, openItem)}
                 >
                   <td className="py-3 pl-4 pr-1 align-middle" data-no-open="true">
                     <input
@@ -609,7 +578,13 @@ export default function FilesWorkspace() {
                       aria-label={`选择 ${f.name}`}
                       className={selectionClass(isSelected, state.selectedIds.size)}
                       onClick={(e) => e.stopPropagation()}
-                      onChange={(e) => selectCheckbox(f.id, e.target.checked)}
+                      onChange={(e) =>
+                        selection.toggle(
+                          f.id,
+                          e.target.checked,
+                          (e.nativeEvent as MouseEvent).shiftKey,
+                        )
+                      }
                     />
                   </td>
                   <td className="py-3 pr-3">
@@ -621,8 +596,8 @@ export default function FilesWorkspace() {
                       </div>
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2">
-                          <span className="truncate font-semibold md-text" title={f.name}>
-                            {f.name}
+                          <span className="min-w-0 max-w-[22rem] font-semibold md-text">
+                            <BrowseName file={f} />
                           </span>
                           {f.starred ? (
                             <Icon
@@ -647,6 +622,7 @@ export default function FilesWorkspace() {
                             ))}
                           </div>
                         </div>
+                        <FileLocation file={f} />
                       </div>
                     </div>
                   </td>
@@ -659,7 +635,7 @@ export default function FilesWorkspace() {
                   ) : null}
                   {cols.size ? (
                     <td className="tabular-nums whitespace-nowrap py-3 pr-3 text-right font-medium md-text-variant">
-                      {f.type === 'folder' ? '—' : formatBytes(f.size)}
+                      {f.type === 'folder' ? '—' : f.size === 0 ? '0 B' : formatBytes(f.size)}
                     </td>
                   ) : null}
                   {cols.updated ? (

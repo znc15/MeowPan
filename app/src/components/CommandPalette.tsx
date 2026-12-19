@@ -8,6 +8,8 @@ import {
 import { Icon } from './ui/Icon';
 import { getFileMeta } from '../lib/format';
 import { useApp } from '../lib/store';
+import { browseFiles, folderPath } from '../lib/browse';
+import { formatApiErrorMessage } from '../lib/api';
 import type { NavKey } from '../lib/types';
 import { NewFolderDialog, NewMarkdownDialog } from '../features/FileCreateDialogs';
 import { triggerFilePicker } from '../features/upload';
@@ -16,7 +18,15 @@ type QuickActionId = 'upload' | 'new-folder' | 'new-markdown' | 'toggle-theme';
 
 type PaletteItem =
   | { kind: 'nav'; id: NavKey; icon: string; label: string; sub: string }
-  | { kind: 'file'; id: string; icon: string; label: string; sub: string }
+  | {
+      kind: 'file';
+      id: string;
+      folder: boolean;
+      parent: string;
+      icon: string;
+      label: string;
+      sub: string;
+    }
   | { kind: 'act'; act: QuickActionId; icon: string; label: string; sub: string; kbd?: string };
 
 export default function CommandPalette() {
@@ -25,20 +35,65 @@ export default function CommandPalette() {
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const [results, setResults] = useState<{
+    query: string;
+    owner: string;
+    items: PaletteItem[];
+    error?: string;
+  }>();
+  const search = query.trim();
+  const owner = state.user.id ?? '';
+  const current = results?.owner === owner && results.query === search ? results : undefined;
+
+  useEffect(() => {
+    if (!open) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const timer = window.setTimeout(
+      async () => {
+        const params = new URLSearchParams({
+          scope: 'all',
+          sort_by: 'recent',
+          limit: search ? '6' : '4',
+        });
+        if (search) params.set('q', search);
+        try {
+          const { data, page } = await browseFiles(params, signal);
+          if (signal.aborted) return;
+          const items = data.map<PaletteItem>((f) => ({
+            kind: 'file',
+            id: f.id,
+            parent: f.parent_id,
+            folder: f.kind === 'folder',
+            icon: f.kind === 'folder' ? 'folder' : getFileMeta(f.file_type).icon,
+            label: f.display_name,
+            sub: folderPath(f.parent_id, page)
+              .map((p) => p.name)
+              .join(' / '),
+          }));
+          setResults({ query: search, owner, items });
+        } catch (error) {
+          if (!signal.aborted)
+            setResults({ query: search, owner, items: [], error: formatApiErrorMessage(error) });
+        }
+      },
+      search ? 180 : 0,
+    );
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [open, search, owner]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (document.querySelector('#modal-root:not(.hidden)')) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        setOpen((prev) => {
-          const next = !prev;
-          if (next) {
-            setQuery('');
-            setActiveIdx(0);
-          }
-          return next;
-        });
+        setOpen((prev) => !prev);
+        setResults(undefined);
+        setQuery('');
+        setActiveIdx(0);
         return;
       }
       if (e.key === 'Escape') {
@@ -116,28 +171,24 @@ export default function CommandPalette() {
     const matchedPages = pages.filter(
       (p) => !q || p.label.toLowerCase().includes(q) || p.sub.toLowerCase().includes(q),
     );
-    const matchedFiles = state.files
-      .filter((f) => !q || f.name.toLowerCase().includes(q))
-      .slice(0, q ? 6 : 4)
-      .map<PaletteItem>((f) => ({
-        kind: 'file',
-        id: f.id,
-        icon: f.type === 'folder' ? 'folder' : getFileMeta(f.type).icon,
-        label: f.name,
-        sub: f.policy,
-      }));
     const matchedActs = quickActions
       .filter((a) => !q || a.label.toLowerCase().includes(q) || a.sub.toLowerCase().includes(q))
       .map<PaletteItem>((a) => ({ kind: 'act', ...a }));
     return [
       { title: '页面', items: matchedPages.map<PaletteItem>((p) => ({ kind: 'nav', ...p })) },
-      { title: '最近文件', items: matchedFiles },
+      { title: q ? '文件' : '最近文件', items: current?.items ?? [] },
       { title: '快捷操作', items: matchedActs },
     ].filter((g) => g.items.length > 0);
-  }, [query, pages, quickActions, state.files]);
+  }, [query, pages, quickActions, current]);
 
   const flatItems = useMemo(() => groups.flatMap((g) => g.items), [groups]);
   const safeActiveIdx = flatItems.length === 0 ? 0 : Math.min(activeIdx, flatItems.length - 1);
+  useEffect(() => {
+    if (open)
+      document
+        .querySelector('[data-cmd-idx="' + safeActiveIdx + '"]')
+        ?.scrollIntoView({ block: 'nearest' });
+  }, [safeActiveIdx, open]);
 
   const executeItem = (item: PaletteItem | undefined) => {
     if (!item) return;
@@ -147,13 +198,12 @@ export default function CommandPalette() {
       return;
     }
     if (item.kind === 'file') {
-      const file = state.files.find((f) => f.id === item.id);
-      if (!file) return;
       goNav('files');
       patch({
-        currentFolderId: file.type === 'folder' ? file.id : file.parentId,
-        inspectedId: file.id,
-        inspectorOpen: true,
+        currentFolderId: item.folder ? item.id : item.parent,
+        inspectedId: item.folder ? null : item.id,
+        selectedIds: new Set(item.folder ? [] : [item.id]),
+        ...(!item.folder && { inspectorOpen: true }),
       });
       return;
     }
@@ -172,6 +222,7 @@ export default function CommandPalette() {
   };
 
   const handleInputKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing) return;
     const count = flatItems.length;
     if (e.key === 'ArrowDown') {
       e.preventDefault();
@@ -227,7 +278,17 @@ export default function CommandPalette() {
             </kbd>
           </div>
           <div id="cmd-results" className="mt-3 max-h-[55vh] space-y-1 overflow-y-auto pr-0.5">
-            {flatItems.length === 0 ? (
+            {!current ? (
+              <div role="status" className="px-2 py-1 text-[12px] md-text-variant">
+                正在查找文件…
+              </div>
+            ) : null}
+            {current?.error && (
+              <div role="alert" className="mp-status-error rounded-lg px-2 py-1 text-[12px]">
+                {current.error}
+              </div>
+            )}
+            {flatItems.length === 0 && current && !current.error ? (
               <div className="py-8 text-center text-[13px] md-text-variant">
                 未找到匹配的文件或指令
               </div>
@@ -257,7 +318,10 @@ export default function CommandPalette() {
                           <Icon name={it.icon} className="h-4 w-4 shrink-0" />
                           <span className="truncate">{it.label}</span>
                         </span>
-                        <span className="shrink-0 text-[12px] opacity-75">
+                        <span
+                          title={it.sub}
+                          className="max-w-[45%] shrink-0 truncate text-[12px] opacity-75"
+                        >
                           {'kbd' in it && it.kbd ? it.kbd : it.sub}
                         </span>
                       </button>

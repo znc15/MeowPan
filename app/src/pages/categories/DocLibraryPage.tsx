@@ -1,24 +1,24 @@
 import { selectionClass } from '../../lib/select';
-import type {
-  CSSProperties,
-  KeyboardEvent as ReactKeyboardEvent,
-  MouseEvent as ReactMouseEvent,
-} from 'react';
+import type { CSSProperties, MouseEvent as ReactMouseEvent } from 'react';
 import { Icon } from '../../components/ui/Icon';
 import { PreviewDialog, ShareDialog, useFileContextMenu } from '../../components/files/FileDialogs';
 import { api } from '../../lib/api';
 import { formatBytes, getFileMeta } from '../../lib/format';
-import { getVisibleFiles } from '../../lib/select';
+import { BrowseName, FileLocation, usePageSelection } from '../../components/files/BrowseItems';
 import { useApp } from '../../lib/store';
 import type { FileItem } from '../../lib/types';
 import { triggerFilePicker } from '../../features/upload';
 
 export default function DocLibraryPage() {
-  const { state, set, patch, openModal, refreshFiles } = useApp();
+  const { state, patch, openModal, refreshFiles } = useApp();
+  const selection = usePageSelection();
   const openFileMenu = useFileContextMenu();
   const openPreview = (file: FileItem) => openModal(<PreviewDialog file={file} />);
-  const docs = getVisibleFiles(state);
-  const animCls = state.animateEntrance ? 'md-stagger' : '';
+  const docs = state.files;
+  const animCls =
+    state.animateEntrance && !state.filePage?.next_cursor && !state.filePage?.prev_cursor
+      ? 'md-stagger'
+      : '';
 
   const hasFilter =
     state.search.trim() !== '' ||
@@ -26,33 +26,6 @@ export default function DocLibraryPage() {
     state.advType !== 'all' ||
     state.advPolicy !== 'all' ||
     state.advSize !== 'all';
-
-  const toggleSelected = (id: string, checked?: boolean) => {
-    set('selectedIds', (prev) => {
-      const next = new Set(prev);
-      const shouldAdd = checked === undefined ? !next.has(id) : checked;
-      if (shouldAdd) next.add(id);
-      else next.delete(id);
-      return next;
-    });
-  };
-
-  const handleCardClick = (e: ReactMouseEvent, file: FileItem) => {
-    if ((e.target as HTMLElement).closest('[data-no-open]')) return;
-    set('inspectedId', file.id);
-  };
-
-  const handleCardKeyDown = (e: ReactKeyboardEvent, file: FileItem) => {
-    if (e.target !== e.currentTarget) return;
-    if (e.key === ' ' || e.key === 'Spacebar') {
-      e.preventDefault();
-      toggleSelected(file.id);
-      set('inspectedId', file.id);
-    } else if (e.key === 'Enter') {
-      e.preventDefault();
-      openPreview(file);
-    }
-  };
 
   const openMoreMenu = (e: ReactMouseEvent, file: FileItem) => {
     e.stopPropagation();
@@ -144,11 +117,11 @@ export default function DocLibraryPage() {
             tabIndex={0}
             role="group"
             aria-label={`${f.name} ${meta.label}`}
-            style={{ '--i': idx } as CSSProperties}
+            style={{ '--i': Math.min(idx, 10) } as CSSProperties}
             className={`md-block-card md-ripple ${animCls} group relative flex cursor-pointer flex-col justify-between p-4 ${
               isSelected ? 'selected' : ''
             }`}
-            onClick={(e) => handleCardClick(e, f)}
+            onClick={(e) => selection.click(e, f)}
             onDoubleClick={(e) => {
               if ((e.target as HTMLElement).closest('[data-no-open]')) return;
               openPreview(f);
@@ -157,7 +130,7 @@ export default function DocLibraryPage() {
               e.preventDefault();
               openFileMenu(f, e.clientX, e.clientY);
             }}
-            onKeyDown={(e) => handleCardKeyDown(e, f)}
+            onKeyDown={(e) => selection.keyDown(e, f, openPreview)}
           >
             <div>
               <div className="flex items-start justify-between gap-3">
@@ -168,12 +141,13 @@ export default function DocLibraryPage() {
                     <Icon name={meta.icon} className="h-5 w-5" />
                   </div>
                   <div className="min-w-0">
-                    <div className="truncate text-[14px] font-semibold md-text" title={f.name}>
-                      {f.name}
+                    <div className="text-[13px] font-semibold md-text">
+                      <BrowseName file={f} />
                     </div>
+                    <FileLocation file={f} />
                     <div className="tabular-nums mt-0.5 flex items-center gap-2 text-[12px] md-text-variant">
                       <span>{meta.label}</span>
-                      <span>{formatBytes(f.size)}</span>
+                      <span>{f.size === 0 ? '0 B' : formatBytes(f.size)}</span>
                       <span className="truncate">{f.policy}</span>
                     </div>
                   </div>
@@ -186,7 +160,13 @@ export default function DocLibraryPage() {
                     aria-label={`选择 ${f.name}`}
                     className={selectionClass(isSelected, state.selectedIds.size)}
                     onClick={(e) => e.stopPropagation()}
-                    onChange={(e) => toggleSelected(f.id, e.target.checked)}
+                    onChange={(e) =>
+                      selection.toggle(
+                        f.id,
+                        e.target.checked,
+                        (e.nativeEvent as MouseEvent).shiftKey,
+                      )
+                    }
                   />
                   <button
                     type="button"

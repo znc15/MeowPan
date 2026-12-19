@@ -1,5 +1,5 @@
 import { selectionClass } from '../lib/select';
-import Select from '../components/ui/Select';
+import FolderPicker from '../components/files/FolderPicker';
 import { useEffect, useState, type CSSProperties } from 'react';
 import { Icon } from '../components/ui/Icon';
 import { api, ApiError, formatApiErrorMessage } from '../lib/api';
@@ -32,8 +32,7 @@ function RestoreResolverDialog({
   item: TrashItem;
   initialIssue: 'missing_parent' | 'conflict';
 }) {
-  const { state, toast, closeModal, refreshFiles, refreshTrash, refreshUser } = useApp();
-  const folders = state.files.filter((f) => f.type === 'folder');
+  const { toast, closeModal, refreshFiles, refreshTrash, refreshUser } = useApp();
   const [step, setStep] = useState<'missing_parent' | 'conflict'>(initialIssue);
   const [choice, setChoice] = useState<string>('root');
   const [busy, setBusy] = useState(false);
@@ -99,34 +98,7 @@ function RestoreResolverDialog({
         ) : (
           <div className="space-y-3">
             <div className="text-[13px] md-text">原目录已不存在，请选择还原位置。</div>
-            <label className="md-sheet mp-hairline flex cursor-pointer items-center gap-2.5 rounded-[10px] px-3 py-2.5">
-              <input
-                type="radio"
-                name="restore-target"
-                checked={choice === 'root'}
-                onChange={() => setChoice('root')}
-                className="h-4 w-4"
-              />
-              <span className="text-[13px] md-text">还原到根目录</span>
-            </label>
-            <div>
-              <label
-                htmlFor="restore-folder-select"
-                className="mb-1 block text-[12px] md-text-variant"
-              >
-                还原到指定文件夹
-              </label>
-              <Select
-                id="restore-folder-select"
-                label="还原到指定文件夹"
-                value={choice === 'root' ? '' : choice}
-                onChange={(v) => setChoice(v || 'root')}
-                options={{
-                  '': '选择文件夹',
-                  ...Object.fromEntries(folders.map((f) => [f.id, f.name])),
-                }}
-              />
-            </div>
+            <FolderPicker value={choice} onChange={setChoice} disabled={busy} />
           </div>
         )}
 
@@ -171,7 +143,7 @@ function RestoreResolverDialog({
           ) : (
             <button
               type="button"
-              disabled={busy || (choice !== 'root' && !folders.some((f) => f.id === choice))}
+              disabled={busy}
               onClick={() =>
                 void submit(
                   choice === 'root' ? { fallback_root: true } : { target_parent_id: choice },

@@ -75,6 +75,12 @@ export const value = (form: FormData, key: string) => String(form.get(key) ?? ''
 
 export const money = (cents: number) =>
   new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY' }).format(cents / 100);
+export const taskNames: Record<string, string> = {
+  offline_download: '离线下载',
+  compress: '在线压缩',
+  extract: '在线解压',
+  policy_batch: '存储迁移与导入',
+};
 export const orderLabels = {
   pending: '待支付',
   paid: '已支付',

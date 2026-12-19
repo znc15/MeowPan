@@ -2,6 +2,7 @@ import { ArrowLeft, ExternalLink, Monitor, Smartphone, Terminal } from 'lucide-r
 import ThemeButton from '../components/ui/ThemeButton';
 import { CopyValue } from '../components/ui/Common';
 import { useApp } from '../lib/store';
+import { apiUrl } from '../lib/api';
 const apps = [
   [
     'RaiDrive',
@@ -50,6 +51,24 @@ export default function DownloadOverlay() {
           <ThemeButton className="mp-text" />
         </header>
         <h1 className="text-2xl font-semibold">客户端下载与挂载</h1>
+        {state.features.windows_sync_available && (
+          <section className="mp-panel !bg-[var(--md-surface-sheet)]">
+            <div className="mp-split">
+              <h2>MeowPan Windows 同步</h2>
+              <a
+                className="mp-button"
+                href={apiUrl('/api/v1/desktop/windows')}
+                download="MeowPan.Sync.exe"
+              >
+                <Monitor size={16} /> 下载 Windows x64 版
+              </a>
+            </div>
+            <p>首次同步建议选择空文件夹。填写下方站点地址，使用个人中心创建的读写 API 令牌连接。</p>
+            <CopyValue
+              text={new URL(apiUrl('/'), window.location.origin).href.replace(/\/$/, '')}
+            />
+          </section>
+        )}
         <section className="mp-panel !bg-[var(--md-surface-sheet)]">
           <div className="mp-split">
             <h2>WebDAV 挂载地址</h2>
@@ -68,7 +87,7 @@ export default function DownloadOverlay() {
               {state.authenticated ? '创建 WebDAV 账号' : '登录并创建 WebDAV 账号'}
             </button>
           </div>
-          <CopyValue text={window.location.origin + '/dav/'} />
+          <CopyValue text={new URL(apiUrl('/dav/'), window.location.origin).href} />
         </section>
         <div className="mp-grid">
           {apps.map(([name, os, href, guide]) => {

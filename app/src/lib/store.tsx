@@ -1,4 +1,6 @@
 import './storageCallback';
+import { emptyFileFilters, fileQuery, isFileSearch, type BrowsePage } from './browse';
+import { useFileListing } from './useFileListing';
 import {
   loadPrefs,
   parsePrefs,
@@ -22,10 +24,10 @@ import {
   type ReactNode,
 } from 'react';
 import { Icon } from '../components/ui/Icon';
+import { messages, type Locale } from './i18n';
 import { storageDriverLabel } from './connectors';
 import {
   api,
-  formatApiErrorMessage,
   type FeatureFlags,
   type IdentityDTO,
   type JobDTO,
@@ -72,6 +74,9 @@ export interface AppState extends Appearance {
   quotaReservedBytes: number;
 
   files: FileItem[];
+  filePage: BrowsePage | null;
+  fileScope: 'folder' | 'all' | null;
+  fileTarget: { id: string; select: boolean } | null;
   shares: Share[];
   trash: TrashItem[];
   user: UserProfile;
@@ -113,6 +118,7 @@ export interface AppState extends Appearance {
   animateEntrance: boolean;
   defaultPolicy: string;
   defaultPolicyId: string;
+  manualPolicyId: string;
 
   quotaUsedGB: number;
   quotaTotalGB: number;
@@ -172,6 +178,7 @@ function parseInitialLocation(): {
     return { overlay: null, nav: 'admin', guestShareToken: null };
   }
   if (path === '/profile') return { overlay: null, nav: 'profile', guestShareToken: null };
+  if (path === '/billing') return { overlay: null, nav: 'billing', guestShareToken: null };
   return { overlay: 'home', nav: 'files', guestShareToken: null };
 }
 
@@ -324,6 +331,37 @@ const EMPTY_USER: UserProfile = {
   lastIp: '',
 };
 
+const accountFiles = {
+  ...emptyFileFilters,
+  currentFolderId: 'root',
+  manualPolicyId: '',
+  docFilter: 'all',
+  mediaFilter: 'all',
+  files: [] as FileItem[],
+  filePage: null,
+  fileTarget: null,
+  selectedIds: new Set<string>(),
+  inspectedId: null,
+  filesError: null,
+  loadingFiles: false,
+} satisfies Partial<AppState>;
+
+function changeWorkspace(prev: AppState, partial: Partial<AppState>): AppState {
+  const next = { ...prev, ...partial };
+  if (partial.currentFolderId !== undefined) {
+    Object.assign(next, emptyFileFilters);
+    next.fileTarget = partial.inspectedId
+      ? { id: partial.inspectedId, select: partial.selectedIds?.has(partial.inspectedId) ?? false }
+      : null;
+    next.selectedIds = new Set();
+    next.inspectedId = null;
+  } else {
+    if (prev.fileTarget && fileQuery(next) !== fileQuery(prev)) next.fileTarget = null;
+    if (next.fileScope && !isFileSearch(next)) next.fileScope = null;
+  }
+  return next;
+}
+
 const initialState: AppState = {
   authReady: false,
   brand: 'MeowPan',
@@ -344,13 +382,11 @@ const initialState: AppState = {
   identities: [],
   backendJobs: [],
   guestShareToken: initLoc.guestShareToken,
-  loadingFiles: false,
-  filesError: null,
   quotaLimitBytes: 50 * 1e9,
   quotaUsedBytes: 0,
   quotaReservedBytes: 0,
 
-  files: [],
+  ...accountFiles,
   shares: [],
   trash: [],
   user: EMPTY_USER,
@@ -360,24 +396,14 @@ const initialState: AppState = {
   overlay: initLoc.overlay,
   activePopover: null,
 
-  currentFolderId: 'root',
   viewMode: 'grid',
   sortBy: 'updatedAt',
   sortDir: 'desc',
-  search: '',
-  activeTag: '全部',
-  advType: 'all',
-  advPolicy: 'all',
-  advSize: 'all',
   listCols: { policy: true, size: true, updated: true, hash: false, meta: false },
 
-  selectedIds: new Set(),
-  inspectedId: null,
   inspectorOpen: typeof window !== 'undefined' ? window.innerWidth >= 1280 : true,
   inspectorTab: 'details',
 
-  docFilter: 'all',
-  mediaFilter: 'all',
   shareFilter: 'all',
   taskFilter: 'all',
   profileTab:
@@ -420,6 +446,62 @@ interface ToastRecord {
   variant: 'info' | 'error' | 'success';
 }
 
+const workspaceText = {
+  'zh-CN': {
+    bootstrapError: '前台配置刷新失败，请重新加载',
+    oauth: {
+      access_denied: '已取消外部授权，原登录状态不受影响',
+      account_exists_bind_required: '该邮箱已存在本地账号，请先登录原账号后在个人中心绑定',
+      identity_in_use: '该外部身份已绑定到其他账号',
+      qq_bind_required: '请先登录已有账号，在个人中心绑定 QQ',
+      registration_domain_denied: '该邮箱域名未开放注册',
+      email_required: '请先在身份服务中验证邮箱',
+      oidc_validation_failed: '外部身份验证失败，请重新登录',
+    },
+    authFailed: '外部授权未完成',
+    linked: '外部登录方式已绑定',
+    signedOut: '已退出登录',
+  },
+  'en-US': {
+    bootstrapError: 'Could not load site settings. Reload the page.',
+    oauth: {
+      access_denied: 'Authorization canceled. Your current session is unchanged.',
+      account_exists_bind_required:
+        'Sign in with your existing account and link this provider in Profile.',
+      identity_in_use: 'This identity is linked to another account.',
+      qq_bind_required: 'Sign in with your existing account, then link QQ in Profile.',
+      registration_domain_denied: 'Registration is unavailable for this email domain.',
+      email_required: 'Verify your email with your identity provider first.',
+      oidc_validation_failed: 'Identity verification failed. Sign in again.',
+    },
+    authFailed: 'Authorization failed',
+    linked: 'Sign-in method linked',
+    signedOut: 'Signed out',
+  },
+} satisfies Record<
+  Locale,
+  {
+    oauth: Record<string, string>;
+    bootstrapError: string;
+    authFailed: string;
+    linked: string;
+    signedOut: string;
+  }
+>;
+
+const fileActions = new Map([
+  ['打开目录', 'Open folder'],
+  ['在线预览', 'Preview'],
+  ['获取直链', 'Get direct link'],
+  ['下载', 'Download'],
+  ['创建分享', 'Share'],
+  ['创建副本', 'Make a copy'],
+  ['移动到...', 'Move to…'],
+  ['重命名', 'Rename'],
+  ['查看详情', 'View details'],
+  ['移至回收站', 'Move to trash'],
+]);
+
 interface AppContextValue {
   state: AppState;
   set: SetState;
@@ -438,6 +520,7 @@ interface AppContextValue {
   goNav: (key: NavKey) => void;
   navigatePath: (path: string) => void;
   refreshFiles: () => Promise<void>;
+  turnFilePage: (cursor: string) => Promise<void>;
   refreshShares: () => Promise<void>;
   refreshTrash: () => Promise<void>;
   refreshJobs: () => Promise<void>;
@@ -520,7 +603,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         .then(async () => {
           await api.auth.updateProfile({ preferences: { [field]: value } });
         })
-        .catch(() => toast('外观已保存在此设备，账户同步失败', 'error'));
+        .catch(() => toast(messages[appearance.current.locale].errors.sync, 'error'));
     },
     [state.authenticated, applyAppearance, toast],
   );
@@ -615,17 +698,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
         changePref(pref, next as Appearance[typeof pref]);
         return;
       }
-      setState((prev) => ({
-        ...prev,
-        [key]: typeof value === 'function' ? value(prev[key]) : value,
-      }));
+      setState((prev) =>
+        changeWorkspace(prev, {
+          [key]: typeof value === 'function' ? value(prev[key]) : value,
+        }),
+      );
     },
     [changePref],
   );
 
   const patch = useCallback(
     (partial: Partial<AppState>) => {
-      if (partial.theme || partial.seed || partial.shape || partial.density) {
+      if (partial.theme || partial.seed || partial.shape || partial.density || partial.locale) {
         applyAppearance(
           parsePrefs(
             { ...partial, themeMode: partial.themeMode ?? partial.theme },
@@ -634,7 +718,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           false,
         );
       }
-      setState((prev) => ({ ...prev, ...partial }));
+      setState((prev) => changeWorkspace(prev, partial));
     },
     [applyAppearance],
   );
@@ -681,6 +765,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           authenticated: true,
           authReady: true,
           needsSetup: false,
+          ...(prev.user.id === user.id ? {} : accountFiles),
           user: mapUserDTO(user),
         }));
       }
@@ -698,12 +783,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   useEffect(() => {
-    if (!state.authReady || state.authenticated || !['admin', 'profile'].includes(state.nav))
+    if (
+      !state.authReady ||
+      state.authenticated ||
+      !['admin', 'profile', 'billing'].includes(state.nav)
+    )
       return;
     const target = location.pathname + location.search + location.hash;
     history.replaceState({}, '', '/login?redirect=' + encodeURIComponent(target));
-    syncLocation();
-  }, [state.authReady, state.authenticated, state.nav, state.adminPath, syncLocation]);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  }, [state.authReady, state.authenticated, state.nav, state.adminPath]);
 
   const applyUserQuota = useCallback((u: UserDTO) => {
     const limit = Number(u.quota_limit_bytes);
@@ -719,42 +808,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  const fileRequest = useRef(0);
-  const refreshFiles = useCallback(async () => {
-    const request = ++fileRequest.current;
-    setState((prev) => ({ ...prev, loadingFiles: true, filesError: null }));
-    try {
-      const allNodes: NodeDTO[] = [];
-      let cursor: string | undefined;
-      do {
-        const res = await api.files.list({ scope: 'all', limit: 100, cursor });
-        allNodes.push(...res.data);
-        if (!res.page?.has_more || !res.page.next_cursor) break;
-        if (cursor === res.page.next_cursor) throw Error('文件列表分页异常，请刷新后重试');
-        if (fileRequest.current !== request) return;
-        cursor = res.page.next_cursor;
-      } while (cursor);
-      if (fileRequest.current !== request) return;
-      const mapped = allNodes.map((n) => mapNodeDTO(n, policiesRef.current));
-      setState((prev) => ({
-        ...prev,
-        files: mapped,
-        loadingFiles: false,
-        filesError: null,
-        inspectedId:
-          prev.inspectedId && mapped.some((m) => m.id === prev.inspectedId)
-            ? prev.inspectedId
-            : (mapped[0]?.id ?? null),
-      }));
-    } catch (err) {
-      if (fileRequest.current !== request) return;
-      setState((prev) => ({
-        ...prev,
-        loadingFiles: false,
-        filesError: formatApiErrorMessage(err),
-      }));
-    }
-  }, []);
+  const { refreshFiles, turnFilePage } = useFileListing(state, setState, mapNodeDTO);
 
   const refreshShares = useCallback(async () => {
     try {
@@ -816,7 +870,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
           ...prev,
           authenticated: true,
           authReady: true,
+          ...(prev.user.id === me.user.id ? {} : accountFiles),
           ...applyUserQuota(me.user),
+          manualPolicyId:
+            prev.user.id === me.user.id &&
+            mappedPolicies.some((p) => p.id === prev.manualPolicyId && p.enabled)
+              ? prev.manualPolicyId
+              : '',
           identities: me.identities ?? [],
           sessions: sessions.map(mapSessionDTO),
           policies: mappedPolicies,
@@ -831,8 +891,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const refreshAll = useCallback(async () => {
     await refreshUser();
-    await Promise.all([refreshFiles(), refreshShares(), refreshTrash(), refreshJobs()]);
-  }, [refreshUser, refreshFiles, refreshShares, refreshTrash, refreshJobs]);
+    await Promise.all([
+      state.authenticated && refreshFiles(),
+      refreshShares(),
+      refreshTrash(),
+      refreshJobs(),
+    ]);
+  }, [state.authenticated, refreshUser, refreshFiles, refreshShares, refreshTrash, refreshJobs]);
 
   const refreshBootstrap = useCallback(async () => {
     try {
@@ -854,7 +919,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
           brand: boot.brand,
           siteSubtitle: boot.site_subtitle,
           siteAnnouncement: boot.site_announcement,
+          ...(boot.user && prev.user.id !== boot.user.id ? accountFiles : {}),
           ...(boot.user ? applyUserQuota(boot.user) : {}),
+          manualPolicyId:
+            boot.user?.id === prev.user.id &&
+            policies.some((p) => p.id === prev.manualPolicyId && p.enabled)
+              ? prev.manualPolicyId
+              : '',
           ...(def
             ? {
                 policies,
@@ -865,7 +936,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         };
       });
     } catch {
-      toast('前台配置刷新失败，请重新加载', 'error');
+      toast(workspaceText[appearance.current.locale].bootstrapError, 'error');
     }
   }, [applyUserQuota, toast]);
 
@@ -875,16 +946,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const params = new URLSearchParams(window.location.search);
     const oauthErr = params.get('oauth_error');
     const oauthOk = params.get('oauth');
+    const copy = workspaceText[appearance.current.locale];
     if (oauthErr) {
-      const msgMap: Record<string, string> = {
-        access_denied: '已取消外部授权，原登录状态不受影响',
-        account_exists_bind_required: '该邮箱已存在本地账号，请先登录原账号后在个人中心绑定',
-        identity_in_use: '该外部身份已绑定到其他账号',
-      };
-      toast(msgMap[oauthErr] ?? `外部授权未完成 (${oauthErr})`, 'error');
+      const reason = Object.hasOwn(copy.oauth, oauthErr)
+        ? copy.oauth[oauthErr as keyof typeof copy.oauth]
+        : `${copy.authFailed} (${oauthErr})`;
+      toast(reason, 'error');
       window.history.replaceState({}, '', window.location.pathname);
     } else if (oauthOk === 'bound') {
-      toast('外部登录方式已绑定', 'success');
+      toast(copy.linked, 'success');
       window.history.replaceState({}, '', window.location.pathname);
     }
 
@@ -911,6 +981,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
             ...prev,
             authReady: true,
             authenticated: true,
+            nav: loc.nav,
             needsSetup: false,
             brand: boot.brand,
             siteSubtitle: boot.site_subtitle,
@@ -928,13 +999,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
                 ? loc.overlay
                 : null,
           }));
-          await Promise.all([
-            refreshUser(),
-            refreshFiles(),
-            refreshShares(),
-            refreshTrash(),
-            refreshJobs(),
-          ]);
+          await Promise.all([refreshUser(), refreshShares(), refreshTrash(), refreshJobs()]);
         } else {
           const loc = parseInitialLocation();
           const needsSetup = boot.needs_setup === true;
@@ -952,7 +1017,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
             policies: mappedPolicies,
             defaultPolicy: defPol?.value ?? prev.defaultPolicy,
             defaultPolicyId: defPol?.id ?? prev.defaultPolicyId,
-            files: [],
+            ...accountFiles,
             shares: [],
             trash: [],
             overlay:
@@ -986,7 +1051,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
     syncPrefs,
     syncLocation,
     finishLogin,
-    refreshFiles,
     refreshJobs,
     refreshShares,
     refreshTrash,
@@ -996,7 +1060,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(async () => {
     sessionVersion.current++;
-    fileRequest.current++;
     setModal(null);
     try {
       await pendingSave.current;
@@ -1010,20 +1073,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
       nav: 'files',
       authMode: 'login',
       user: EMPTY_USER,
-      files: [],
+      ...accountFiles,
+      defaultPolicy: '',
+      defaultPolicyId: '',
+      policies: [],
       shares: [],
       trash: [],
       sessions: [],
       profileTab: 'overview',
       identities: [],
       backendJobs: [],
-      selectedIds: new Set(),
-      inspectedId: null,
       overlay: 'auth',
       activePopover: null,
     }));
     navigatePath('/login');
-    toast('已退出登录');
+    toast(workspaceText[appearance.current.locale].signedOut);
   }, [navigatePath, toast]);
 
   const openMenu = useCallback(
@@ -1068,13 +1132,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setState((prev) => ({
         ...prev,
         nav: key,
+        fileTarget: null,
         overlay: prev.authenticated ? null : prev.overlay,
         activePopover: null,
         selectedIds: new Set(),
       }));
       document.getElementById('content-scroll')?.scrollTo(0, 0);
       if (key === 'admin') goAdmin('/admin');
-      else if (key === 'profile') navigatePath('/profile');
+      else if (key === 'profile' || key === 'billing') navigatePath('/' + key);
       else navigatePath('/');
     },
     [navigatePath, goAdmin],
@@ -1099,6 +1164,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       goNav,
       navigatePath,
       refreshFiles,
+      turnFilePage,
       refreshShares,
       refreshTrash,
       refreshJobs,
@@ -1124,6 +1190,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       goNav,
       navigatePath,
       refreshFiles,
+      turnFilePage,
       refreshShares,
       refreshTrash,
       refreshJobs,
@@ -1187,7 +1254,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
               }}
             >
               <Icon name={item.icon} className="h-4 w-4" />
-              <span>{item.label}</span>
+              <span>
+                {state.locale === 'en-US'
+                  ? (fileActions.get(item.label) ?? item.label)
+                  : item.label}
+              </span>
             </button>
           </div>
         ))}
@@ -1196,7 +1267,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         id="toast-container"
         aria-live="polite"
         aria-atomic="false"
-        className="pointer-events-none fixed bottom-[88px] right-4 z-50 flex flex-col gap-2 lg:bottom-6 lg:right-6"
+        className="pointer-events-none fixed bottom-[88px] right-4 z-50 flex max-w-[calc(100vw-32px)] flex-col gap-2 break-words lg:bottom-6 lg:right-6"
       >
         {toasts.map((t) => (
           <div

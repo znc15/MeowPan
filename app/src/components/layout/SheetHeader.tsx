@@ -1,24 +1,25 @@
 import { Fragment, useEffect } from 'react';
 import { Icon } from '../ui/Icon';
 import { useApp, type AppState } from '../../lib/store';
-import { getBreadcrumbPath, getCountLabel } from '../../lib/select';
+import { messages } from '../../lib/i18n';
+import { getCountLabel, getBreadcrumbPath } from '../../lib/select';
+import { isFileSearch } from '../../lib/browse';
+import { useFolderDrop } from '../files/BrowseItems';
 import OfflineTaskDialog from '../../features/OfflineTaskDialog';
 
-const SORT_LABELS: Record<AppState['sortBy'], string> = {
-  name: '名称',
-  updatedAt: '修改时间',
-  size: '大小',
-};
-
-const SETTINGS_TABS: Array<{ id: AppState['settingsTab']; label: string; icon: string }> = [
-  { id: 'account', label: '账户资料', icon: 'user-cog' },
-  { id: 'notifications', label: '通知偏好', icon: 'bell' },
-  { id: 'policies', label: '存储策略', icon: 'database' },
-  { id: 'appearance', label: '语言与主题', icon: 'palette' },
+const SETTINGS_TABS: Array<{ id: AppState['settingsTab']; icon: string }> = [
+  { id: 'account', icon: 'user-cog' },
+  { id: 'notifications', icon: 'bell' },
+  { id: 'policies', icon: 'database' },
+  { id: 'appearance', icon: 'palette' },
 ];
 
 export default function SheetHeader() {
-  const { state, set, patch, openModal, goNav } = useApp();
+  const { state, set, patch, openModal, goNav, turnFilePage, refreshFiles } = useApp();
+  const drop = useFolderDrop();
+  const { locale } = state;
+  const { sort, tabs, topbar, sidebar } = messages[locale];
+  const en = locale === 'en-US';
   const sortOpen = state.activePopover === 'sort';
   const offlineEnabled = state.features.offline_enabled;
 
@@ -37,34 +38,55 @@ export default function SheetHeader() {
     };
   }, [state.activePopover, set]);
 
-  const path = getBreadcrumbPath(state);
-  const countLabel = getCountLabel(state);
   const showSort = ['files', 'images', 'docs', 'media'].includes(state.nav);
   const isFiles = state.nav === 'files';
+  const searching = isFiles && isFileSearch(state);
+  const page = state.filePage;
+  useEffect(() => {
+    const bar = document.getElementById('breadcrumb-bar');
+    if (bar) bar.scrollLeft = bar.scrollWidth;
+  }, [page, state.nav, locale]);
+  useEffect(() => {
+    document
+      .querySelector('#tag-filter-bar .active[data-settings-tab]')
+      ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [state.nav, state.settingsTab, locale]);
+  const path = getBreadcrumbPath(state);
+  const paged = page && (page.prev_cursor || page.next_cursor);
+  const countLabel = showSort && !page ? '' : getCountLabel(state);
   const checkGlyph = state.sortDir === 'asc' ? '↑' : '↓';
 
-  const dynamicTags = Array.from(new Set(state.files.flatMap((f) => f.tags)))
-    .filter((t) => !['全部', '★ 星标', '图片', '文档', '影音'].includes(t))
-    .sort((a, b) => a.localeCompare(b, 'zh-CN'));
-  const quickFilters = ['全部', '★ 星标', '图片', '文档', '影音', ...dynamicTags];
+  const builtInTags = new Map([
+    ['全部', topbar.types.all],
+    ['★ 星标', en ? '★ Starred' : '★ 星标'],
+    ['图片', topbar.types.image],
+    ['文档', topbar.types.doc],
+    ['影音', en ? 'Media' : '影音'],
+  ]);
+  const dynamicTags = Array.from(
+    new Set([state.activeTag, ...(page?.tags ?? []), ...state.files.flatMap((f) => f.tags)]),
+  )
+    .filter((t) => !builtInTags.has(t))
+    .sort((a, b) => a.localeCompare(b, locale));
+  const quickFilters = [...builtInTags.keys(), ...dynamicTags];
 
   const docTabs: Array<{ id: AppState['docFilter']; label: string }> = [
-    { id: 'all', label: '全部文档' },
+    { id: 'all', label: en ? 'All documents' : '全部文档' },
     { id: 'pdf', label: 'PDF' },
-    { id: 'doc', label: '表格与文档' },
-    { id: 'code', label: '代码与配置' },
+    { id: 'doc', label: en ? 'Sheets and documents' : '表格与文档' },
+    { id: 'code', label: en ? 'Code and config' : '代码与配置' },
   ];
 
   const mediaTabs: Array<{ id: AppState['mediaFilter']; label: string }> = [
-    { id: 'all', label: '全部影音' },
-    { id: 'video', label: '视频' },
-    { id: 'audio', label: '音频' },
+    { id: 'all', label: en ? 'All media' : '全部影音' },
+    { id: 'video', label: en ? 'Video' : '视频' },
+    { id: 'audio', label: en ? 'Audio' : '音频' },
   ];
 
   const shareTabs: Array<{ id: AppState['shareFilter']; label: string }> = [
-    { id: 'all', label: '全部外链' },
-    { id: 'private', label: '提取码保护' },
-    { id: 'public', label: '公开访问' },
+    { id: 'all', label: en ? 'All links' : '全部外链' },
+    { id: 'private', label: en ? 'Access code required' : '提取码保护' },
+    { id: 'public', label: en ? 'No access code' : '无提取码' },
   ];
 
   const jobs = state.backendJobs;
@@ -76,10 +98,10 @@ export default function SheetHeader() {
   const cntFail = jobs.filter((j) => j.status === 'failed' || j.status === 'canceled').length;
 
   const taskTabs: Array<{ id: AppState['taskFilter']; label: string; count: number }> = [
-    { id: 'all', label: '全部任务', count: cntAll },
-    { id: 'active', label: '未完成', count: cntAct },
-    { id: 'completed', label: '已完成', count: cntDone },
-    { id: 'failed', label: '失败 / 已取消', count: cntFail },
+    { id: 'all', label: en ? 'All tasks' : '全部任务', count: cntAll },
+    { id: 'active', label: en ? 'In progress' : '未完成', count: cntAct },
+    { id: 'completed', label: en ? 'Completed' : '已完成', count: cntDone },
+    { id: 'failed', label: en ? 'Failed / Canceled' : '失败 / 已取消', count: cntFail },
   ];
 
   const handleSortPick = (field: AppState['sortBy']) => {
@@ -104,7 +126,7 @@ export default function SheetHeader() {
   return (
     <div className="shrink-0 px-3.5 pt-3.5 pb-2.5 sm:px-5 sm:pt-5 sm:pb-3">
       <div className="flex min-h-[36px] flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-1.5">
+        <div className="flex min-w-0 max-w-full items-center gap-1.5">
           <div
             id="breadcrumb-bar"
             className="no-scrollbar flex min-w-0 items-center gap-1 overflow-x-auto whitespace-nowrap"
@@ -117,14 +139,19 @@ export default function SheetHeader() {
                     <Icon name="chevron-right" className="h-4 w-4 shrink-0 md-text-variant" />
                   ) : null}
                   {isLast ? (
-                    <span className="truncate text-[20px] font-semibold tracking-tight md-text">
+                    <span
+                      title={seg.name}
+                      className="max-w-[55vw] shrink-0 truncate text-[20px] font-semibold tracking-tight md-text"
+                    >
                       {seg.name}
                     </span>
                   ) : (
                     <button
                       type="button"
                       data-crumb={seg.id}
-                      className="md-btn-text md-ripple truncate rounded-[9px] px-2.5 py-1 text-[15px] font-medium leading-none"
+                      {...drop(seg.id)}
+                      title={seg.name}
+                      className="md-btn-text md-ripple max-w-36 shrink-0 truncate rounded-[9px] px-2 py-2 text-[13px] font-medium"
                       onClick={() =>
                         patch({
                           nav: 'files',
@@ -142,20 +169,45 @@ export default function SheetHeader() {
             })}
           </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-1 sm:gap-1.5">
+          {paged && (
+            <button
+              type="button"
+              aria-label={en ? 'Previous page' : '上一页'}
+              title={en ? 'Previous page' : '上一页'}
+              disabled={state.loadingFiles || !page.prev_cursor}
+              className="md-btn-text grid h-8 w-8 place-items-center rounded-lg disabled:opacity-40"
+              onClick={() => page.prev_cursor && void turnFilePage(page.prev_cursor)}
+            >
+              <Icon name="chevron-left" className="h-4 w-4" />
+            </button>
+          )}
           <span
             id="item-count-label"
+            aria-live="polite"
             className="tabular-nums text-[12px] font-medium md-text-variant"
           >
             {countLabel}
           </span>
+          {paged && (
+            <button
+              type="button"
+              aria-label={en ? 'Next page' : '下一页'}
+              title={en ? 'Next page' : '下一页'}
+              disabled={state.loadingFiles || !page.next_cursor}
+              className="md-btn-text grid h-8 w-8 place-items-center rounded-lg disabled:opacity-40"
+              onClick={() => page.next_cursor && void turnFilePage(page.next_cursor)}
+            >
+              <Icon name="chevron-right" className="h-4 w-4" />
+            </button>
+          )}
           {isFiles ? (
             <button
               id="mobile-view-toggle-btn"
               type="button"
               className="md-container md-text md-ripple md-btn-organic-sq flex h-9 w-9 items-center justify-center sm:hidden"
-              aria-label="切换网格或列表视图"
-              title="切换视图"
+              aria-label={state.viewMode === 'grid' ? topbar.list : topbar.grid}
+              title={topbar.view}
               onClick={() => set('viewMode', state.viewMode === 'grid' ? 'list' : 'grid')}
             >
               <Icon name={state.viewMode === 'grid' ? 'list' : 'layout-grid'} className="h-4 w-4" />
@@ -164,16 +216,17 @@ export default function SheetHeader() {
           <div id="sort-wrapper" className={`relative${showSort ? '' : ' hidden'}`}>
             <button
               id="sort-btn"
+              aria-expanded={sortOpen}
               type="button"
-              className="md-container md-text md-ripple flex h-9 items-center gap-1.5 rounded-[10px] px-3 text-[12px] font-semibold leading-none"
+              className="md-container md-text md-ripple flex h-9 items-center gap-1.5 rounded-[10px] px-2 sm:px-3 text-[12px] font-semibold leading-none"
               aria-haspopup="listbox"
               onClick={(e) => {
                 e.stopPropagation();
                 set('activePopover', state.activePopover === 'sort' ? null : 'sort');
               }}
             >
-              <Icon name="arrow-up-down" className="h-3.5 w-3.5" />
-              <span id="sort-label">{`${SORT_LABELS[state.sortBy]} ${checkGlyph}`}</span>
+              <Icon name="arrow-up-down" className="hidden h-3.5 w-3.5 sm:block" />
+              <span id="sort-label">{`${sort[state.sortBy]} ${checkGlyph}`}</span>
               <Icon
                 name="chevron-down"
                 className={`md-chevron h-3.5 w-3.5 md-text-variant${sortOpen ? ' rotated' : ''}`}
@@ -190,7 +243,7 @@ export default function SheetHeader() {
                 className="md-btn-text md-ripple flex w-full items-center justify-between rounded-[9px] px-3 py-2 text-[13px]"
                 onClick={() => handleSortPick('name')}
               >
-                <span>按名称</span>
+                <span>{en ? 'By name' : '按名称'}</span>
                 <span
                   data-sort-check="name"
                   className="text-xs font-semibold"
@@ -205,7 +258,7 @@ export default function SheetHeader() {
                 className="md-btn-text md-ripple flex w-full items-center justify-between rounded-[9px] px-3 py-2 text-[13px]"
                 onClick={() => handleSortPick('updatedAt')}
               >
-                <span>按修改时间</span>
+                <span>{en ? 'By date modified' : '按修改时间'}</span>
                 <span
                   data-sort-check="updatedAt"
                   className="text-xs font-semibold"
@@ -220,7 +273,7 @@ export default function SheetHeader() {
                 className="md-btn-text md-ripple flex w-full items-center justify-between rounded-[9px] px-3 py-2 text-[13px]"
                 onClick={() => handleSortPick('size')}
               >
-                <span>按文件大小</span>
+                <span>{en ? 'By size' : '按文件大小'}</span>
                 <span
                   data-sort-check="size"
                   className="text-xs font-semibold"
@@ -238,6 +291,34 @@ export default function SheetHeader() {
       <div id="sub-toolbar" className="mt-3 flex min-w-0 flex-col gap-2">
         {hasFilterStrip ? (
           <div id="tag-filter-bar" className="mp-chip-strip py-0.5">
+            {searching &&
+              (['all', 'folder'] as const).map((scope) => {
+                const active = scope === (state.fileScope ?? 'all');
+                return (
+                  <button
+                    key={scope}
+                    type="button"
+                    data-file-scope={scope}
+                    aria-pressed={active}
+                    className={`md-chip flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[10px] px-3 text-[12px] font-medium${active ? ' active' : ''}`}
+                    onClick={() => set('fileScope', scope)}
+                  >
+                    {scope === 'all'
+                      ? en
+                        ? 'All files'
+                        : '全盘'
+                      : en
+                        ? 'This folder'
+                        : '当前目录'}
+                  </button>
+                );
+              })}
+            {searching && (
+              <span
+                className="mx-1 h-4 w-[0.5px] shrink-0 bg-[var(--md-outline-variant)]"
+                aria-hidden="true"
+              />
+            )}
             {state.nav === 'files'
               ? quickFilters.map((tag) => {
                   const active = state.activeTag === tag;
@@ -246,13 +327,14 @@ export default function SheetHeader() {
                       key={tag}
                       type="button"
                       data-tag-filter={tag}
+                      aria-pressed={active}
                       className={`md-chip md-ripple flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[10px] px-3 text-[12px] font-medium${
                         active ? ' active' : ''
                       }`}
                       onClick={() => set('activeTag', tag)}
                     >
                       {active ? <Icon name="check" className="h-3.5 w-3.5" /> : null}
-                      {tag}
+                      {builtInTags.get(tag) ?? tag}
                     </button>
                   );
                 })
@@ -260,7 +342,7 @@ export default function SheetHeader() {
             {state.nav === 'files' ? (
               <>
                 <span
-                  className="mx-1 h-4 w-px shrink-0"
+                  className="mx-1 h-4 w-[0.5px] shrink-0"
                   style={{ backgroundColor: 'var(--md-outline-variant)' }}
                   aria-hidden="true"
                 />
@@ -271,7 +353,7 @@ export default function SheetHeader() {
                   onClick={() => goNav('images')}
                 >
                   <Icon name="image" className="h-3.5 w-3.5" />
-                  图片相册
+                  {en ? 'Photos' : '图片相册'}
                 </button>
                 <button
                   type="button"
@@ -280,7 +362,7 @@ export default function SheetHeader() {
                   onClick={() => goNav('docs')}
                 >
                   <Icon name="file-text" className="h-3.5 w-3.5" />
-                  文档中心
+                  {en ? 'Document library' : '文档中心'}
                 </button>
                 <button
                   type="button"
@@ -289,7 +371,7 @@ export default function SheetHeader() {
                   onClick={() => goNav('media')}
                 >
                   <Icon name="film" className="h-3.5 w-3.5" />
-                  影音
+                  {en ? 'Media' : '影音'}
                 </button>
               </>
             ) : null}
@@ -301,6 +383,7 @@ export default function SheetHeader() {
                       key={t.id}
                       type="button"
                       data-doc-filter={t.id}
+                      aria-pressed={active}
                       className={`md-chip md-ripple flex h-8 items-center gap-1.5 rounded-lg px-3 text-[12px] font-medium${
                         active ? ' active' : ''
                       }`}
@@ -320,6 +403,7 @@ export default function SheetHeader() {
                       key={t.id}
                       type="button"
                       data-media-filter={t.id}
+                      aria-pressed={active}
                       className={`md-chip md-ripple flex h-8 items-center gap-1.5 rounded-lg px-3 text-[12px] font-medium${
                         active ? ' active' : ''
                       }`}
@@ -339,6 +423,7 @@ export default function SheetHeader() {
                       key={t.id}
                       type="button"
                       data-share-filter={t.id}
+                      aria-pressed={active}
                       className={`md-chip md-ripple flex h-8 items-center gap-1.5 rounded-lg px-3 text-[12px] font-medium${
                         active ? ' active' : ''
                       }`}
@@ -358,19 +443,35 @@ export default function SheetHeader() {
                       key={tb.id}
                       type="button"
                       data-settings-tab={tb.id}
+                      aria-pressed={active}
                       className={`md-chip md-ripple flex h-9 items-center gap-1.5 rounded-[10px] px-3 text-[12px] font-medium leading-none${
                         active ? ' active' : ''
                       }`}
                       onClick={() => set('settingsTab', tb.id)}
                     >
                       <Icon name={tb.icon} className="h-3.5 w-3.5" />
-                      {tb.label}
+                      {tabs[tb.id]}
                     </button>
                   );
                 })
               : null}
           </div>
         ) : null}
+        {showSort && state.files.length > 0 && state.filesError && (
+          <div
+            role="alert"
+            className="mp-status-error flex items-center justify-between gap-2 rounded-[10px] px-3 py-2 text-[12px]"
+          >
+            <span className="min-w-0 break-words">{state.filesError}</span>
+            <button
+              type="button"
+              onClick={() => void refreshFiles()}
+              className="shrink-0 font-semibold underline"
+            >
+              {en ? 'Refresh page' : '刷新本页'}
+            </button>
+          </div>
+        )}
         {state.nav === 'tasks' ? (
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="md-container no-scrollbar inline-flex max-w-full items-center gap-1 overflow-x-auto rounded-[12px] p-1">
@@ -381,7 +482,8 @@ export default function SheetHeader() {
                     key={tb.id}
                     type="button"
                     data-task-filter={tb.id}
-                    className={`md-ripple flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[9px] px-3 text-[12px] font-semibold transition-all ${
+                    aria-pressed={act}
+                    className={`md-ripple flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[9px] px-3 text-[12px] font-semibold ${
                       act
                         ? 'bg-[var(--md-secondary-container)] text-[var(--md-on-secondary-container)] shadow-sm'
                         : 'md-text-variant hover:text-[var(--md-on-surface)]'
@@ -410,7 +512,7 @@ export default function SheetHeader() {
                 onClick={() => openModal(<OfflineTaskDialog />)}
               >
                 <Icon name="plus" className="h-4 w-4" />
-                离线下载
+                {sidebar.offline}
               </button>
             ) : null}
           </div>

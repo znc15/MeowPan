@@ -3,6 +3,20 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#0b57d0" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/meowpan-maskable.png" />
+    <style>
+      html[lang='en-US'] body {
+        font-family:
+          Inter,
+          'HarmonyOS Sans SC',
+          -apple-system,
+          BlinkMacSystemFont,
+          'Segoe UI',
+          sans-serif;
+      }
+    </style>
     <script>
       (() => {
         const root = document.documentElement;
@@ -15,6 +29,7 @@
                 '{}',
             ) || {};
         } catch {}
+        root.lang = prefs.locale === 'en-US' ? 'en-US' : 'zh-CN';
         const mode = prefs.themeMode ?? prefs.theme;
         const resolved =
           mode === 'light' || mode === 'dark'
@@ -37,7 +52,7 @@
       type="image/svg+xml"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230B57D0'/%3E%3Cpath d='M10 21h12.5a4.5 4.5 0 0 0 .7-8.95A6 6 0 0 0 11.4 10.5 4.2 4.2 0 0 0 10 21Z' fill='%23fff'/%3E%3C/svg%3E"
     />
-    <title>MeowPan — 多节点私有云存储工作台</title>
+    <title>MeowPan</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />

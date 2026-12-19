@@ -1,7 +1,8 @@
-import { useEffect, useState, type CSSProperties } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { Icon } from '../components/ui/Icon';
-import { api, formatApiErrorMessage, type JobDTO } from '../lib/api';
+import { api, formatApiErrorMessage, requestData, type JobDTO } from '../lib/api';
 import { useApp } from '../lib/store';
+import { taskNames } from '../lib/resources';
 
 const JOB_STATUS_META: Record<JobDTO['status'], { label: string; cls: string }> = {
   queued: { label: '排队中', cls: 'mp-status-info' },
@@ -16,7 +17,7 @@ const PIPELINE_STAGES: Array<{ key: string; label: string; icon: string }> = [
   { key: 'parse', label: '解析来源', icon: 'link-2' },
   { key: 'fetch', label: '节点拉取', icon: 'server' },
   { key: 'verify', label: '校验转存', icon: 'shield-check' },
-  { key: 'store', label: '入库完成', icon: 'folder-check' },
+  { key: 'store', label: '写入网盘', icon: 'folder-check' },
 ];
 
 function formatDateTime(iso?: string | null): string {
@@ -55,12 +56,22 @@ function JobStatusPill({ status }: { status: JobDTO['status'] }) {
   );
 }
 
-function JobPipeline({ job }: { job: JobDTO }) {
-  const current = getJobStageIndex(job);
+function JobPipeline({ job, direct }: { job: JobDTO; direct: boolean }) {
+  const stages = direct ? PIPELINE_STAGES.slice(0, 2) : PIPELINE_STAGES;
+  const current = Math.min(stages.length - 1, getJobStageIndex(job));
+  const track = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = track.current;
+    const step = el?.querySelector<HTMLElement>('[aria-current="step"]');
+    if (el && step && el.scrollWidth > el.clientWidth)
+      el.scrollLeft = step.offsetLeft - (el.clientWidth - step.offsetWidth) / 2;
+  }, [current]);
   return (
-    <div className="overflow-x-auto pb-1">
-      <div className="flex items-center gap-1 rounded-[12px] md-sheet p-2">
-        {PIPELINE_STAGES.map((stage, idx) => {
+    <div ref={track} className="relative overflow-x-auto pb-1">
+      <div
+        className={`flex items-center gap-1 rounded-[12px] md-sheet p-2 ${direct ? '' : 'min-w-[460px]'}`}
+      >
+        {stages.map((stage, idx) => {
           const passed = job.status === 'succeeded' ? true : idx < current;
           const isCurrent = job.status !== 'succeeded' && idx === current;
           let nodeCls = 'md-container md-text-variant';
@@ -79,14 +90,18 @@ function JobPipeline({ job }: { job: JobDTO }) {
             nodeCls = 'mp-status-info';
           }
           return (
-            <div key={stage.key} className="flex flex-1 items-center">
+            <div
+              key={stage.key}
+              aria-current={idx === current ? 'step' : undefined}
+              className="flex flex-1 items-center last:flex-none"
+            >
               <div
                 className={`flex shrink-0 flex-col sm:flex-row items-center gap-1.5 rounded-[10px] px-1 sm:px-2.5 py-1.5 text-[12px] font-semibold ${nodeCls}`}
               >
                 <Icon name={iconName} className="h-3.5 w-3.5" />
                 <span>{stage.label}</span>
               </div>
-              {idx < PIPELINE_STAGES.length - 1 ? (
+              {idx < stages.length - 1 ? (
                 <div
                   className="sm:mx-1 h-[2px] min-w-[3px] flex-1 rounded-full"
                   style={{
@@ -104,7 +119,7 @@ function JobPipeline({ job }: { job: JobDTO }) {
 }
 
 export default function TasksPage() {
-  const { state, set, toast, refreshJobs, goNav, patch, refreshUser, refreshFiles } = useApp();
+  const { state, set, toast, refreshJobs, goNav, patch, refreshUser } = useApp();
   const animCls = state.animateEntrance ? 'md-stagger' : '';
   const [disconnected, offline] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -150,7 +165,7 @@ export default function TasksPage() {
   async function locate(id: string) {
     try {
       const { node } = await api.files.get(id);
-      await Promise.all([refreshFiles(), refreshUser()]);
+      await refreshUser();
       goNav('files');
       patch({
         currentFolderId: node.parent_id || 'root',
@@ -162,9 +177,6 @@ export default function TasksPage() {
         advSize: 'all',
         advPolicy: 'all',
       });
-      requestAnimationFrame(() =>
-        document.querySelector<HTMLElement>('[data-file-id="' + CSS.escape(id) + '"]')?.focus(),
-      );
     } catch (e) {
       toast(formatApiErrorMessage(e), 'error');
     }
@@ -192,7 +204,7 @@ export default function TasksPage() {
     setActionId(job.id);
     try {
       await api.jobs.retry(job.id);
-      toast('已重新提交任务');
+      toast(job.status === 'paused' ? '已继续任务' : '已重新提交任务');
       await refreshJobs();
     } catch (err) {
       toast(formatApiErrorMessage(err), 'error');
@@ -201,11 +213,15 @@ export default function TasksPage() {
     }
   };
 
-  const cancelJob = async (job: JobDTO) => {
+  const stopJob = async (job: JobDTO, pause: boolean) => {
     setActionId(job.id);
     try {
-      await api.jobs.cancel(job.id);
-      toast('已取消任务');
+      if (pause)
+        await requestData('/api/v1/jobs/' + encodeURIComponent(job.id) + '/pause', {
+          method: 'POST',
+        });
+      else await api.jobs.cancel(job.id);
+      toast(pause ? '已暂停任务' : '已取消任务');
       await refreshJobs();
     } catch (err) {
       toast(formatApiErrorMessage(err), 'error');
@@ -270,6 +286,11 @@ export default function TasksPage() {
             const busy = actionId === job.id;
             const own = job.kind === 'offline_download' && job.user_id === state.user.id;
             const node = job.result?.node_id;
+            const direct =
+              (job.result?.mode ?? job.payload?.mode) === 'node' ||
+              (own && job.status === 'succeeded' && !node);
+            const executor = job.result?.executor_name;
+            const count = job.result?.saved_count;
             return (
               <div
                 key={job.id}
@@ -291,25 +312,29 @@ export default function TasksPage() {
                       <span className="truncate text-[15px] font-semibold md-text">
                         {job.kind === 'offline_download'
                           ? String(job.payload?.filename || '离线下载')
-                          : job.kind}
+                          : (taskNames[job.kind] ?? job.kind)}
                       </span>
                       <JobStatusPill status={job.status} />
                     </div>
                     <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[12px] md-text-variant">
                       <span className="tabular-nums">
-                        尝试 {job.attempt}/{job.max_attempts}
+                        {own ? `执行 ${job.attempt} 次` : `尝试 ${job.attempt}/${job.max_attempts}`}
                       </span>
                       <span className="tabular-nums">进度 {progress}%</span>
                       <span>更新于 {formatDateTime(job.updated_at)}</span>
+                      {typeof executor === 'string' && (
+                        <span>{[executor, job.result?.region].filter(Boolean).join(' / ')}</span>
+                      )}
+                      {typeof count === 'number' && <span>已转存 {count} 个文件</span>}
                     </div>
                   </div>
                   <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                    {job.status === 'succeeded' && typeof node === 'string' && (
+                    {typeof node === 'string' && (
                       <button className="mp-tonal" onClick={() => void locate(node)}>
                         打开所在位置
                       </button>
                     )}
-                    {own && (job.status === 'failed' || job.status === 'canceled') ? (
+                    {own && ['failed', 'canceled', 'paused'].includes(job.status) ? (
                       <button
                         type="button"
                         data-retry-job={job.id}
@@ -317,18 +342,28 @@ export default function TasksPage() {
                         onClick={() => void retryJob(job)}
                         className="md-btn-filled md-ripple rounded-[8px] px-3 py-1.5 text-[12px] font-semibold disabled:opacity-50"
                       >
-                        {busy ? '提交中...' : '重试'}
+                        {busy ? '提交中…' : job.status === 'paused' ? '继续' : '重试'}
                       </button>
                     ) : null}
-                    {own && (job.status === 'queued' || job.status === 'running') ? (
+                    {own && ['queued', 'running'].includes(job.status) && (
+                      <button
+                        type="button"
+                        className="mp-tonal"
+                        disabled={busy}
+                        onClick={() => void stopJob(job, true)}
+                      >
+                        暂停
+                      </button>
+                    )}
+                    {own && ['queued', 'running', 'paused'].includes(job.status) ? (
                       <button
                         type="button"
                         data-cancel-job={job.id}
                         disabled={busy}
-                        onClick={() => void cancelJob(job)}
+                        onClick={() => void stopJob(job, false)}
                         className="md-btn-tonal md-ripple rounded-[8px] px-3 py-1.5 text-[12px] font-semibold disabled:opacity-50"
                       >
-                        {busy ? '取消中...' : '取消'}
+                        取消
                       </button>
                     ) : null}
                   </div>
@@ -347,9 +382,16 @@ export default function TasksPage() {
                 </div>
 
                 <div className="mt-3">
-                  {own && <JobPipeline job={job} />}
-                  {own && job.status === 'succeeded' && !node && (
-                    <p className="mp-sub">文件已保存到 Aria2 节点</p>
+                  {own && <JobPipeline job={job} direct={direct} />}
+                  {own && direct && (
+                    <p className="mp-sub">
+                      {job.status === 'succeeded'
+                        ? '文件已保存在下载节点，未转存网盘'
+                        : '仅保存到下载节点'}
+                    </p>
+                  )}
+                  {own && job.status === 'failed' && (
+                    <p className="mp-sub">{PIPELINE_STAGES[getJobStageIndex(job)]?.label}失败</p>
                   )}
                 </div>
 

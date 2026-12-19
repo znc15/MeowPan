@@ -1,9 +1,5 @@
 import { selectionClass } from '../../lib/select';
-import type {
-  CSSProperties,
-  KeyboardEvent as ReactKeyboardEvent,
-  MouseEvent as ReactMouseEvent,
-} from 'react';
+import type { CSSProperties, MouseEvent as ReactMouseEvent } from 'react';
 import { Icon } from '../../components/ui/Icon';
 import {
   FileImagePreview,
@@ -12,54 +8,27 @@ import {
 } from '../../components/files/FileDialogs';
 import { triggerDownload } from '../../components/files/fileUtils';
 import { formatBytes } from '../../lib/format';
-import { getVisibleFiles } from '../../lib/select';
+import { BrowseName, FileLocation, usePageSelection } from '../../components/files/BrowseItems';
 import { useApp } from '../../lib/store';
 import type { FileItem } from '../../lib/types';
 import { triggerFilePicker } from '../../features/upload';
 
 export default function ImagesPage() {
-  const { state, set, patch, openModal, refreshFiles } = useApp();
+  const { state, patch, openModal, refreshFiles } = useApp();
+  const selection = usePageSelection();
   const openFileMenu = useFileContextMenu();
   const openPreview = (file: FileItem) => openModal(<PreviewDialog file={file} />);
-  const imgs = getVisibleFiles(state);
-  const animCls = state.animateEntrance ? 'md-stagger' : '';
+  const imgs = state.files;
+  const animCls =
+    state.animateEntrance && !state.filePage?.next_cursor && !state.filePage?.prev_cursor
+      ? 'md-stagger'
+      : '';
 
   const hasFilter =
     state.search.trim() !== '' ||
     state.advType !== 'all' ||
     state.advPolicy !== 'all' ||
     state.advSize !== 'all';
-
-  const toggleSelected = (id: string, checked?: boolean) => {
-    set('selectedIds', (prev) => {
-      const next = new Set(prev);
-      const shouldAdd = checked === undefined ? !next.has(id) : checked;
-      if (shouldAdd) next.add(id);
-      else next.delete(id);
-      return next;
-    });
-  };
-
-  const goOpen = (file: FileItem) => {
-    set('inspectedId', file.id);
-  };
-
-  const handleCardClick = (e: ReactMouseEvent, file: FileItem) => {
-    if ((e.target as HTMLElement).closest('[data-no-open]')) return;
-    goOpen(file);
-  };
-
-  const handleCardKeyDown = (e: ReactKeyboardEvent, file: FileItem) => {
-    if (e.target !== e.currentTarget) return;
-    if (e.key === ' ' || e.key === 'Spacebar') {
-      e.preventDefault();
-      toggleSelected(file.id);
-      goOpen(file);
-    } else if (e.key === 'Enter') {
-      e.preventDefault();
-      openPreview(file);
-    }
-  };
 
   const openMoreMenu = (e: ReactMouseEvent, file: FileItem) => {
     e.stopPropagation();
@@ -135,7 +104,7 @@ export default function ImagesPage() {
   imgs.forEach((img) => {
     const stamp = img.updatedAt || img.createdAt || '';
     const m = /^(\d{4})-(\d{2})/.exec(stamp);
-    const ym = m ? `${m[1]} 年 ${m[2]} 月` : '未知月份';
+    const ym = state.sortBy !== 'updatedAt' ? '' : m ? `${m[1]} 年 ${m[2]} 月` : '未知月份';
     const bucket = groups.get(ym);
     if (bucket) bucket.push(img);
     else groups.set(ym, [img]);
@@ -147,10 +116,12 @@ export default function ImagesPage() {
     <>
       {Array.from(groups.entries()).map(([month, items]) => (
         <section key={month} className="mb-7">
-          <div className="mb-3 flex items-center justify-between">
-            <h2 className="text-[15px] font-semibold md-text">{month}</h2>
-            <span className="text-[12px] md-text-variant">{items.length} 张</span>
-          </div>
+          {month && (
+            <div className="mb-3 flex items-center justify-between">
+              <h2 className="text-[15px] font-semibold md-text">{month}</h2>
+              <span className="text-[12px] md-text-variant">{items.length} 张</span>
+            </div>
+          )}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {items.map((f) => {
               const i = Math.min(idx++, 10);
@@ -166,7 +137,7 @@ export default function ImagesPage() {
                   className={`md-block-card ${animCls} group relative cursor-pointer overflow-hidden p-2.5 ${
                     isSelected ? 'selected' : ''
                   }`}
-                  onClick={(e) => handleCardClick(e, f)}
+                  onClick={(e) => selection.click(e, f)}
                   onDoubleClick={(e) => {
                     if ((e.target as HTMLElement).closest('[data-no-open]')) return;
                     openPreview(f);
@@ -175,7 +146,7 @@ export default function ImagesPage() {
                     e.preventDefault();
                     openFileMenu(f, e.clientX, e.clientY);
                   }}
-                  onKeyDown={(e) => handleCardKeyDown(e, f)}
+                  onKeyDown={(e) => selection.keyDown(e, f, openPreview)}
                 >
                   <div className="md-card-inner relative flex aspect-[16/10] flex-col justify-between overflow-hidden bg-black/5">
                     <FileImagePreview
@@ -183,7 +154,7 @@ export default function ImagesPage() {
                       className="absolute inset-0 h-full w-full object-cover"
                       fallback={
                         <div className="flex h-full w-full items-center justify-center md-sheet">
-                          <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-sky-500/15 text-sky-700 dark:text-sky-300">
+                          <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--rx-blue-3)] text-[var(--rx-blue-11)]">
                             <Icon name="image" className="h-7 w-7" />
                           </div>
                         </div>
@@ -195,7 +166,7 @@ export default function ImagesPage() {
                       onClick={(e) => e.stopPropagation()}
                     >
                       <span className="rounded-[7px] bg-black/55 px-2.5 py-0.5 text-[12px] text-white backdrop-blur-sm">
-                        {formatBytes(f.size)}
+                        {f.size === 0 ? '0 B' : formatBytes(f.size)}
                       </span>
                       <div className="flex items-center gap-1">
                         <label className="mp-check-wrap flex h-8 w-8 cursor-pointer items-center justify-center rounded-[8px] bg-black/55">
@@ -206,7 +177,13 @@ export default function ImagesPage() {
                             aria-label={`选择 ${f.name}`}
                             className={selectionClass(isSelected, state.selectedIds.size)}
                             onClick={(e) => e.stopPropagation()}
-                            onChange={(e) => toggleSelected(f.id, e.target.checked)}
+                            onChange={(e) =>
+                              selection.toggle(
+                                f.id,
+                                e.target.checked,
+                                (e.nativeEvent as MouseEvent).shiftKey,
+                              )
+                            }
                           />
                         </label>
                         <button
@@ -261,13 +238,14 @@ export default function ImagesPage() {
                     </div>
                   </div>
                   <div className="mt-2.5 flex items-center justify-between gap-2 px-1">
-                    <span className="truncate text-[13px] font-semibold md-text" title={f.name}>
-                      {f.name}
+                    <span className="min-w-0 text-[13px] font-semibold md-text">
+                      <BrowseName file={f} />
                     </span>
                     <span className="tabular-nums shrink-0 text-[12px] md-text-variant">
-                      {formatBytes(f.size)}
+                      {f.size === 0 ? '0 B' : formatBytes(f.size)}
                     </span>
                   </div>
+                  <FileLocation file={f} />
                 </div>
               );
             })}

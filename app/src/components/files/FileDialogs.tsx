@@ -1,7 +1,9 @@
+import FolderPicker from './FolderPicker';
+import { selectionRoots } from '../../lib/browse';
 import { DirectLinks, TextPreview, editable } from './FileExtras';
 import Select from '../ui/Select';
 import { useCallback, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { api, ApiError, formatApiErrorMessage } from '../../lib/api';
+import { api, apiUrl, ApiError, formatApiErrorMessage } from '../../lib/api';
 import { useApp } from '../../lib/store';
 import { formatBytes, getFileMeta } from '../../lib/format';
 import type { FileItem, MenuItem } from '../../lib/types';
@@ -42,7 +44,8 @@ export function FileImagePreview({
   fallback?: ReactNode;
 }) {
   const [failedId, setFailedId] = useState<string | null>(null);
-  const failed = failedId === file.id;
+  const imageId = file.id + ':' + (file.version ?? file.etag);
+  const failed = failedId === imageId;
 
   if (failed) {
     return (
@@ -58,12 +61,21 @@ export function FileImagePreview({
 
   return (
     <img
-      src={api.files.previewUrl(file.id)}
+      src={
+        /\.(png|jpe?g|gif)$/i.test(file.name)
+          ? apiUrl(
+              '/api/v1/files/' +
+                encodeURIComponent(file.id) +
+                '/thumbnail?v=' +
+                encodeURIComponent(String(file.version ?? file.etag)),
+            )
+          : api.files.previewUrl(file.id)
+      }
       alt={file.name}
       loading="lazy"
       draggable={false}
       className={className}
-      onError={() => setFailedId(file.id)}
+      onError={() => setFailedId(imageId)}
     />
   );
 }
@@ -623,49 +635,21 @@ export function MoveDialog({ ids }: { ids: string[] }) {
   const [failed, setFailed] = useState<FailedMove[]>([]);
   const [submitting, setSubmitting] = useState(false);
 
-  const childrenByParent = new Map<string, FileItem[]>();
-  state.files.forEach((f) => {
-    const list = childrenByParent.get(f.parentId);
-    if (list) list.push(f);
-    else childrenByParent.set(f.parentId, [f]);
-  });
-
-  // Exclude selected items themselves and every descendant of selected folders.
-  const excludedIds = new Set<string>(ids);
-  const pending = state.files.filter((f) => excludedIds.has(f.id) && f.type === 'folder');
-  while (pending.length > 0) {
-    const folder = pending.pop();
-    if (!folder) break;
-    childrenByParent.get(folder.id)?.forEach((child) => {
-      if (excludedIds.has(child.id)) return;
-      excludedIds.add(child.id);
-      if (child.type === 'folder') pending.push(child);
-    });
-  }
-
-  // Only move top-level selected items when both a folder and its child are selected.
-  const moveRootIds = ids.filter((id) => {
-    let cursor = state.files.find((f) => f.id === id)?.parentId;
-    const seen = new Set<string>();
-    while (cursor && cursor !== 'root' && !seen.has(cursor)) {
-      if (ids.includes(cursor)) return false;
-      seen.add(cursor);
-      cursor = state.files.find((f) => f.id === cursor)?.parentId;
-    }
-    return true;
-  });
-
-  const folders = state.files.filter((f) => f.type === 'folder' && !excludedIds.has(f.id));
+  const [destName, setDestName] = useState('我的文件');
+  const [moveRootIds] = useState(() => selectionRoots(ids, state));
+  const [original] = useState(
+    () => new Map(state.files.filter((f) => ids.includes(f.id)).map((f) => [f.id, f])),
+  );
 
   const handleConfirm = async () => {
-    if (submitting || excludedIds.has(targetId)) return;
+    if (submitting || ids.includes(targetId)) return;
     setSubmitting(true);
     setFailed([]);
     const idsToTry = failed.length > 0 ? failed.map((f) => f.id) : moveRootIds;
     const failures: FailedMove[] = [];
     const succeeded: string[] = [];
     for (const id of idsToTry) {
-      const file = state.files.find((f) => f.id === id);
+      const file = state.files.find((f) => f.id === id) ?? original.get(id);
       if (!file) continue;
       try {
         await api.files.patch(id, { parent_id: targetId }, file.etag);
@@ -687,10 +671,6 @@ export function MoveDialog({ ids }: { ids: string[] }) {
       setSubmitting(false);
       return;
     }
-    const destName =
-      targetId === 'root'
-        ? '根目录'
-        : state.files.find((x) => x.id === targetId)?.name || '目标目录';
     toast(`已移动 ${idsToTry.length} 项到「${destName}」`, 'success');
     setSubmitting(false);
     closeModal();
@@ -699,7 +679,9 @@ export function MoveDialog({ ids }: { ids: string[] }) {
   return (
     <>
       <div className="flex items-center justify-between px-6 pt-5 pb-2">
-        <div className="text-lg font-semibold md-text">移动 {moveRootIds.length} 个项目到...</div>
+        <div className="min-w-0 truncate text-base font-semibold md-text">
+          移动 {failed.length || moveRootIds.length} 项到「{destName}」
+        </div>
         <button
           type="button"
           data-close-modal
@@ -710,45 +692,16 @@ export function MoveDialog({ ids }: { ids: string[] }) {
           <Icon name="x" className="h-5 w-5" />
         </button>
       </div>
-      <div className="max-h-64 space-y-2 overflow-y-auto px-6 py-3">
-        <button
-          type="button"
-          onClick={() => setTargetId('root')}
-          className="move-opt md-btn-text md-ripple flex w-full items-center gap-3 rounded-2xl px-4 py-3 text-left text-sm font-semibold"
-          style={
-            targetId === 'root'
-              ? {
-                  backgroundColor: 'var(--md-secondary-container)',
-                  color: 'var(--md-on-secondary-container)',
-                }
-              : undefined
-          }
-        >
-          <Icon name="hard-drive" className="h-4 w-4" />
-          <span>我的文件（根目录）</span>
-        </button>
-        {folders.map((f) => (
-          <button
-            key={f.id}
-            type="button"
-            onClick={() => setTargetId(f.id)}
-            className="move-opt md-btn-text md-ripple flex w-full items-center gap-3 rounded-2xl px-4 py-3 text-left text-sm font-medium"
-            style={
-              targetId === f.id
-                ? {
-                    backgroundColor: 'var(--md-secondary-container)',
-                    color: 'var(--md-on-secondary-container)',
-                  }
-                : undefined
-            }
-          >
-            <Icon name="folder" className="h-4 w-4 text-amber-500" />
-            <span className="truncate">{f.name}</span>
-          </button>
-        ))}
-        {folders.length === 0 ? (
-          <p className="px-2 text-[12px] md-text-variant">当前没有其他可选文件夹</p>
-        ) : null}
+      <div className="px-6 py-3">
+        <FolderPicker
+          value={targetId}
+          onChange={(id, name) => {
+            setTargetId(id);
+            setDestName(name);
+          }}
+          excludeIds={ids}
+          disabled={submitting}
+        />
       </div>
       {failed.length > 0 ? (
         <div

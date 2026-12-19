@@ -5,6 +5,7 @@ import { Tabs, CopyValue } from '../../components/ui/Common';
 import { admin, changed, useResource, value } from './data';
 import { Area, Check, Choice, Editor, Input, Size } from './forms';
 import { Badge, Resource } from './ui';
+import { DomainSettings, IdentityInstances } from './IdentitySettings';
 
 const load = () => Promise.all([admin.getSettings(), admin.listGroups(), admin.listPolicies()]);
 const tabs = {
@@ -161,7 +162,16 @@ export default function Settings() {
           </div>
         )}
       </Resource>
-      {tab === 'registration' && <LoginSettings />}
+      {tab === 'registration' && source.data && (
+        <>
+          <DomainSettings />
+          <LoginSettings
+            groups={Object.fromEntries(
+              source.data[1].filter((g) => g.id !== 'grp-admin').map((g) => [g.id, g.name]),
+            )}
+          />
+        </>
+      )}
     </>
   );
 }
@@ -170,11 +180,24 @@ const names: Record<string, string> = {
   github: 'GitHub OAuth',
   entra: 'Microsoft Entra ID',
 };
-function LoginSettings() {
+function LoginSettings({ groups }: { groups: Record<string, string> }) {
   const providers = useResource(admin.listOAuthLogin);
   return (
     <Resource source={providers}>
-      {(list) => list.map((p) => <LoginForm key={p.provider_key} initial={p} />)}
+      {(list) => (
+        <>
+          <IdentityInstances
+            items={list.filter((p) => !names[p.provider_key])}
+            groups={groups}
+            reload={providers.reload}
+          />
+          {list
+            .filter((p) => names[p.provider_key])
+            .map((p) => (
+              <LoginForm key={p.provider_key} initial={p} />
+            ))}
+        </>
+      )}
     </Resource>
   );
 }

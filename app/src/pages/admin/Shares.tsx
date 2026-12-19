@@ -1,4 +1,7 @@
 import { useCallback, useState } from 'react';
+import ShareAccess from '../../features/ShareAccess';
+import { money } from '../../lib/resources';
+import type { AdminShare } from '../../lib/api';
 import { useApp } from '../../lib/store';
 import { admin, changed, useQuery, useResource, value, when } from './data';
 import { Check, Editor, Input } from './forms';
@@ -15,12 +18,29 @@ import {
   Table,
 } from './ui';
 
+type ManagedShare = AdminShare & {
+  price_cents: number;
+  public_read: boolean;
+  derived: boolean;
+  rule_count: number;
+};
+function summary(s: ManagedShare) {
+  return [
+    s.derived ? '再分享' : s.public_read ? '持链接者可读' : '指定授权',
+    s.has_password ? '提取码' : '',
+    s.price_cents ? money(s.price_cents) : '',
+    s.rule_count ? s.rule_count + ' 条授权' : '',
+  ]
+    .filter(Boolean)
+    .join(' / ');
+}
 const status = { active: '有效', expired: '已过期', revoked: '已撤销' };
 export default function Shares() {
   const { refreshShares } = useApp();
   const filters = useQuery();
   const source = useResource(admin.listShares, filters.params);
   const [id, edit] = useState('');
+  const [access, configure] = useState<ManagedShare | null>(null);
   const done = () => {
     source.reload();
     void refreshShares();
@@ -46,7 +66,7 @@ export default function Shares() {
               <tr key={s.id}>
                 <td>
                   <strong>{s.node_name}</strong>
-                  <small>{s.has_password ? '有提取码' : '公开访问'}</small>
+                  <small>{summary(s as ManagedShare)}</small>
                 </td>
                 <td>
                   {s.owner_name}
@@ -70,6 +90,11 @@ export default function Shares() {
                     <button className="adm-link" onClick={() => edit(s.id)}>
                       详情与编辑
                     </button>
+                    {s.status === 'active' && !(s as ManagedShare).derived && (
+                      <button className="adm-link" onClick={() => configure(s as ManagedShare)}>
+                        权限与定价
+                      </button>
+                    )}
                     {s.status === 'revoked' ? (
                       <Action
                         label="恢复分享"
@@ -100,6 +125,18 @@ export default function Shares() {
           </Table>
         )}
       </Results>
+      {access && (
+        <Modal title="权限与定价" close={() => configure(null)}>
+          <ShareAccess
+            id={access.id}
+            root={{ id: access.node_id, display_name: access.node_name, kind: access.node_kind }}
+            done={() => {
+              configure(null);
+              done();
+            }}
+          />
+        </Modal>
+      )}
       {id && <ShareEditor id={id} close={() => edit('')} done={done} />}
     </div>
   );

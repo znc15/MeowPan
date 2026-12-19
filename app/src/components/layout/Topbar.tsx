@@ -1,55 +1,41 @@
 import ThemeButton from '../ui/ThemeButton';
+import Notifications from '../../features/Notifications';
 import { useEffect } from 'react';
 import { Icon } from '../ui/Icon';
 import { useApp, type AppState } from '../../lib/store';
 import { MobileCreatePanel } from '../../features/FileCreateDialogs';
+import { usePolicyHint } from '../../features/policyApi';
+import { messages } from '../../lib/i18n';
+import { LanguageButton } from '../../lib/i18n/AppearanceButtons';
+import { driverName } from '../../lib/i18n/errors';
 
 type PopoverKey = 'search-filter' | 'policy' | 'palette' | 'account';
 
-const SEED_OPTIONS: Array<{ value: AppState['seed']; label: string; bgClass: string }> = [
-  { value: 'blue', label: '海蓝', bgClass: 'bg-[#0b57d0]' },
-  { value: 'sage', label: '森绿', bgClass: 'bg-[#146c2e]' },
-  { value: 'terracotta', label: '陶棕', bgClass: 'bg-[#9c4221]' },
-  { value: 'violet', label: '丁香', bgClass: 'bg-[#6750a4]' },
-  { value: 'amber', label: '琥珀', bgClass: 'bg-[#825500]' },
-  { value: 'rose', label: '玫瑰', bgClass: 'bg-[#984061]' },
+const SEED_OPTIONS: Array<{ value: AppState['seed']; bgClass: string }> = [
+  { value: 'blue', bgClass: 'bg-[#0b57d0]' },
+  { value: 'sage', bgClass: 'bg-[#146c2e]' },
+  { value: 'terracotta', bgClass: 'bg-[#9c4221]' },
+  { value: 'violet', bgClass: 'bg-[#6750a4]' },
+  { value: 'amber', bgClass: 'bg-[#825500]' },
+  { value: 'rose', bgClass: 'bg-[#984061]' },
 ];
 
-const SHAPE_OPTIONS: Array<{ value: AppState['shape']; label: string }> = [
-  { value: 'crisp', label: '利落' },
-  { value: 'standard', label: '标准圆角' },
-  { value: 'expressive', label: '柔和圆角' },
-];
-
-const DENSITY_OPTIONS: Array<{ value: AppState['density']; label: string }> = [
-  { value: 'comfortable', label: '舒适大块' },
-  { value: 'compact', label: '紧凑高密' },
-];
-
-const ADV_TYPES: Array<{ value: AppState['advType']; label: string }> = [
-  { value: 'all', label: '全部' },
-  { value: 'image', label: '图片' },
-  { value: 'doc', label: '文档' },
-  { value: 'video', label: '音视频' },
-  { value: 'archive', label: '压缩包' },
-  { value: 'code', label: '代码' },
-];
-
-const ADV_SIZES: Array<{ value: AppState['advSize']; label: string }> = [
-  { value: 'all', label: '不限大小' },
-  { value: 'small', label: '< 10 MB' },
-  { value: 'medium', label: '10 – 100 MB' },
-  { value: 'large', label: '> 100 MB' },
-];
-
-const ROLE_LABEL: Record<string, string> = {
-  admin: '管理员',
-  operator: '运维审计',
-  user: '标准用户',
-};
+const SHAPE_OPTIONS = ['crisp', 'standard', 'expressive'] as const;
+const DENSITY_OPTIONS = ['comfortable', 'compact'] as const;
+const ADV_TYPES = ['all', 'image', 'doc', 'video', 'archive', 'code'] as const;
+const ADV_SIZES = ['all', 'small', 'medium', 'large'] as const;
 
 export default function Topbar() {
   const { state, set, patch, toast, openOverlay, goNav, openModal, logout } = useApp();
+  const { locale } = state;
+  const { topbar: bar, appearance, tabs, nav } = messages[locale];
+  const en = locale === 'en-US';
+  const sizes: Record<AppState['advSize'], string> = {
+    all: bar.allSizes,
+    small: '< 10 MiB',
+    medium: en ? '10 to under 100 MiB' : '10 至不足 100 MiB',
+    large: '≥ 100 MiB',
+  };
 
   useEffect(() => {
     const close = () => {
@@ -79,51 +65,67 @@ export default function Topbar() {
   };
 
   const hasAdv = state.advType !== 'all' || state.advPolicy !== 'all' || state.advSize !== 'all';
-  const curPolicy =
-    state.policies.find((p) => p.value === state.defaultPolicy) ?? state.policies[0];
+  const { hint, error } = usePolicyHint(state.authenticated ? state.currentFolderId : '');
+  const manual = state.policies.find((p) => p.id === state.manualPolicyId && p.enabled);
+  const suggested = state.policies.find((p) => p.id === hint?.effective_policy_id);
+  const curPolicy = manual ?? suggested;
+  const automatic = (() => {
+    if (!hint) return error || bar.automatic;
+    if (hint.source === 'weighted') return bar.weighted;
+    if (!suggested?.label) return bar.automatic;
+    const source =
+      hint.source === 'ancestor'
+        ? bar.inherited(hint.folder_name)
+        : hint.source === 'folder'
+          ? bar.folderPolicy
+          : bar.groupPolicy;
+    return suggested.label + ' / ' + source;
+  })();
   const activeTransferCount = state.transfers.filter(
     (t) => t.status === 'queued' || t.status === 'uploading',
   ).length;
   const isAdmin = state.user.role === 'admin';
 
-  const roleLabel = ROLE_LABEL[state.user.role ?? 'user'] ?? state.user.group;
+  const role = state.user.role ?? 'user';
+  const roleLabel = bar.roles[role];
+  const group = state.user.group;
 
-  const handlePolicyPick = (value: string) => {
-    const policy = state.policies.find((p) => p.value === value);
+  const handlePolicyPick = (id: string) => {
+    const policy = state.policies.find((p) => p.id === id);
     patch({
-      defaultPolicy: value,
-      defaultPolicyId: policy?.id || state.defaultPolicyId,
+      manualPolicyId: id,
       activePopover: null,
     });
-    toast(`默认存储策略已切换为 ${value}`);
+    toast(policy ? bar.policyChanged(policy.label) : bar.automaticRestored);
   };
 
   return (
-    <header className="relative flex h-14 sm:h-16 shrink-0 items-center justify-between gap-1.5 sm:gap-2.5 px-2.5 sm:px-3 lg:px-0">
-      <div className="flex min-w-0 flex-1 items-center gap-2">
+    <header className="group/workspace-header relative flex h-14 sm:h-16 shrink-0 items-center justify-between gap-1 sm:gap-2.5 px-2 sm:px-3 lg:px-0">
+      <div className="flex min-w-0 flex-1 items-center gap-1 sm:gap-2">
         <button
           id="mobile-new-btn"
           type="button"
-          className="md-btn-filled md-ripple flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-[11px] lg:hidden"
-          aria-label="新建或上传"
-          title="新建 / 上传"
+          className="md-btn-filled md-ripple flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-[11px] group-has-[input:focus]/workspace-header:hidden lg:hidden"
+          aria-label={bar.create}
+          title={bar.create}
           onClick={() => openModal(<MobileCreatePanel />)}
         >
           <Icon name="plus" className="h-5 w-5" />
         </button>
 
         {/* Search Bar: expands cleanly on <lg focus so text keeps >=120px width (R1) */}
-        <div className="relative min-w-0 flex-1 max-w-xl max-lg:focus-within:absolute max-lg:focus-within:inset-x-2.5 max-lg:focus-within:top-2 max-lg:focus-within:z-30 max-lg:focus-within:max-w-none">
+        <div className="relative min-w-0 flex-1 max-w-xl max-lg:has-[input:focus]:max-w-none">
           <Icon
             name="search"
-            className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 md-text-variant"
+            className="pointer-events-none absolute hidden min-[380px]:block left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 md-text-variant"
           />
           <input
             id="search-input"
             type="search"
-            aria-label="搜索文件、标签或存储节点"
-            placeholder="搜索文件、标签或存储节点..."
-            className="md-container-high md-text md-ctrl h-9 sm:h-10 w-full pl-9 sm:pl-10 pr-10 text-[13px] placeholder:opacity-70 transition-all focus:shadow-sm"
+            aria-label={bar.search}
+            title={bar.search}
+            placeholder={en ? 'Search files' : '搜索文件'}
+            className="md-container-high md-text md-ctrl h-9 sm:h-10 w-full pl-2 min-[380px]:pl-9 sm:pl-10 pr-10 text-[13px] placeholder:opacity-70"
             value={state.search}
             onChange={(e) => set('search', e.target.value)}
           />
@@ -132,11 +134,13 @@ export default function Topbar() {
               id="search-filter-btn"
               type="button"
               className="md-btn-text md-ripple relative flex h-7 w-7 items-center justify-center rounded-[7px]"
-              title="高级搜索筛选"
-              aria-label="高级搜索筛选"
+              title={bar.filters}
+              aria-label={bar.filters}
               aria-expanded={state.activePopover === 'search-filter'}
+              onMouseDown={(e) => e.preventDefault()}
               onClick={(e) => {
                 e.stopPropagation();
+                e.currentTarget.focus();
                 togglePopover('search-filter');
               }}
             >
@@ -153,13 +157,13 @@ export default function Topbar() {
           {/* Advanced Search Filter Popover */}
           <div
             id="search-filter-menu"
-            className={`md-dropdown-menu absolute left-0 top-11 sm:top-12 z-50 w-[min(20rem,calc(100vw-24px))] rounded-[16px] p-4${
+            className={`md-dropdown-menu fixed inset-x-3 top-14 max-h-[calc(100dvh-72px)] overflow-y-auto sm:absolute sm:left-0 sm:right-auto sm:top-12 z-50 sm:w-80 rounded-[16px] p-4${
               state.activePopover === 'search-filter' ? ' open' : ''
             }`}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="mb-3 flex items-center justify-between">
-              <span className="text-[13px] font-semibold md-text">高级筛选</span>
+              <span className="text-[13px] font-semibold md-text">{bar.filters}</span>
               <button
                 id="reset-adv-filter-btn"
                 type="button"
@@ -167,49 +171,53 @@ export default function Topbar() {
                 style={{ color: 'var(--md-primary)' }}
                 onClick={() => {
                   patch({ advType: 'all', advPolicy: 'all', advSize: 'all' });
-                  toast('已重置高级筛选');
+                  toast(bar.resetDone);
                 }}
               >
-                重置条件
+                {bar.reset}
               </button>
             </div>
             <div className="mb-3">
-              <div className="mb-1.5 text-[12px] font-medium md-text-variant">文件类型</div>
+              <div className="mb-1.5 text-[12px] font-medium md-text-variant">{bar.fileType}</div>
               <div className="grid grid-cols-3 gap-1.5" id="adv-type-group">
-                {ADV_TYPES.map((t) => (
+                {ADV_TYPES.map((type) => (
                   <button
-                    key={t.value}
+                    key={type}
                     type="button"
-                    data-adv-type={t.value}
+                    data-adv-type={type}
+                    aria-pressed={state.advType === type}
                     className={`md-chip rounded-[8px] py-1.5 text-[12px] font-medium${
-                      state.advType === t.value ? ' active' : ''
+                      state.advType === type ? ' active' : ''
                     }`}
-                    onClick={() => set('advType', t.value)}
+                    onClick={() => set('advType', type)}
                   >
-                    {t.label}
+                    {bar.types[type]}
                   </button>
                 ))}
               </div>
             </div>
             <div className="mb-3">
-              <div className="mb-1.5 text-[12px] font-medium md-text-variant">存储策略</div>
+              <div className="mb-1.5 text-[12px] font-medium md-text-variant">{tabs.policies}</div>
               <div className="grid grid-cols-2 gap-1.5" id="adv-policy-group">
                 <button
                   type="button"
                   data-adv-policy="all"
-                  className={`md-chip rounded-[8px] py-1.5 text-[12px] font-medium${
+                  aria-pressed={state.advPolicy === 'all'}
+                  className={`md-chip truncate rounded-[8px] px-1 py-1.5 text-[12px] font-medium${
                     state.advPolicy === 'all' ? ' active' : ''
                   }`}
                   onClick={() => set('advPolicy', 'all')}
                 >
-                  全部节点
+                  {bar.allNodes}
                 </button>
                 {state.policies.map((p) => (
                   <button
                     key={p.id || p.value}
                     type="button"
                     data-adv-policy={p.value}
-                    className={`md-chip rounded-[8px] py-1.5 text-[12px] font-medium${
+                    aria-pressed={state.advPolicy === p.value}
+                    title={p.label || p.value}
+                    className={`md-chip truncate rounded-[8px] px-1 py-1.5 text-[12px] font-medium${
                       state.advPolicy === p.value ? ' active' : ''
                     }`}
                     onClick={() => set('advPolicy', p.value)}
@@ -220,19 +228,20 @@ export default function Topbar() {
               </div>
             </div>
             <div>
-              <div className="mb-1.5 text-[12px] font-medium md-text-variant">文件大小</div>
+              <div className="mb-1.5 text-[12px] font-medium md-text-variant">{bar.fileSize}</div>
               <div className="grid grid-cols-2 gap-1.5" id="adv-size-group">
-                {ADV_SIZES.map((s) => (
+                {ADV_SIZES.map((size) => (
                   <button
-                    key={s.value}
+                    key={size}
                     type="button"
-                    data-adv-size={s.value}
+                    data-adv-size={size}
+                    aria-pressed={state.advSize === size}
                     className={`md-chip rounded-[8px] py-1.5 text-[12px] font-medium${
-                      state.advSize === s.value ? ' active' : ''
+                      state.advSize === size ? ' active' : ''
                     }`}
-                    onClick={() => set('advSize', s.value)}
+                    onClick={() => set('advSize', size)}
                   >
-                    {s.label}
+                    {sizes[size]}
                   </button>
                 ))}
               </div>
@@ -242,17 +251,17 @@ export default function Topbar() {
       </div>
 
       {/* Right Controls */}
-      <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+      <div className="flex shrink-0 items-center gap-1 sm:gap-2 max-lg:group-has-[input:focus]/workspace-header:hidden">
         {/* Storage Policy Switcher (available policies) */}
         <div className="relative">
           <button
             id="policy-dropdown-btn"
             type="button"
-            className="md-container-high md-text md-ripple md-ctrl flex h-9 sm:h-10 items-center gap-2 px-2 sm:px-3 text-[13px] font-medium leading-none"
-            aria-label="切换默认存储策略"
+            className="md-container-high md-text md-ripple md-ctrl flex h-9 w-9 justify-center sm:h-10 sm:w-auto items-center gap-1 sm:gap-2 sm:px-3 text-[13px] font-medium leading-none"
+            aria-label={bar.switchPolicy}
             aria-haspopup="listbox"
             aria-expanded={state.activePopover === 'policy'}
-            title="切换默认存储策略"
+            title={manual?.label ?? automatic}
             onClick={(e) => {
               e.stopPropagation();
               togglePopover('policy');
@@ -260,10 +269,10 @@ export default function Topbar() {
           >
             <span
               id="policy-dot"
-              className={`h-2.5 w-2.5 shrink-0 rounded-full ${curPolicy?.dot ?? 'bg-blue-500'}`}
+              className={`h-2.5 w-2.5 shrink-0 rounded-full ${curPolicy?.dot ?? 'bg-[var(--rx-blue-9)]'}`}
             />
             <span id="policy-current-label" className="hidden max-w-[144px] truncate xl:inline">
-              {curPolicy?.label || state.defaultPolicy || '默认存储'}
+              {manual?.label ?? automatic}
             </span>
             <Icon
               name="chevron-down"
@@ -278,10 +287,36 @@ export default function Topbar() {
               state.activePopover === 'policy' ? ' open' : ''
             }`}
             role="listbox"
+            aria-label={bar.switchPolicy}
             onClick={(e) => e.stopPropagation()}
           >
+            <button
+              role="option"
+              aria-selected={!manual}
+              type="button"
+              className="md-btn-text md-ripple flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left"
+              style={
+                !manual
+                  ? {
+                      backgroundColor: 'var(--md-secondary-container)',
+                      color: 'var(--md-on-secondary-container)',
+                    }
+                  : undefined
+              }
+              onClick={() => handlePolicyPick('')}
+            >
+              <span className="min-w-0">
+                <span className="block text-[13px] font-semibold">{bar.automatic}</span>
+                {automatic !== bar.automatic && (
+                  <span className="block break-words text-[12px] md-text-variant" title={automatic}>
+                    {automatic}
+                  </span>
+                )}
+              </span>
+              {!manual && <Icon name="check" className="h-4 w-4 shrink-0" />}
+            </button>
             {state.policies.map((p) => {
-              const active = p.value === state.defaultPolicy;
+              const active = p.id === manual?.id;
               return (
                 <button
                   key={p.id || p.value}
@@ -299,14 +334,18 @@ export default function Topbar() {
                         }
                       : undefined
                   }
-                  onClick={() => handlePolicyPick(p.value)}
+                  onClick={() => handlePolicyPick(p.id ?? '')}
                 >
                   <div className="min-w-0">
                     <div className="flex items-center gap-2 text-[13px] font-semibold">
                       <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${p.dot}`} />
                       <span className="truncate">{p.label || p.value}</span>
                     </div>
-                    <div className="mt-0.5 pl-4 text-[12px] md-text-variant">{p.meta}</div>
+                    <div className="mt-0.5 pl-4 text-[12px] md-text-variant">
+                      {en
+                        ? [driverName(locale, p.driver), p.region].filter(Boolean).join(' ')
+                        : p.meta}
+                    </div>
                   </div>
                   {active ? <Icon name="check" className="h-4 w-4 shrink-0" /> : null}
                 </button>
@@ -321,14 +360,15 @@ export default function Topbar() {
             id="view-toggle-group"
             className="md-container-high md-ctrl hidden sm:flex h-10 items-center gap-0.5 p-1"
             role="group"
-            aria-label="视图切换"
+            aria-label={bar.view}
           >
             <button
               id="view-grid-btn"
               type="button"
-              className="md-ripple md-ctrl-sm flex h-full items-center gap-1.5 px-2.5 text-[12px] font-semibold leading-none transition-all"
-              aria-label="大块网格视图"
-              title="大块网格视图"
+              className="md-ripple md-ctrl-sm flex h-full items-center gap-1.5 px-2.5 text-[12px] font-semibold leading-none"
+              aria-label={bar.grid}
+              aria-pressed={state.viewMode === 'grid'}
+              title={bar.grid}
               style={
                 state.viewMode === 'grid'
                   ? {
@@ -340,14 +380,15 @@ export default function Topbar() {
               onClick={() => set('viewMode', 'grid')}
             >
               <Icon name="layout-grid" className="h-3.5 w-3.5" />
-              <span className="hidden md:inline">大块</span>
+              <span className="hidden md:inline">{bar.grid}</span>
             </button>
             <button
               id="view-list-btn"
               type="button"
-              className="md-ripple md-ctrl-sm flex h-full items-center gap-1.5 px-2.5 text-[12px] font-semibold leading-none transition-all"
-              aria-label="列表视图"
-              title="列表视图"
+              className="md-ripple md-ctrl-sm flex h-full items-center gap-1.5 px-2.5 text-[12px] font-semibold leading-none"
+              aria-label={bar.list}
+              aria-pressed={state.viewMode === 'list'}
+              title={bar.list}
               style={
                 state.viewMode === 'list'
                   ? {
@@ -359,7 +400,7 @@ export default function Topbar() {
               onClick={() => set('viewMode', 'list')}
             >
               <Icon name="list" className="h-3.5 w-3.5" />
-              <span className="hidden md:inline">列表</span>
+              <span className="hidden md:inline">{bar.list}</span>
             </button>
           </div>
         ) : null}
@@ -368,17 +409,18 @@ export default function Topbar() {
         <div className="relative hidden lg:block">
           <button
             id="palette-btn"
+            aria-expanded={state.activePopover === 'palette'}
             type="button"
             className="md-container-high md-text md-ripple md-ctrl hidden lg:flex h-10 items-center gap-1.5 px-3 text-[13px] font-medium leading-none"
-            aria-label="外观与设计定制"
-            title="外观与设计定制"
+            aria-label={bar.appearance}
+            title={bar.appearance}
             onClick={(e) => {
               e.stopPropagation();
               togglePopover('palette');
             }}
           >
             <Icon name="palette" className="h-4 w-4" style={{ color: 'var(--md-primary)' }} />
-            <span className="hidden xl:inline">外观</span>
+            <span className="hidden xl:inline">{bar.appearance}</span>
           </button>
           <div
             id="palette-menu"
@@ -387,7 +429,7 @@ export default function Topbar() {
             }`}
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="mb-2.5 text-[12px] font-semibold md-text">Material You 莫奈取色</div>
+            <div className="mb-2.5 text-[12px] font-semibold md-text">{appearance.color}</div>
             <div className="mb-4 grid grid-cols-3 gap-1.5">
               {SEED_OPTIONS.map((s) => {
                 const active = state.seed === s.value;
@@ -395,8 +437,9 @@ export default function Topbar() {
                   <button
                     key={s.value}
                     data-seed-pick={s.value}
+                    aria-pressed={active}
                     type="button"
-                    className="md-btn-text md-ripple flex items-center gap-2 rounded-[10px] px-2.5 py-2 text-[12px] font-medium"
+                    className="md-btn-text md-ripple flex items-center gap-1.5 rounded-[10px] px-1.5 py-2 text-[12px] font-medium"
                     style={
                       active
                         ? {
@@ -407,57 +450,59 @@ export default function Topbar() {
                     }
                     onClick={() => {
                       set('seed', s.value);
-                      toast('已切换 Material You 主题色');
+                      toast(bar.colorChanged);
                     }}
                   >
                     <span className={`h-3.5 w-3.5 shrink-0 rounded-[4px] ${s.bgClass}`} />
-                    <span>{s.label}</span>
+                    <span>{appearance.seed[s.value]}</span>
                   </button>
                 );
               })}
             </div>
 
-            <div className="mb-2 text-[12px] font-semibold md-text">圆角风格</div>
+            <div className="mb-2 text-[12px] font-semibold md-text">{appearance.shape}</div>
             <div className="md-container mb-4 grid grid-cols-3 gap-1 rounded-[10px] p-1">
-              {SHAPE_OPTIONS.map((s) => {
-                const active = state.shape === s.value;
+              {SHAPE_OPTIONS.map((shape) => {
+                const active = state.shape === shape;
                 return (
                   <button
-                    key={s.value}
-                    data-shape-pick={s.value}
+                    key={shape}
+                    data-shape-pick={shape}
+                    aria-pressed={active}
                     type="button"
-                    className="rounded-[7px] py-1.5 text-[12px] font-semibold transition-all"
+                    className="rounded-[7px] py-1.5 text-[12px] font-semibold"
                     style={{
                       backgroundColor: active ? 'var(--md-primary)' : 'transparent',
                       color: active ? 'var(--md-on-primary)' : 'var(--md-on-primary-container)',
                     }}
-                    onClick={() => set('shape', s.value)}
+                    onClick={() => set('shape', shape)}
                   >
-                    {s.label}
+                    {appearance.shapes[shape]}
                   </button>
                 );
               })}
             </div>
 
-            <div className="mb-2 text-[12px] font-semibold md-text">卡片空间密度</div>
+            <div className="mb-2 text-[12px] font-semibold md-text">{appearance.density}</div>
             <div className="md-container grid grid-cols-2 gap-1 rounded-[10px] p-1">
-              {DENSITY_OPTIONS.map((d) => {
-                const active = state.density === d.value;
+              {DENSITY_OPTIONS.map((density) => {
+                const active = state.density === density;
                 return (
                   <button
-                    key={d.value}
-                    data-density-pick={d.value}
+                    key={density}
+                    data-density-pick={density}
+                    aria-pressed={active}
                     type="button"
-                    className="rounded-[7px] py-1.5 text-[12px] font-semibold transition-all"
+                    className="rounded-[7px] py-1.5 text-[12px] font-semibold"
                     style={{
                       backgroundColor: active ? 'var(--md-secondary-container)' : 'transparent',
                       color: active
                         ? 'var(--md-on-secondary-container)'
                         : 'var(--md-on-surface-variant)',
                     }}
-                    onClick={() => set('density', d.value)}
+                    onClick={() => set('density', density)}
                   >
-                    {d.label}
+                    {appearance.densities[density]}
                   </button>
                 );
               })}
@@ -470,8 +515,8 @@ export default function Topbar() {
           id="header-transfer-btn"
           type="button"
           className="md-btn-organic-sq md-container-high md-text md-ripple md-ctrl relative hidden h-10 w-10 items-center justify-center sm:flex"
-          aria-label="传输队列"
-          title="传输队列"
+          aria-label={bar.transfers}
+          title={bar.transfers}
           onClick={() => {
             if (state.transferForceVisible) {
               set('transferForceVisible', false);
@@ -496,17 +541,19 @@ export default function Topbar() {
           id="toggle-inspector-btn"
           type="button"
           className="md-btn-organic-sq md-container-high md-text md-ripple md-ctrl hidden h-10 w-10 items-center justify-center md:flex"
-          aria-label="切换详情面板"
-          title="文件详情面板"
+          aria-label={bar.details}
+          title={bar.details}
           onClick={() => set('inspectorOpen', !state.inspectorOpen)}
         >
           <Icon name="panel-right" className="h-4 w-4" />
         </button>
 
+        <Notifications />
+
         {/* Theme Toggle */}
         <ThemeButton
           id="theme-toggle-btn"
-          className="md-btn-organic-sq md-container-high md-text md-ripple md-ctrl flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center"
+          className="md-btn-organic-sq md-container-high md-text md-ripple md-ctrl hidden sm:flex h-10 w-10 shrink-0 items-center justify-center"
         />
 
         {/* User Avatar & Account Popover */}
@@ -516,8 +563,8 @@ export default function Topbar() {
             type="button"
             className="md-avatar-organic relative flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center text-[13px] font-bold text-white shadow-sm active:scale-95"
             style={{ backgroundColor: state.user.avatarBg }}
-            aria-label="个人账号菜单"
-            title="个人中心"
+            aria-label={bar.account}
+            title={nav.profile}
             aria-haspopup="menu"
             aria-expanded={state.activePopover === 'account'}
             onClick={(e) => {
@@ -529,7 +576,7 @@ export default function Topbar() {
               {state.user.avatarText}
             </span>
             <span
-              className="pointer-events-none absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-[var(--md-surface)]"
+              className="pointer-events-none absolute bottom-0 right-0 h-2 w-2 rounded-full border-[0.5px] border-[var(--md-surface)]"
               style={{ backgroundColor: 'var(--rx-green-9)' }}
             />
           </button>
@@ -560,17 +607,26 @@ export default function Topbar() {
                     id="menu-user-email"
                     className="mt-0.5 truncate text-[12px] leading-tight md-text-variant"
                   >
-                    {state.user.email || '未绑定邮箱'}
+                    {state.user.email || bar.noEmail}
                   </div>
                 </div>
               </div>
-              <div className="mt-2 flex items-center gap-1.5">
-                <span className="mp-status-info rounded-[6px] px-2 py-0.5 text-[12px] font-semibold">
+              <div className="mt-1 flex items-center gap-1.5">
+                <span className="mp-status-info shrink-0 rounded-[6px] px-2 py-0.5 text-[12px] font-semibold">
                   {roleLabel}
                 </span>
-                {state.user.group !== roleLabel && (
-                  <span className="truncate text-[12px] md-text-variant">{state.user.group}</span>
+                {group && group !== roleLabel && group !== messages['zh-CN'].topbar.roles[role] && (
+                  <span className="truncate text-[12px] md-text-variant" title={group}>
+                    {group}
+                  </span>
                 )}
+                <div className="ml-auto flex shrink-0 items-center">
+                  <ThemeButton
+                    id="mobile-theme-toggle-btn"
+                    className="md-btn-text md-ripple flex h-10 w-10 items-center justify-center rounded-full sm:hidden"
+                  />
+                  <LanguageButton locale={locale} onChange={(next) => set('locale', next)} />
+                </div>
               </div>
             </div>
             <div className="space-y-0.5">
@@ -584,7 +640,7 @@ export default function Topbar() {
                 }}
               >
                 <Icon name="home" className="h-4 w-4" />
-                <span>产品首页</span>
+                <span>{bar.home}</span>
               </button>
               {state.features.download_enabled ? (
                 <button
@@ -597,7 +653,7 @@ export default function Topbar() {
                   }}
                 >
                   <Icon name="download" className="h-4 w-4" />
-                  <span>客户端下载</span>
+                  <span>{bar.download}</span>
                 </button>
               ) : null}
               <button
@@ -610,7 +666,7 @@ export default function Topbar() {
                 }}
               >
                 <Icon name="book-open-text" className="h-4 w-4" />
-                <span>二次开发文档</span>
+                <span>{bar.docs}</span>
               </button>
               <button
                 id="acc-go-profile"
@@ -622,7 +678,7 @@ export default function Topbar() {
                 }}
               >
                 <Icon name="user-round" className="h-4 w-4" />
-                <span>个人中心</span>
+                <span>{nav.profile}</span>
               </button>
               <button
                 id="acc-go-settings"
@@ -634,7 +690,7 @@ export default function Topbar() {
                 }}
               >
                 <Icon name="sliders-horizontal" className="h-4 w-4" />
-                <span>设置</span>
+                <span>{nav.settings}</span>
               </button>
               {isAdmin ? (
                 <button
@@ -647,7 +703,7 @@ export default function Topbar() {
                   }}
                 >
                   <Icon name="shield" className="h-4 w-4" />
-                  <span>后台管理</span>
+                  <span>{nav.admin}</span>
                 </button>
               ) : null}
               <button
@@ -660,7 +716,7 @@ export default function Topbar() {
                 }}
               >
                 <Icon name="trash-2" className="h-4 w-4" />
-                <span>回收站</span>
+                <span>{nav.trash}</span>
               </button>
               {state.features.billing_enabled && (
                 <button
@@ -669,7 +725,7 @@ export default function Topbar() {
                   onClick={() => goNav('billing')}
                 >
                   <Icon name="crown" className="h-4 w-4" />
-                  会员扩容
+                  {nav.billing}
                 </button>
               )}
               <div className="my-1 mp-hairline-t" />
@@ -684,7 +740,7 @@ export default function Topbar() {
                 }}
               >
                 <Icon name="log-out" className="h-4 w-4" />
-                <span>退出登录</span>
+                <span>{bar.logout}</span>
               </button>
             </div>
           </div>

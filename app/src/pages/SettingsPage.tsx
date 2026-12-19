@@ -1,43 +1,32 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Icon } from '../components/ui/Icon';
-import { api, formatApiErrorMessage, type ProbeResultDTO } from '../lib/api';
+import { api, type ProbeResultDTO } from '../lib/api';
 import { useApp } from '../lib/store';
-import { storageDriverLabel } from '../lib/connectors';
+import { messages, formatCapacityGB, formatDateTime } from '../lib/i18n';
+import { driverName, formatError, probeMessage } from '../lib/i18n/errors';
+import { InstallButton } from '../lib/pwa';
+
 type ProbeState =
   | { status: 'loading' }
   | { status: 'done'; result: ProbeResultDTO }
-  | { status: 'error'; message: string };
+  | { status: 'error'; error: unknown };
 
 const SEEDS = [
-  { id: 'blue' as const, zh: '海蓝', hex: '#0b57d0' },
-  { id: 'sage' as const, zh: '森绿', hex: '#146c2e' },
-  { id: 'terracotta' as const, zh: '陶棕', hex: '#9c4221' },
-  { id: 'violet' as const, zh: '丁香', hex: '#6750a4' },
-  { id: 'amber' as const, zh: '琥珀', hex: '#825500' },
-  { id: 'rose' as const, zh: '玫瑰', hex: '#984061' },
+  { id: 'blue' as const, hex: '#0b57d0' },
+  { id: 'sage' as const, hex: '#146c2e' },
+  { id: 'terracotta' as const, hex: '#9c4221' },
+  { id: 'violet' as const, hex: '#6750a4' },
+  { id: 'amber' as const, hex: '#825500' },
+  { id: 'rose' as const, hex: '#984061' },
 ];
 
-const SHAPES = [
-  { id: 'crisp' as const, label: '紧致' },
-  { id: 'standard' as const, label: '标准' },
-  { id: 'expressive' as const, label: '柔和' },
-];
-
-const DENSITIES = [
-  { id: 'comfortable' as const, label: '舒适' },
-  { id: 'compact' as const, label: '紧凑' },
-];
-
-function formatCapacityGB(gb: number): string {
-  if (!Number.isFinite(gb)) return '暂无数据';
-  if (gb <= 0) return '0 GB';
-  if (gb >= 1000) return `${(gb / 1000).toFixed(2)} TB`;
-  if (gb >= 10) return `${gb.toFixed(1)} GB`;
-  return `${gb.toFixed(2)} GB`;
-}
+const SHAPES = ['crisp', 'standard', 'expressive'] as const;
+const DENSITIES = ['comfortable', 'compact'] as const;
 
 function StoragePoliciesTab() {
   const { state, refreshUser } = useApp();
+  const { locale } = state;
+  const t = messages[locale].settings;
   const availablePolicies = state.policies.filter((p) => p.enabled !== false);
   const [probes, setProbes] = useState<Record<string, ProbeState>>({});
 
@@ -53,7 +42,7 @@ function StoragePoliciesTab() {
     } catch (err) {
       setProbes((prev) => ({
         ...prev,
-        [policyId]: { status: 'error', message: formatApiErrorMessage(err) },
+        [policyId]: { status: 'error', error: err },
       }));
     }
   };
@@ -62,7 +51,7 @@ function StoragePoliciesTab() {
     <div className="space-y-5">
       {availablePolicies.length === 0 ? (
         <div className="md-container rounded-[16px] p-6 text-center text-[13px] md-text-variant">
-          暂无存储策略
+          {t.noPolicies}
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
@@ -73,10 +62,10 @@ function StoragePoliciesTab() {
               : state.defaultPolicy === policy.value;
             const probe = policyId ? probes[policyId] : undefined;
             const probing = probe?.status === 'loading';
-            const usedPct =
-              policy.totalGB > 0
-                ? Math.min(100, Math.max(0, (policy.usedGB / policy.totalGB) * 100))
-                : 0;
+            const hasLimit = Number.isFinite(policy.totalGB) && policy.totalGB > 0;
+            const usedPct = hasLimit
+              ? Math.min(100, Math.max(0, (policy.usedGB / policy.totalGB) * 100))
+              : 0;
             return (
               <div
                 key={policyId || policy.value}
@@ -98,7 +87,7 @@ function StoragePoliciesTab() {
 
                   <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
                     <span className="mp-status-info rounded-[6px] px-2 py-0.5 font-semibold">
-                      {storageDriverLabel(policy.driver)}
+                      {driverName(locale, policy.driver)}
                     </span>
                     {isDefault ? (
                       <span
@@ -108,14 +97,16 @@ function StoragePoliciesTab() {
                           color: 'var(--md-on-primary-container)',
                         }}
                       >
-                        默认
+                        {t.default}
                       </span>
                     ) : null}
-                    <span className="md-text-variant">区域 {policy.region || '—'}</span>
+                    <span className="md-text-variant">
+                      {t.region} {policy.region || '—'}
+                    </span>
                   </div>
 
                   <div className="text-[12px] md-text-variant">
-                    <span className="md-text-variant">端点 </span>
+                    <span className="md-text-variant">{t.endpoint} </span>
                     <span className="font-mono break-all md-text" title={policy.endpoint}>
                       {policy.endpoint || '—'}
                     </span>
@@ -123,24 +114,31 @@ function StoragePoliciesTab() {
 
                   <div>
                     <div className="mb-1 flex items-center justify-between gap-2 text-[12px]">
-                      <span className="md-text-variant">存储用量</span>
+                      <span className="md-text-variant">{t.usage}</span>
                       <span className="tabular-nums md-text">
-                        {formatCapacityGB(policy.usedGB)} / {formatCapacityGB(policy.totalGB)}
+                        {formatCapacityGB(locale, policy.usedGB)} /{' '}
+                        {hasLimit
+                          ? formatCapacityGB(locale, policy.totalGB)
+                          : messages[locale].noData}
                       </span>
                     </div>
-                    <div className="md-sheet h-2 w-full overflow-hidden rounded-[6px]">
-                      <div
-                        className="h-full"
-                        style={{ width: `${usedPct}%`, backgroundColor: 'var(--md-primary)' }}
-                      />
-                    </div>
-                    <div className="mt-1 text-right text-[12px] tabular-nums md-text-variant">
-                      {usedPct.toFixed(1)}%
-                    </div>
+                    {hasLimit && (
+                      <>
+                        <div className="md-sheet h-2 w-full overflow-hidden rounded-[6px]">
+                          <div
+                            className="h-full"
+                            style={{ width: `${usedPct}%`, backgroundColor: 'var(--md-primary)' }}
+                          />
+                        </div>
+                        <div className="mt-1 text-right text-[12px] tabular-nums md-text-variant">
+                          {usedPct.toFixed(1)}%
+                        </div>
+                      </>
+                    )}
                   </div>
 
-                  <div className="min-h-[20px] text-[12px]">
-                    {probing ? <span className="md-text-variant">探测中...</span> : null}
+                  <div aria-live="polite" className="min-h-[20px] text-[12px]">
+                    {probing ? <span className="md-text-variant">{t.probing}</span> : null}
                     {probe?.status === 'done' ? (
                       <span className="flex flex-wrap items-center gap-1.5">
                         <span
@@ -148,19 +146,24 @@ function StoragePoliciesTab() {
                             probe.result.healthy ? 'mp-status-success' : 'mp-status-error'
                           }`}
                         >
-                          {probe.result.healthy ? '健康' : '异常'}
+                          {probe.result.healthy ? t.healthy : t.unhealthy}
                         </span>
                         <span className="tabular-nums md-text">
-                          延迟 {probe.result.latency_ms} ms
+                          {t.latency} {probe.result.latency_ms.toLocaleString(locale)} ms
                         </span>
-                        {probe.result.message ? (
-                          <span className="md-text-variant">{probe.result.message}</span>
+                        <time dateTime={probe.result.checked_at} className="md-text-variant">
+                          {t.checked} {formatDateTime(locale, probe.result.checked_at)}
+                        </time>
+                        {probe.result.message && probe.result.message !== 'ok' ? (
+                          <span className="md-text-variant">
+                            {probeMessage(locale, probe.result.message)}
+                          </span>
                         ) : null}
                       </span>
                     ) : null}
                     {probe?.status === 'error' ? (
                       <span className="mp-status-error inline-block rounded-[6px] px-2 py-0.5 font-semibold">
-                        {probe.message}
+                        {formatError(locale, probe.error)}
                       </span>
                     ) : null}
                   </div>
@@ -173,9 +176,9 @@ function StoragePoliciesTab() {
                     data-probe-policy={policyId}
                     disabled={!policyId || probing}
                     onClick={() => void runProbe(policyId)}
-                    className="md-btn-text md-ripple flex-1 rounded-[10px] border border-[var(--md-outline-variant)] px-3 py-1.5 text-[12px] font-semibold disabled:opacity-50"
+                    className="md-btn-text md-ripple flex-1 rounded-[10px] mp-hairline px-3 py-1.5 text-[12px] font-semibold disabled:opacity-50"
                   >
-                    测速探测
+                    {t.probe}
                   </button>
                 </div>
               </div>
@@ -189,6 +192,8 @@ function StoragePoliciesTab() {
 
 function AccountTab() {
   const { state, toast, refreshUser } = useApp();
+  const { locale } = state;
+  const { settings: t, errors, tabs } = messages[locale];
   const [name, setName] = useState(state.user.name);
   const [bio, setBio] = useState(state.user.bio);
   const [profileBusy, setProfileBusy] = useState(false);
@@ -203,7 +208,7 @@ function AccountTab() {
     event.preventDefault();
     const nextName = name.trim();
     if (!nextName) {
-      setProfileError('请输入显示名称');
+      setProfileError(errors.emptyName);
       return;
     }
     setProfileBusy(true);
@@ -213,9 +218,9 @@ function AccountTab() {
       await refreshUser();
       setName(updated.name);
       setBio(updated.bio || '');
-      toast(`资料已保存：${updated.name}`);
+      toast(t.saved(updated.name));
     } catch (err) {
-      setProfileError(formatApiErrorMessage(err));
+      setProfileError(formatError(locale, err));
     } finally {
       setProfileBusy(false);
     }
@@ -224,15 +229,15 @@ function AccountTab() {
   const changePassword = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!currentPassword) {
-      setPwdError('请输入当前密码');
+      setPwdError(errors.currentRequired);
       return;
     }
-    if (newPassword.length < 8) {
-      setPwdError('新密码至少需要 8 位');
+    if (Array.from(newPassword).length < 8) {
+      setPwdError(errors.shortPassword);
       return;
     }
     if (newPassword !== confirmPassword) {
-      setPwdError('两次输入的新密码不一致');
+      setPwdError(errors.mismatch);
       return;
     }
     setPwdBusy(true);
@@ -245,9 +250,9 @@ function AccountTab() {
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
-      toast('登录密码已更新');
+      toast(t.updated);
     } catch (err) {
-      setPwdError(formatApiErrorMessage(err));
+      setPwdError(formatError(locale, err));
     } finally {
       setPwdBusy(false);
     }
@@ -259,11 +264,11 @@ function AccountTab() {
         onSubmit={(e) => void saveProfile(e)}
         className="md-container space-y-4 rounded-[16px] p-5 text-[13px]"
       >
-        <h2 className="text-[15px] font-semibold md-text">账户资料</h2>
+        <h2 className="text-[15px] font-semibold md-text">{tabs.account}</h2>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
             <label htmlFor="set-user-name" className="mb-1 block text-[12px] md-text-variant">
-              显示名称
+              {t.name}
             </label>
             <input
               id="set-user-name"
@@ -275,7 +280,7 @@ function AccountTab() {
           </div>
           <div>
             <label htmlFor="set-user-email" className="mb-1 block text-[12px] md-text-variant">
-              登录邮箱
+              {t.email}
             </label>
             <input
               id="set-user-email"
@@ -288,7 +293,7 @@ function AccountTab() {
         </div>
         <div>
           <label htmlFor="set-user-bio" className="mb-1 block text-[12px] md-text-variant">
-            个人简介
+            {t.bio}
           </label>
           <input
             id="set-user-bio"
@@ -299,7 +304,9 @@ function AccountTab() {
           />
         </div>
         {profileError ? (
-          <div className="mp-status-error rounded-[10px] px-3 py-2 text-[12px]">{profileError}</div>
+          <div role="alert" className="mp-status-error rounded-[10px] px-3 py-2 text-[12px]">
+            {profileError}
+          </div>
         ) : null}
         <button
           type="submit"
@@ -307,22 +314,23 @@ function AccountTab() {
           disabled={profileBusy}
           className="md-btn-filled md-ripple rounded-[10px] px-5 py-2 text-[12px] font-semibold disabled:opacity-50"
         >
-          {profileBusy ? '保存中...' : '保存更改'}
+          {profileBusy ? t.saving : t.save}
         </button>
       </form>
 
       <form
+        noValidate
         onSubmit={(e) => void changePassword(e)}
         className="md-container space-y-4 rounded-[16px] p-5 text-[13px]"
       >
-        <h2 className="text-[15px] font-semibold md-text">修改登录密码</h2>
+        <h2 className="text-[15px] font-semibold md-text">{t.password}</h2>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <div>
             <label
               htmlFor="set-current-password"
               className="mb-1 block text-[12px] md-text-variant"
             >
-              当前密码
+              {t.current}
             </label>
             <input
               id="set-current-password"
@@ -335,7 +343,7 @@ function AccountTab() {
           </div>
           <div>
             <label htmlFor="set-new-password" className="mb-1 block text-[12px] md-text-variant">
-              新密码（至少 8 位）
+              {t.next}
             </label>
             <input
               id="set-new-password"
@@ -352,7 +360,7 @@ function AccountTab() {
               htmlFor="set-confirm-password"
               className="mb-1 block text-[12px] md-text-variant"
             >
-              确认新密码
+              {t.confirm}
             </label>
             <input
               id="set-confirm-password"
@@ -366,7 +374,9 @@ function AccountTab() {
           </div>
         </div>
         {pwdError ? (
-          <div className="mp-status-error rounded-[10px] px-3 py-2 text-[12px]">{pwdError}</div>
+          <div role="alert" className="mp-status-error rounded-[10px] px-3 py-2 text-[12px]">
+            {pwdError}
+          </div>
         ) : null}
         <button
           type="submit"
@@ -374,7 +384,7 @@ function AccountTab() {
           disabled={pwdBusy}
           className="md-btn-filled md-ripple rounded-[10px] px-5 py-2 text-[12px] font-semibold disabled:opacity-50"
         >
-          {pwdBusy ? '更新中...' : '更新密码'}
+          {pwdBusy ? t.updating : t.update}
         </button>
       </form>
     </div>
@@ -383,6 +393,8 @@ function AccountTab() {
 
 function NotificationsTab() {
   const { state, set, toast } = useApp();
+  const { locale } = state;
+  const { settings: t, tabs } = messages[locale];
   const [prefs, setPrefs] = useState<Record<string, boolean>>(() => ({ ...state.notifications }));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -418,14 +430,14 @@ function NotificationsTab() {
   }, []);
 
   const channels: Array<{ key: keyof typeof state.notifications; label: string }> = [
-    { key: 'uploadDone', label: '文件上传完成通知' },
+    { key: 'uploadDone', label: t.uploadDone },
     ...(state.features.offline_enabled
-      ? [{ key: 'taskStatus' as const, label: '离线下载完成或失败提醒' }]
+      ? [{ key: 'taskStatus' as const, label: t.taskStatus }]
       : []),
     ...(state.features.billing_enabled
-      ? [{ key: 'membershipExpiry' as const, label: '会员到期前 15 天提醒' }]
+      ? [{ key: 'membershipExpiry' as const, label: t.membershipExpiry }]
       : []),
-    { key: 'securityLogin', label: '新设备登录与安全告警' },
+    { key: 'securityLogin', label: t.securityLogin },
   ];
 
   const savePrefs = async () => {
@@ -434,9 +446,9 @@ function NotificationsTab() {
     try {
       await api.auth.updateProfile({ preferences: { notifications: prefs } });
       set('notifications', (prev) => ({ ...prev, ...prefs }));
-      toast('通知偏好已保存');
+      toast(t.notificationsSaved);
     } catch (err) {
-      setError(formatApiErrorMessage(err));
+      setError(formatError(locale, err));
     } finally {
       setSaving(false);
     }
@@ -444,7 +456,7 @@ function NotificationsTab() {
 
   return (
     <div className="md-container space-y-4 rounded-[16px] p-5 text-[13px]">
-      <h2 className="text-[15px] font-semibold md-text">通知偏好</h2>
+      <h2 className="text-[15px] font-semibold md-text">{tabs.notifications}</h2>
       <div className="space-y-1">
         {channels.map((channel) => (
           <label
@@ -466,7 +478,9 @@ function NotificationsTab() {
         ))}
       </div>
       {error ? (
-        <div className="mp-status-error rounded-[10px] px-3 py-2 text-[12px]">{error}</div>
+        <div role="alert" className="mp-status-error rounded-[10px] px-3 py-2 text-[12px]">
+          {error}
+        </div>
       ) : null}
       <button
         type="button"
@@ -475,7 +489,7 @@ function NotificationsTab() {
         onClick={() => void savePrefs()}
         className="md-btn-filled md-ripple rounded-[10px] px-5 py-2 text-[12px] font-semibold disabled:opacity-50"
       >
-        {saving ? '保存中...' : '保存通知偏好'}
+        {saving ? t.saving : t.saveNotifications}
       </button>
     </div>
   );
@@ -483,15 +497,18 @@ function NotificationsTab() {
 
 function AppearanceTab() {
   const { state, set, toggleTheme } = useApp();
+  const t = messages[state.locale].appearance;
   return (
     <div className="space-y-4">
       <div className="md-container space-y-5 rounded-[16px] p-5 text-[13px]">
         <div>
-          <h2 className="mb-2 text-[15px] font-semibold md-text">界面语言</h2>
+          <h2 className="mb-2 text-[15px] font-semibold md-text">{t.language}</h2>
           <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
               data-set-locale="zh-CN"
+              lang="zh-CN"
+              aria-pressed={state.locale === 'zh-CN'}
               onClick={() => set('locale', 'zh-CN')}
               className={`${
                 state.locale === 'zh-CN' ? 'md-btn-filled' : 'md-btn-tonal'
@@ -502,6 +519,8 @@ function AppearanceTab() {
             <button
               type="button"
               data-set-locale="en-US"
+              lang="en-US"
+              aria-pressed={state.locale === 'en-US'}
               onClick={() => set('locale', 'en-US')}
               className={`${
                 state.locale === 'en-US' ? 'md-btn-filled' : 'md-btn-tonal'
@@ -513,13 +532,13 @@ function AppearanceTab() {
         </div>
 
         <div>
-          <h2 className="mb-2 text-[15px] font-semibold md-text">明暗模式</h2>
+          <h2 className="mb-2 text-[15px] font-semibold md-text">{t.mode}</h2>
           <div className="grid grid-cols-3 gap-2">
             {(
               [
-                ['light', '浅色', 'sun'],
-                ['dark', '深色', 'moon'],
-                ['system', '跟随系统', 'monitor'],
+                ['light', t.light, 'sun'],
+                ['dark', t.dark, 'moon'],
+                ['system', t.system, 'monitor'],
               ] as const
             ).map(([mode, label, icon]) => (
               <button
@@ -539,63 +558,67 @@ function AppearanceTab() {
           </div>
         </div>
         <div>
-          <h2 className="mb-2 text-[15px] font-semibold md-text">Material You 主题色</h2>
+          <h2 className="mb-2 text-[15px] font-semibold md-text">{t.color}</h2>
           <div className="grid grid-cols-3 gap-2">
             {SEEDS.map((seed) => (
               <button
                 key={seed.id}
                 type="button"
                 data-seed-pick={seed.id}
+                aria-pressed={state.seed === seed.id}
                 onClick={() => set('seed', seed.id)}
-                className={`md-sheet mp-hairline md-ripple flex items-center gap-2 rounded-[10px] px-3 py-2.5 text-[12px] font-semibold ${
+                className={`md-sheet mp-hairline md-ripple flex items-center gap-1.5 rounded-[10px] px-1.5 sm:px-3 py-2.5 text-[12px] font-semibold ${
                   state.seed === seed.id ? 'ring-2 ring-[var(--md-primary)]' : ''
                 }`}
               >
                 <span className="h-3.5 w-3.5 rounded-[4px]" style={{ backgroundColor: seed.hex }} />
-                <span className="md-text">{seed.zh}</span>
+                <span className="md-text">{t.seed[seed.id]}</span>
               </button>
             ))}
           </div>
         </div>
 
         <div>
-          <h2 className="mb-2 text-[15px] font-semibold md-text">形状</h2>
+          <h2 className="mb-2 text-[15px] font-semibold md-text">{t.shape}</h2>
           <div className="grid grid-cols-3 gap-2">
             {SHAPES.map((shape) => (
               <button
-                key={shape.id}
+                key={shape}
                 type="button"
-                data-set-shape={shape.id}
-                onClick={() => set('shape', shape.id)}
+                data-set-shape={shape}
+                aria-pressed={state.shape === shape}
+                onClick={() => set('shape', shape)}
                 className={`${
-                  state.shape === shape.id ? 'md-btn-filled' : 'md-btn-tonal'
+                  state.shape === shape ? 'md-btn-filled' : 'md-btn-tonal'
                 } md-ripple h-10 rounded-[10px] text-[12px] font-semibold`}
               >
-                {shape.label}
+                {t.shapes[shape]}
               </button>
             ))}
           </div>
         </div>
 
         <div>
-          <h2 className="mb-2 text-[15px] font-semibold md-text">密度</h2>
+          <h2 className="mb-2 text-[15px] font-semibold md-text">{t.density}</h2>
           <div className="grid grid-cols-2 gap-2">
             {DENSITIES.map((density) => (
               <button
-                key={density.id}
+                key={density}
                 type="button"
-                data-set-density={density.id}
-                onClick={() => set('density', density.id)}
+                data-set-density={density}
+                aria-pressed={state.density === density}
+                onClick={() => set('density', density)}
                 className={`${
-                  state.density === density.id ? 'md-btn-filled' : 'md-btn-tonal'
+                  state.density === density ? 'md-btn-filled' : 'md-btn-tonal'
                 } md-ripple h-10 rounded-[10px] text-[12px] font-semibold`}
               >
-                {density.label}
+                {t.densities[density]}
               </button>
             ))}
           </div>
         </div>
       </div>
+      <InstallButton locale={state.locale} />
     </div>
   );
 }

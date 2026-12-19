@@ -15,6 +15,7 @@ import AuthOverlay from './overlays/AuthOverlay';
 import CommandPalette from './components/CommandPalette';
 import { NewFolderDialog } from './features/FileCreateDialogs';
 import { useUploadQueue } from './features/upload';
+import Announcement from './features/Announcement';
 import { Icon } from './components/ui/Icon';
 
 const InspectorPanel = lazy(() => import('./components/files/InspectorPanel'));
@@ -30,6 +31,7 @@ const ProfilePage = lazy(() => import('./pages/ProfilePage'));
 const DownloadOverlay = lazy(() => import('./overlays/DownloadOverlay'));
 const ApiDocsOverlay = lazy(() => import('./overlays/ApiDocsOverlay'));
 const ShareOverlay = lazy(() => import('./overlays/ShareOverlay'));
+const ReportStatus = lazy(() => import('./pages/ReportStatus'));
 const AdminShell = lazy(() => import('./pages/admin/AdminShell'));
 function PageBody() {
   const { state } = useApp();
@@ -156,12 +158,12 @@ function Shell() {
                 id="drop-zone"
                 className="md-sheet relative flex min-w-0 flex-1 flex-col overflow-hidden"
                 onDragEnter={(event) => {
-                  if (state.nav !== 'files') return;
+                  if (state.nav !== 'files' || !event.dataTransfer.types.includes('Files')) return;
                   event.preventDefault();
                   setDragging(true);
                 }}
                 onDragOver={(event) => {
-                  if (state.nav !== 'files') return;
+                  if (state.nav !== 'files' || !event.dataTransfer.types.includes('Files')) return;
                   event.preventDefault();
                 }}
                 onDragLeave={(event) => {
@@ -169,7 +171,7 @@ function Shell() {
                   setDragging(false);
                 }}
                 onDrop={(event) => {
-                  if (state.nav !== 'files') return;
+                  if (state.nav !== 'files' || !event.dataTransfer.types.includes('Files')) return;
                   event.preventDefault();
                   setDragging(false);
                   const dropped = Array.from(event.dataTransfer.files);
@@ -182,10 +184,8 @@ function Shell() {
                   id="content-scroll"
                   className="flex-1 overflow-y-auto px-4 pb-28 sm:px-5 lg:pb-24"
                 >
-                  {filesNav && state.siteAnnouncement && (
-                    <div className="mp-status-info mb-3 whitespace-pre-line break-words rounded-xl px-4 py-3 text-[13px]">
-                      {state.siteAnnouncement}
-                    </div>
+                  {state.siteAnnouncement && !state.overlay && (
+                    <Announcement key={state.user.id + ':' + state.siteAnnouncement} />
                   )}
                   <div id="main-content">
                     <div
@@ -270,6 +270,13 @@ function Shell() {
 }
 
 export default function App() {
+  const report = /^\/reports\/(report-[a-f0-9-]+)\/?$/.exec(location.pathname);
+  if (report)
+    return (
+      <Suspense fallback={<AdminSkeleton />}>
+        <ReportStatus id={report[1]} />
+      </Suspense>
+    );
   return (
     <AppProvider>
       <Shell />

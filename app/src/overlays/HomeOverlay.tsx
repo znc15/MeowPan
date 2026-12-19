@@ -1,4 +1,6 @@
-import ThemeButton from '../components/ui/ThemeButton';
+import { messages } from '../lib/i18n';
+import { LanguageButton, ThemeSwitch } from '../lib/i18n/AppearanceButtons';
+import { InstallButton } from '../lib/pwa';
 import { useState, type CSSProperties } from 'react';
 import { Icon } from '../components/ui/Icon';
 import { useApp } from '../lib/store';
@@ -6,46 +8,17 @@ import { useApp } from '../lib/store';
 type StageKey = 'local' | 's3' | 'drive';
 
 const STAGE_ORDER: StageKey[] = ['local', 's3', 'drive'];
-const STAGE_LABELS: Record<StageKey, string> = {
-  local: '本地卷',
-  s3: 'S3 兼容',
-  drive: '多云存储',
-};
-const STAGE_DETAILS: Record<
-  StageKey,
-  { title: string; endpoint: string; description: string; tags: string[] }
-> = {
-  local: {
-    title: '本地卷',
-    endpoint: '站点自有存储',
-    description: '文件写入站点本地卷，支持流式下载与预览。',
-    tags: ['本地卷', '回收站保护'],
-  },
-  s3: {
-    title: 'S3 兼容存储',
-    endpoint: '统一存储驱动',
-    description: '按存储策略写入 S3 兼容对象存储，与本地卷共用同一接口。',
-    tags: ['S3 兼容', '可恢复分片上传'],
-  },
-  drive: {
-    title: '云盘与协议',
-    endpoint: '站点统一管理',
-    description: '通过同一个文件工作台访问分配给你的云盘与 WebDAV 存储。',
-    tags: ['多云存储', '统一授权'],
-  },
-};
 
 export default function HomeOverlay() {
-  const { state, set, openOverlay, goNav } = useApp();
+  const { state, set, openOverlay, goNav, toggleTheme } = useApp();
   const [stageNode, setStageNode] = useState<StageKey>('local');
 
   const billingEnabled = state.features.billing_enabled;
   const downloadEnabled = state.features.download_enabled;
   const registrationEnabled = state.features.registration_enabled;
-  const activeStageKey = stageNode;
-  const action = state.authenticated ? '进入控制台' : registrationEnabled ? '登录 / 注册' : '登录';
-  const stage = STAGE_DETAILS[activeStageKey];
-  const visibleStageKeys = STAGE_ORDER;
+  const { home: t, topbar } = messages[state.locale];
+  const action = state.authenticated ? t.enter : registrationEnabled ? t.signUp : t.signIn;
+  const stage = t.stages[stageNode];
 
   const openAuth = (mode: 'login' | 'register') => {
     set('authMode', mode);
@@ -90,31 +63,28 @@ export default function HomeOverlay() {
             </span>
           </a>
 
-          <nav
-            className="hidden items-center gap-1 whitespace-nowrap lg:flex"
-            aria-label="首页导航"
-          >
+          <nav className="hidden items-center gap-1 whitespace-nowrap lg:flex" aria-label={t.nav}>
             <a
               href="#home-features"
               id="home-nav-features"
-              className="md-btn-text shrink-0 whitespace-nowrap rounded-full px-3.5 py-2 text-[15px] font-semibold"
+              className="md-btn-text shrink-0 whitespace-nowrap rounded-full px-2 xl:px-3.5 py-2 text-[15px] font-semibold"
             >
-              核心能力
+              {t.features}
             </a>
             <a
               href="#home-scenarios"
               id="home-nav-scenarios"
-              className="md-btn-text shrink-0 whitespace-nowrap rounded-full px-3.5 py-2 text-[15px] font-semibold"
+              className="md-btn-text shrink-0 whitespace-nowrap rounded-full px-2 xl:px-3.5 py-2 text-[15px] font-semibold"
             >
-              适用场景
+              {t.scenarios}
             </a>
             {billingEnabled ? (
               <a
                 href="#home-pricing"
                 id="home-nav-pricing"
-                className="md-btn-text shrink-0 whitespace-nowrap rounded-full px-3.5 py-2 text-[15px] font-semibold"
+                className="md-btn-text shrink-0 whitespace-nowrap rounded-full px-2 xl:px-3.5 py-2 text-[15px] font-semibold"
               >
-                存储方案
+                {t.plans}
               </a>
             ) : null}
             {downloadEnabled ? (
@@ -122,24 +92,24 @@ export default function HomeOverlay() {
                 type="button"
                 id="home-nav-download"
                 onClick={() => openOverlay('download')}
-                className="md-btn-text md-ripple shrink-0 whitespace-nowrap rounded-full px-3.5 py-2 text-[15px] font-semibold"
+                className="md-btn-text md-ripple shrink-0 whitespace-nowrap rounded-full px-2 xl:px-3.5 py-2 text-[15px] font-semibold"
               >
-                下载客户端
+                {topbar.download}
               </button>
             ) : null}
             <button
               type="button"
               id="home-nav-docs"
               onClick={() => openOverlay('docs')}
-              className="md-btn-text md-ripple shrink-0 whitespace-nowrap rounded-full px-3.5 py-2 text-[15px] font-semibold"
+              className="md-btn-text md-ripple shrink-0 whitespace-nowrap rounded-full px-2 xl:px-3.5 py-2 text-[15px] font-semibold"
             >
-              开发文档
+              {topbar.docs}
             </button>
           </nav>
 
           <nav
             className="hidden items-center gap-1 whitespace-nowrap md:flex lg:hidden"
-            aria-label="平板导航"
+            aria-label={t.nav}
           >
             {downloadEnabled ? (
               <button
@@ -147,7 +117,7 @@ export default function HomeOverlay() {
                 onClick={() => openOverlay('download')}
                 className="md-btn-text md-ripple shrink-0 whitespace-nowrap rounded-full px-3 py-1.5 text-[15px] font-semibold"
               >
-                下载
+                {t.download}
               </button>
             ) : null}
             <button
@@ -155,14 +125,17 @@ export default function HomeOverlay() {
               onClick={() => openOverlay('docs')}
               className="md-btn-text md-ripple shrink-0 whitespace-nowrap rounded-full px-3 py-1.5 text-[15px] font-semibold"
             >
-              文档
+              {t.docs}
             </button>
           </nav>
 
-          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-            <ThemeButton
+          <div className="flex shrink-0 items-center gap-0.5 sm:gap-2">
+            <LanguageButton locale={state.locale} onChange={(next) => set('locale', next)} />
+            <ThemeSwitch
               id="home-theme-btn"
-              className="md-btn-text md-ripple flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
+              locale={state.locale}
+              dark={state.theme === 'dark'}
+              onClick={() => toggleTheme()}
             />
 
             <button
@@ -172,7 +145,10 @@ export default function HomeOverlay() {
               aria-label={action}
               className="md-btn-filled md-ripple inline-flex h-9 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[15px] font-semibold sm:px-4"
             >
-              <span id="home-enter-label">{action}</span>
+              <span className="hidden sm:inline" id="home-enter-label">
+                {action}
+              </span>
+              <span className="sm:hidden">{state.authenticated ? t.enter : t.signIn}</span>
               <Icon name="arrow-right" className="hidden h-4 w-4 shrink-0 sm:block" />
             </button>
           </div>
@@ -191,7 +167,7 @@ export default function HomeOverlay() {
                 style={{ '--d': '0ms' } as CSSProperties}
               >
                 <Icon name="sparkles" className="h-3.5 w-3.5" />
-                <span id="home-hero-kicker">Material Design 3 私有网盘</span>
+                <span id="home-hero-kicker">{t.product}</span>
               </div>
 
               <h1
@@ -199,9 +175,9 @@ export default function HomeOverlay() {
                 className="cv-stagger mt-5 text-[38px] font-bold leading-[1.12] tracking-[-0.03em] md-text sm:text-[50px] xl:text-[58px]"
                 style={{ '--d': '80ms', textWrap: 'balance' } as CSSProperties}
               >
-                文件归你，
+                {t.headline}
                 <br />
-                存取由你掌控。
+                {t.headlineEnd}
               </h1>
 
               <p
@@ -209,8 +185,7 @@ export default function HomeOverlay() {
                 className="cv-stagger mt-5 max-w-xl text-[15px] leading-relaxed md-text-variant"
                 style={{ '--d': '160ms' } as CSSProperties}
               >
-                本地存储、对象存储和多云网盘，支持 16
-                种后端存储策略。文件可分片上传、在线编辑，也可通过外链或 WebDAV 访问。
+                {t.summary}
               </p>
 
               <div
@@ -226,6 +201,7 @@ export default function HomeOverlay() {
                   <Icon name="layout-dashboard" className="h-4 w-4" />
                   <span id="home-hero-primary-label">{action}</span>
                 </button>
+                <InstallButton locale={state.locale} />
               </div>
 
               <div
@@ -233,21 +209,27 @@ export default function HomeOverlay() {
                 style={{ '--d': '320ms' } as CSSProperties}
               >
                 <div className="mdui-block-primary mdui-shape-pill-sm min-w-0 px-4 py-3.5">
-                  <div className="truncate font-mono text-[24px] font-bold leading-none">16 种</div>
+                  <div className="truncate font-mono text-[24px] font-bold leading-none">
+                    {t.driverCount}
+                  </div>
                   <div id="home-stat-1" className="mt-1.5 text-[12px] font-medium opacity-85">
-                    存储驱动
+                    {t.drivers}
                   </div>
                 </div>
                 <div className="mdui-block-tertiary mdui-shape-pill-sm min-w-0 px-4 py-3.5">
-                  <div className="truncate font-mono text-[24px] font-bold leading-none">分片</div>
+                  <div className="truncate font-mono text-[24px] font-bold leading-none">
+                    {t.chunks}
+                  </div>
                   <div id="home-stat-2" className="mt-1.5 text-[12px] font-medium opacity-85">
-                    可恢复上传
+                    {t.resumable}
                   </div>
                 </div>
                 <div className="mdui-block-quaternary mdui-shape-pill-sm min-w-0 px-4 py-3.5">
-                  <div className="truncate font-mono text-[24px] font-bold leading-none">审计</div>
+                  <div className="truncate font-mono text-[24px] font-bold leading-none">
+                    {t.audits}
+                  </div>
                   <div id="home-stat-3" className="mt-1.5 text-[12px] font-medium opacity-85">
-                    权限与监控
+                    {t.activity}
                   </div>
                 </div>
               </div>
@@ -271,7 +253,7 @@ export default function HomeOverlay() {
                       <Icon name="layers" className="h-3.5 w-3.5" />
                     </span>
                     <span className="font-mono text-[12px] font-bold tracking-wider uppercase opacity-90">
-                      MEOWPAN CAPABILITIES
+                      {t.capabilities}
                     </span>
                   </div>
                   <div
@@ -281,10 +263,10 @@ export default function HomeOverlay() {
                         'color-mix(in srgb, var(--md-on-primary-container) 10%, transparent)',
                     }}
                     role="tablist"
-                    aria-label="能力切换"
+                    aria-label={t.capabilities}
                   >
-                    {visibleStageKeys.map((key) => {
-                      const active = key === activeStageKey;
+                    {STAGE_ORDER.map((key) => {
+                      const active = key === stageNode;
                       return (
                         <button
                           key={key}
@@ -293,7 +275,7 @@ export default function HomeOverlay() {
                           aria-selected={active}
                           data-stage-node={key}
                           onClick={() => setStageNode(key)}
-                          className="stage-node-btn rounded-full px-2.5 py-1 text-[12px] font-semibold transition-all"
+                          className="stage-node-btn rounded-full px-2.5 py-1 text-[12px] font-semibold"
                           style={{
                             backgroundColor: active
                               ? 'var(--md-secondary-container)'
@@ -303,7 +285,7 @@ export default function HomeOverlay() {
                               : 'var(--md-on-surface-variant)',
                           }}
                         >
-                          {STAGE_LABELS[key]}
+                          {t.stages[key].label}
                         </button>
                       );
                     })}
@@ -325,8 +307,8 @@ export default function HomeOverlay() {
                         className="h-4 w-4 shrink-0"
                         style={{ color: 'var(--md-primary)' }}
                       />
-                      <span id="stage-src-title" className="truncate text-[12px] font-bold">
-                        浏览器与访客页
+                      <span id="stage-src-title" className="break-words text-[12px] font-bold">
+                        {t.source}
                       </span>
                     </div>
                     <div className="mt-1 truncate font-mono text-[12px] md-text-variant">Web</div>
@@ -368,13 +350,13 @@ export default function HomeOverlay() {
                   >
                     <div className="flex items-center gap-2">
                       <Icon name="database" className="h-4 w-4 shrink-0" />
-                      <span id="stage-dst-title" className="truncate text-[12px] font-bold">
+                      <span id="stage-dst-title" className="break-words text-[12px] font-bold">
                         {stage.title}
                       </span>
                     </div>
                     <div
                       id="stage-active-endpoint"
-                      className="mt-1 truncate font-mono text-[12px] opacity-85"
+                      className="mt-1 break-words font-mono text-[12px] opacity-85"
                     >
                       {stage.endpoint}
                     </div>
@@ -410,21 +392,21 @@ export default function HomeOverlay() {
                     <Icon name="shield-check" className="h-5 w-5" />
                   </span>
                   <span className="mdui-pill-chip rounded-full px-3 py-1 font-mono text-[12px] font-bold">
-                    权限
+                    {t.access}
                   </span>
                 </div>
                 <div className="mt-5">
                   <div id="stage-metric-name" className="text-[15px] font-bold leading-snug">
-                    外链与提取码权限
+                    {t.sharing}
                   </div>
                   <div className="mt-3 space-y-2 text-[12px]">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="opacity-80">访问校验</span>
-                      <span className="font-semibold">服务端</span>
+                      <span className="opacity-80">{t.checks}</span>
+                      <span className="font-semibold">{t.server}</span>
                     </div>
                     <div className="flex items-center justify-between gap-2">
-                      <span className="opacity-80">撤销生效</span>
-                      <span className="font-semibold">新请求立即失效</span>
+                      <span className="opacity-80">{t.revocation}</span>
+                      <span className="font-semibold">{t.revoked}</span>
                     </div>
                   </div>
                 </div>
@@ -436,15 +418,15 @@ export default function HomeOverlay() {
                     <Icon name="hard-drive" className="h-5 w-5" />
                   </span>
                   <span className="mdui-pill-chip rounded-full px-3 py-1 text-[12px] font-bold">
-                    多云存储
+                    {t.stages.drive.label}
                   </span>
                 </div>
                 <div className="mt-4">
                   <div id="stage-mid-title" className="text-[15px] font-bold">
-                    统一的文件工作台
+                    {t.workspace}
                   </div>
                   <div id="stage-mid-sub" className="mt-1 text-[12px] opacity-80">
-                    上传时可切换存储策略
+                    {t.policy}
                   </div>
                 </div>
                 <div className="mt-4 flex flex-col gap-2">
@@ -454,7 +436,7 @@ export default function HomeOverlay() {
                     onClick={() => openOverlay('docs')}
                     className="mdui-pill-chip md-ripple flex items-center justify-between rounded-[14px] px-3.5 py-2.5 text-[12px] font-semibold"
                   >
-                    <span id="stage-jump-tasks">查看开发文档</span>
+                    <span id="stage-jump-tasks">{t.readDocs}</span>
                     <Icon name="arrow-up-right" className="h-4 w-4" />
                   </button>
                 </div>
@@ -469,16 +451,16 @@ export default function HomeOverlay() {
         >
           <div className="cv-reveal is-visible max-w-2xl">
             <span className="mdui-block-secondary inline-flex rounded-full px-3.5 py-1 font-mono text-[12px] font-bold tracking-wider uppercase">
-              PRODUCT OVERVIEW
+              {t.overview}
             </span>
             <h2
               id="home-feat-heading"
               className="mt-3 text-[24px] font-bold leading-tight tracking-tight md-text"
             >
-              围绕文件存取的核心能力
+              {t.heading}
             </h2>
             <p id="home-feat-sub" className="mt-3 text-[15px] leading-relaxed md-text-variant">
-              从本地卷与 S3 兼容存储，到外链权限、回收站保护和审计监控，统一管理文件。
+              {t.intro}
             </p>
           </div>
 
@@ -493,25 +475,25 @@ export default function HomeOverlay() {
                     <Icon name="layers" className="h-6 w-6" />
                   </span>
                   <span className="mdui-pill-chip rounded-full px-3.5 py-1 font-mono text-[12px] font-bold">
-                    01 STORAGE
+                    01 {t.storage}
                   </span>
                 </div>
                 <h3 id="home-f1-t" className="mt-6 text-[24px] font-bold tracking-tight">
-                  16 种后端存储策略
+                  {t.storageTitle}
                 </h3>
                 <p id="home-f1-d" className="mt-3 max-w-xl text-[15px] leading-relaxed opacity-85">
-                  管理员按用户组分配默认策略，文件可存入本地、远程节点、对象存储或云盘。
+                  {t.storageBody}
                 </p>
               </div>
               <div className="mt-7 flex flex-wrap items-center gap-2.5">
                 <span className="mdui-pill-chip rounded-full px-3.5 py-1.5 text-[12px] font-semibold">
-                  本地卷
+                  {t.stages.local.title}
                 </span>
                 <span className="mdui-pill-chip rounded-full px-3.5 py-1.5 text-[12px] font-semibold">
-                  S3 兼容存储
+                  {t.stages.s3.title}
                 </span>
                 <span className="mdui-pill-chip rounded-full px-3.5 py-1.5 text-[12px] font-semibold">
-                  云盘与协议
+                  {t.stages.drive.title}
                 </span>
               </div>
             </div>
@@ -526,14 +508,14 @@ export default function HomeOverlay() {
                     <Icon name="upload-cloud" className="h-6 w-6" />
                   </span>
                   <span className="mdui-pill-chip rounded-full px-3.5 py-1 font-mono text-[12px] font-bold">
-                    02 UPLOAD
+                    02 {t.upload}
                   </span>
                 </div>
                 <h3 id="home-f2-t" className="mt-6 text-[24px] font-bold tracking-tight">
-                  可恢复分片上传
+                  {t.uploadTitle}
                 </h3>
                 <p id="home-f2-d" className="mt-3 text-[15px] leading-relaxed opacity-85">
-                  上传会话按分片确认已接收字节，断线后可继续未完成分片；完成时合并提交并记录文件版本。
+                  {t.uploadBody}
                 </p>
               </div>
               <div className="mt-7">
@@ -543,7 +525,7 @@ export default function HomeOverlay() {
                   onClick={() => openOverlay('docs')}
                   className="mdui-pill-chip md-ripple inline-flex items-center gap-2 rounded-full px-4 py-2.5 text-[12px] font-semibold"
                 >
-                  <span id="home-wf-cta">查看上传接口</span>
+                  <span id="home-wf-cta">{t.uploadApi}</span>
                   <Icon name="arrow-right" className="h-4 w-4" />
                 </button>
               </div>
@@ -559,14 +541,14 @@ export default function HomeOverlay() {
                     <Icon name="share-2" className="h-6 w-6" />
                   </span>
                   <span className="mdui-pill-chip rounded-full px-3.5 py-1 font-mono text-[12px] font-bold">
-                    03 SHARE
+                    03 {t.share}
                   </span>
                 </div>
                 <h3 id="home-f3-t" className="mt-6 text-[24px] font-bold tracking-tight">
-                  外链与提取码权限
+                  {t.sharing}
                 </h3>
                 <p id="home-f3-d" className="mt-3 text-[15px] leading-relaxed opacity-85">
-                  分享可设置提取码、有效期与下载权限，撤销后新访问与下载立即失效；访客页只展示服务端允许的内容。
+                  {t.shareBody}
                 </p>
               </div>
               <div className="mt-7">
@@ -576,7 +558,7 @@ export default function HomeOverlay() {
                   onClick={() => goWorkspace('shares')}
                   className="mdui-pill-chip md-ripple inline-flex items-center gap-2 rounded-full px-4 py-2.5 text-[12px] font-semibold"
                 >
-                  <span id="stage-jump-shares">管理外链分享</span>
+                  <span id="stage-jump-shares">{t.manageShares}</span>
                   <Icon name="arrow-right" className="h-4 w-4" />
                 </button>
               </div>
@@ -592,14 +574,14 @@ export default function HomeOverlay() {
                     <Icon name="shield-check" className="h-6 w-6" />
                   </span>
                   <span className="mdui-pill-chip rounded-full px-3.5 py-1 font-mono text-[12px] font-bold">
-                    04 GOVERNANCE
+                    04 {t.governance}
                   </span>
                 </div>
                 <h3 id="home-f4-t" className="mt-6 text-[24px] font-bold tracking-tight">
-                  回收站保护与审计监控
+                  {t.governanceTitle}
                 </h3>
                 <p id="home-f4-d" className="mt-3 max-w-xl text-[15px] leading-relaxed opacity-85">
-                  删除的文件进入回收站，保留期内可还原；管理员可查看用户、配额、任务与审计日志。
+                  {t.governanceBody}
                 </p>
               </div>
               <div className="mt-7 flex flex-wrap items-center gap-2.5">
@@ -609,7 +591,7 @@ export default function HomeOverlay() {
                   onClick={() => goWorkspace('settings')}
                   className="mdui-pill-chip md-ripple inline-flex items-center gap-2 rounded-full px-4 py-2.5 text-[12px] font-semibold"
                 >
-                  <span>查看存储策略</span>
+                  <span>{t.viewStorage}</span>
                   <Icon name="sliders-horizontal" className="h-4 w-4" />
                 </button>
               </div>
@@ -623,13 +605,13 @@ export default function HomeOverlay() {
         >
           <div className="cv-reveal is-visible max-w-2xl">
             <span className="mdui-block-tertiary inline-flex rounded-full px-3.5 py-1 font-mono text-[12px] font-bold tracking-wider uppercase">
-              SCENARIOS
+              {t.scenarios}
             </span>
             <h2
               id="home-sc-heading"
               className="mt-3 text-[24px] font-bold leading-tight tracking-tight md-text"
             >
-              从个人归档到团队外链交付
+              {t.scenariosTitle}
             </h2>
           </div>
 
@@ -643,16 +625,15 @@ export default function HomeOverlay() {
                   <Icon name="folder-open" className="h-5 w-5" />
                 </span>
                 <h3 id="home-sc1-t" className="mt-5 text-[24px] font-bold">
-                  个人文件与资料归档
+                  {t.archiveTitle}
                 </h3>
                 <p id="home-sc1-d" className="mt-2.5 text-[15px] leading-relaxed opacity-85">
-                  文件存入本地卷或 S3
-                  兼容存储，支持可恢复分片上传；删除后进入回收站，保留期内可还原。
+                  {t.archiveBody}
                 </p>
               </div>
               <div className="mt-6 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[12px] opacity-80">
-                <span>本地卷 / S3 兼容存储</span>
-                <span>回收站保护</span>
+                <span>{t.archiveStorage}</span>
+                <span>{t.trash}</span>
               </div>
             </div>
 
@@ -665,15 +646,15 @@ export default function HomeOverlay() {
                   <Icon name="share-2" className="h-5 w-5" />
                 </span>
                 <h3 id="home-sc2-t" className="mt-5 text-[24px] font-bold">
-                  外链交付与访客提取
+                  {t.deliveryTitle}
                 </h3>
                 <p id="home-sc2-d" className="mt-2.5 text-[15px] leading-relaxed opacity-85">
-                  通过带提取码、有效期与下载权限的外链分享文件或目录，撤销后新访问与下载立即失效。
+                  {t.deliveryBody}
                 </p>
               </div>
               <div className="mt-6 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[12px] opacity-80">
-                <span>提取码 / 有效期</span>
-                <span>实时撤销</span>
+                <span>{t.expiration}</span>
+                <span>{t.revoke}</span>
               </div>
             </div>
 
@@ -686,15 +667,15 @@ export default function HomeOverlay() {
                   <Icon name="activity" className="h-5 w-5" />
                 </span>
                 <h3 id="home-sc3-t" className="mt-5 text-[24px] font-bold">
-                  审计与监控
+                  {t.auditTitle}
                 </h3>
                 <p id="home-sc3-d" className="mt-2.5 text-[15px] leading-relaxed opacity-85">
-                  管理员可查看审计日志与监控指标，敏感操作留痕。
+                  {t.auditBody}
                 </p>
               </div>
               <div className="mt-6 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[12px] opacity-80">
-                <span>审计日志</span>
-                <span>监控指标</span>
+                <span>{t.logs}</span>
+                <span>{t.metrics}</span>
               </div>
             </div>
           </div>
@@ -708,16 +689,16 @@ export default function HomeOverlay() {
             <div className="cv-reveal is-visible flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
               <div>
                 <span className="mdui-block-primary inline-flex rounded-full px-3.5 py-1 font-mono text-[12px] font-bold tracking-wider uppercase">
-                  PLANS &amp; QUOTA
+                  {t.plans}
                 </span>
                 <h2
                   id="home-price-title"
                   className="mt-3 text-[24px] font-bold tracking-tight md-text"
                 >
-                  按需扩展的会员与容量方案
+                  {t.plansTitle}
                 </h2>
                 <p id="home-price-sub" className="mt-2 text-[15px] md-text-variant">
-                  随时升级会员或叠加独立存储扩容包，工作台内查看订单记录。
+                  {t.plansBody}
                 </p>
               </div>
               <button
@@ -726,7 +707,7 @@ export default function HomeOverlay() {
                 onClick={() => goWorkspace('billing')}
                 className="md-btn-tonal md-ripple inline-flex h-11 shrink-0 items-center gap-1.5 rounded-full px-5 text-[15px] font-semibold"
               >
-                <span id="home-price-more">前往会员与扩容中心</span>
+                <span id="home-price-more">{t.viewPlans}</span>
                 <Icon name="chevron-right" className="h-4 w-4" />
               </button>
             </div>
@@ -746,7 +727,7 @@ export default function HomeOverlay() {
             <div className="min-w-0">
               <div className="text-[15px] font-bold md-text">{state.brand}</div>
               <div id="home-footer-note" className="mt-0.5 text-[12px] md-text-variant">
-                Material Design 3 私有网盘
+                {t.product}
               </div>
             </div>
           </div>
@@ -765,7 +746,7 @@ export default function HomeOverlay() {
                 onClick={() => openOverlay('download')}
                 className="md-btn-tonal md-ripple rounded-full px-4 py-2 text-[12px] font-semibold"
               >
-                下载客户端
+                {topbar.download}
               </button>
             ) : null}
             <button
@@ -773,7 +754,7 @@ export default function HomeOverlay() {
               onClick={() => openOverlay('docs')}
               className="md-btn-tonal md-ripple rounded-full px-4 py-2 text-[12px] font-semibold"
             >
-              开发文档
+              {topbar.docs}
             </button>
           </div>
         </div>

@@ -1,9 +1,22 @@
 import { DirectLinks } from './FileExtras';
+import DirectoryLinks from '../../features/DirectoryLinks';
+import FileApps from '../../features/FileApps';
+import PolicyActions from '../../features/PolicyActions';
 import { useEffect, useMemo, useState, type CSSProperties, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { api, formatApiErrorMessage, type AuditEventDTO, type NodeDTO } from '../../lib/api';
+import {
+  api,
+  apiUrl,
+  requestData,
+  formatApiErrorMessage,
+  type AuditEventDTO,
+  type NodeDTO,
+} from '../../lib/api';
+import { useAction, useResource } from '../../lib/resources';
+import { Confirm, Notice, Popup } from '../ui/Common';
 import { useApp } from '../../lib/store';
-import { getBreadcrumbPath, getVisibleFiles } from '../../lib/select';
+import { folderPath } from '../../lib/browse';
+import { messages } from '../../lib/i18n';
 import { formatBytes, getFileMeta } from '../../lib/format';
 import { FOLDER_COLORS, FOLDER_EMOJIS } from '../../lib/fixtures';
 import { Icon } from '../ui/Icon';
@@ -20,6 +33,7 @@ const INSPECTOR_TAB_INDEX: Record<InspectorTabId, number> = {
 };
 
 interface FileDetail {
+  policy?: VersionPolicy;
   node: NodeDTO;
   versions: Array<{
     id: string;
@@ -90,7 +104,8 @@ export default function InspectorPanel() {
   const isWide = useIsWide();
   const item = state.files.find((f) => f.id === state.inspectedId) || null;
   const inspectedId = state.inspectedId;
-  const [detail, setDetail] = useState<FileDetail | null>(null);
+  const [loaded, setDetail] = useState<FileDetail | null>(null);
+  const detail = loaded?.node.id === inspectedId ? loaded : null;
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [detailReload, setDetailReload] = useState(0);
@@ -111,8 +126,17 @@ export default function InspectorPanel() {
       setDetailError(null);
       void (async () => {
         try {
-          const res = await api.files.get(inspectedId);
-          if (!cancelled) setDetail(res);
+          const [res, policy] = await Promise.all([
+            api.files.get(inspectedId),
+            requestData<VersionPolicy>(
+              '/api/v1/files/' + encodeURIComponent(inspectedId) + '/version-policy',
+            ).catch(() => undefined),
+          ]);
+          if (!cancelled) {
+            const current = policy?.version === res.node.version;
+            setDetail({ ...res, policy: current ? policy : undefined });
+            if (!current) setDetailError(policy ? '版本已变化，请刷新' : '读取版本设置失败');
+          }
         } catch (err) {
           if (!cancelled) {
             setDetail(null);
@@ -128,6 +152,16 @@ export default function InspectorPanel() {
       window.clearTimeout(timer);
     };
   }, [inspectedId, detailReload, item?.version]);
+
+  const expires = detail?.policy?.dav_locked_until;
+  useEffect(() => {
+    if (!expires) return;
+    const timer = window.setTimeout(
+      () => setDetailReload((n) => n + 1),
+      Math.max(1000, Date.parse(expires) - Date.now() + 100),
+    );
+    return () => window.clearTimeout(timer);
+  }, [expires]);
 
   useEffect(() => {
     if (isWide) return;
@@ -174,9 +208,11 @@ export default function InspectorPanel() {
 
   // ---- No-item / non-file-page overview -------------------------------------------------
   if (!item || !detailNav) {
-    const visible = getVisibleFiles(state);
-    const totalSize = visible.reduce((acc, f) => acc + (f.size || 0), 0);
-    const pageName = getBreadcrumbPath(state).slice(-1)[0]?.name ?? '我的文件';
+    const totalSize = state.files.reduce((acc, f) => acc + (f.size || 0), 0);
+    const pageName =
+      state.nav === 'files' && state.currentFolderId !== 'root'
+        ? folderPath(state.currentFolderId, state.filePage).at(-1)?.name
+        : messages[state.locale].nav[state.nav];
 
     const content = (
       <>
@@ -204,7 +240,9 @@ export default function InspectorPanel() {
           <div className="text-[15px] font-semibold md-text">{pageName}</div>
           {detailNav ? (
             <div className="tabular-nums mt-1 text-[12px] md-text-variant">
-              {visible.length} 个项目，{totalSize > 0 ? formatBytes(totalSize) : '0 B'}
+              {state.filePage
+                ? `共 ${state.filePage.total} 项 / 本页 ${totalSize ? formatBytes(totalSize) : '0 B'}`
+                : '暂无数据'}
             </div>
           ) : null}
         </div>
@@ -219,6 +257,9 @@ export default function InspectorPanel() {
               {formatGBDecimal(state.quotaUsedBytes)} / {formatGBDecimal(state.quotaLimitBytes)}
             </span>
           </div>
+          {state.authenticated && state.inspectorOpen ? (
+            <HistoryUsage key={state.quotaUsedBytes} />
+          ) : null}
           <div className="flex justify-between gap-2">
             <span className="md-text-variant">可用存储策略</span>
             <span className="font-semibold md-text">
@@ -256,7 +297,7 @@ export default function InspectorPanel() {
   const node = detail?.node;
   const tags = item.tags ?? [];
   const customMeta = item.customMeta || {};
-  const etag = item.etag ?? node?.etag;
+  const etag = node?.etag ?? item.etag;
   const sha256 = detail?.node.sha256 || (item.hash && item.hash !== '—' ? item.hash : '');
   const policyName = node?.policy_name || item.policy;
   const displaySize = node ? Number(node.size_bytes) || 0 : item.size;
@@ -442,7 +483,7 @@ export default function InspectorPanel() {
           >
             <Icon
               name="star"
-              className={`h-4 w-4 ${starred ? 'fill-amber-500 text-amber-500' : ''}`}
+              className={`h-4 w-4 ${starred ? 'fill-current text-[var(--rx-amber-11)]' : ''}`}
             />
           </button>
           <button
@@ -474,7 +515,9 @@ export default function InspectorPanel() {
               <span>下载</span>
             </a>
           </div>
-        ) : null}
+        ) : (
+          <DirectoryLinks file={item} />
+        )}
       </div>
 
       <div
@@ -526,6 +569,8 @@ export default function InspectorPanel() {
       <div className="cv-insp-panel" key={`${item.id}-${effectiveTab}`} style={panelStyle}>
         {effectiveTab === 'details' ? (
           <>
+            <FileApps key={item.id} file={item} />
+            <PolicyActions file={item} />
             <div className="md-container space-y-2.5 rounded-[16px] p-4 text-[13px]">
               <div className="flex items-center justify-between gap-2">
                 <span className="md-text-variant">类型</span>
@@ -534,7 +579,7 @@ export default function InspectorPanel() {
               <div className="flex items-center justify-between gap-2">
                 <span className="md-text-variant">大小</span>
                 <span className="tabular-nums font-semibold md-text">
-                  {item.type === 'folder' ? '—' : formatBytes(displaySize)}
+                  {item.type === 'folder' ? '—' : versionSize(String(displaySize))}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-2">
@@ -554,14 +599,15 @@ export default function InspectorPanel() {
                 <button
                   type="button"
                   data-toggle-lock={item.id}
-                  disabled={busy}
+                  title={expires ? 'WebDAV 锁定至 ' + formatTime(expires) : undefined}
+                  disabled={busy || !!expires}
                   onClick={() => void toggleLock()}
                   className={`inline-flex items-center gap-1 rounded-[7px] px-2 py-0.5 text-[12px] font-semibold disabled:opacity-60 ${
-                    locked ? 'mp-status-warn' : 'md-sheet md-text-variant'
+                    locked || expires ? 'mp-status-warn' : 'md-sheet md-text-variant'
                   }`}
                 >
-                  <Icon name={locked ? 'lock' : 'unlock'} className="h-3 w-3" />
-                  <span>{locked ? '已锁定' : '正常'}</span>
+                  <Icon name={locked || expires ? 'lock' : 'unlock'} className="h-3 w-3" />
+                  <span>{expires ? 'WebDAV 已锁定' : locked ? '已锁定' : '正常'}</span>
                 </button>
               </div>
               <div className="flex items-center justify-between gap-2">
@@ -762,66 +808,17 @@ export default function InspectorPanel() {
             </div>
           </>
         ) : effectiveTab === 'versions' ? (
-          <>
-            <div className="mb-3 flex items-center justify-between">
-              <span className="text-[12px] font-semibold md-text-variant">
-                已保留 {versions.length} 个版本
-              </span>
-              {loadingDetail ? (
-                <span className="text-[12px] md-text-variant">加载中...</span>
-              ) : null}
+          detail ? (
+            <VersionHistory
+              detail={detail}
+              versions={versions}
+              reload={() => setDetailReload((n) => n + 1)}
+            />
+          ) : loadingDetail ? (
+            <div role="status" className="md-text-variant text-[12px]">
+              加载中…
             </div>
-            {loadingDetail && versions.length === 0 ? (
-              <div className="space-y-2" aria-hidden="true">
-                {[0, 1].map((i) => (
-                  <div key={i} className="md-container h-16 animate-pulse rounded-[12px]" />
-                ))}
-              </div>
-            ) : versions.length === 0 ? (
-              <div className="md-container rounded-[12px] p-4 text-center text-[12px] md-text-variant">
-                暂无历史版本
-              </div>
-            ) : (
-              <div className="space-y-2">
-                {versions.map((v, idx) => (
-                  <div key={v.id} className="md-container rounded-[12px] p-3 text-[12px]">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5">
-                        <span
-                          className="rounded-[6px] px-1.5 py-0.5 font-mono text-[12px] font-semibold"
-                          style={{
-                            backgroundColor:
-                              idx === 0 ? 'var(--md-primary-container)' : 'var(--md-surface-sheet)',
-                            color:
-                              idx === 0
-                                ? 'var(--md-on-primary-container)'
-                                : 'var(--md-on-surface-variant)',
-                          }}
-                        >
-                          v{v.version_no}
-                        </span>
-                        <span className="font-semibold md-text">
-                          {idx === 0 ? '当前版本' : '历史快照'}
-                        </span>
-                      </div>
-                      <span className="tabular-nums md-text-variant">
-                        {formatBytes(Number(v.size_bytes) || 0)}
-                      </span>
-                    </div>
-                    <div className="mt-1.5 break-words font-mono text-[12px] md-text-variant">
-                      {v.sha256 ? `${v.sha256.slice(0, 24)}…` : 'SHA-256 待计算'}
-                    </div>
-                    <div className="mt-1 flex items-center justify-between gap-2 text-[12px] md-text-variant">
-                      <span className="min-w-0 truncate">{v.note || formatTime(v.created_at)}</span>
-                      <span className="shrink-0 font-mono">
-                        {v.author_id ? v.author_id.slice(0, 8) : '系统'}
-                      </span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </>
+          ) : null
         ) : (
           <>
             {loadingDetail && activities.length === 0 ? (
@@ -865,7 +862,7 @@ export default function InspectorPanel() {
                     </div>
                     <div className="min-w-0 flex-1">
                       <div className="break-words font-medium leading-snug md-text">
-                        {act.action}
+                        {versionActions[act.action] ?? act.action}
                       </div>
                       <div className="mt-0.5 tabular-nums text-[12px] md-text-variant">
                         {formatTime(act.occurred_at)} {act.actor_role || ''}
@@ -900,6 +897,255 @@ export default function InspectorPanel() {
       </aside>
     </div>,
     document.body,
+  );
+}
+
+interface VersionPolicy {
+  version: number;
+  history_limit: number;
+  history_count: number;
+  history_bytes: string;
+  dav_locked_until: string | null;
+}
+
+const versionActions: Record<string, string> = {
+  'file.restore_version': '恢复历史版本',
+  'file.version_policy': '更新历史版本保留设置',
+  'file.dav_lock': 'WebDAV 锁定',
+  'file.dav_unlock': 'WebDAV 解锁',
+};
+
+function versionSize(raw: string) {
+  const size = Number(raw);
+  return size < 1024 ? size + ' B' : formatBytes(size);
+}
+
+const loadHistoryUsage = () =>
+  requestData<{ history_bytes: string; history_count: number }>('/api/v1/auth/me/version-usage');
+
+function HistoryUsage() {
+  const usage = useResource(loadHistoryUsage);
+  return (
+    <div className="flex justify-between gap-2">
+      <span className="md-text-variant">其中历史版本</span>
+      {usage.error ? (
+        <button type="button" onClick={usage.reload} className="md-btn-text">
+          重试
+        </button>
+      ) : (
+        <span className="tabular-nums font-semibold md-text">
+          {usage.data ? versionSize(usage.data.history_bytes) : '…'}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function RetentionDialog({
+  name,
+  versions,
+  limit,
+  save,
+}: {
+  name: string;
+  versions: FileDetail['versions'];
+  limit: number;
+  save: (next: number) => Promise<void>;
+}) {
+  const { closeModal } = useApp();
+  const [value, setValue] = useState(String(limit));
+  const next = Number(value);
+  const valid = value !== '' && Number.isInteger(next) && next >= 0 && next <= 100;
+  const expired = valid ? versions.slice(next + 1) : [];
+  const released = expired.reduce((sum, row) => sum + Number(row.size_bytes), 0);
+  const action = useAction();
+  return (
+    <Popup title="历史版本保留设置">
+      <form
+        className="space-y-4 text-[13px]"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (valid && next !== limit)
+            void action.run(() => save(next), '已更新保留设置', closeModal);
+        }}
+      >
+        <p className="break-all font-semibold md-text">{name}</p>
+        <label className="flex items-center justify-between gap-2">
+          保留最近的历史版本
+          <span className="flex items-center gap-2">
+            <input
+              aria-label="保留数量"
+              type="number"
+              className="md-container md-text h-9 w-20 rounded-[8px] px-3"
+              min={0}
+              max={100}
+              required
+              value={value}
+              onChange={(e) => setValue(e.target.value)}
+            />
+            个
+          </span>
+        </label>
+        {valid && next === 0 ? <p className="md-text-variant">以后仅保留当前版本。</p> : null}
+        {expired.length ? (
+          <p role="status" className="text-[var(--rx-amber-11)]">
+            将永久删除最早的 {expired.length} 个历史版本，释放 {versionSize(String(released))}。
+          </p>
+        ) : null}
+        <Notice error={action.error} />
+        <div className="mp-end">
+          <button type="button" className="mp-text" onClick={closeModal}>
+            取消
+          </button>
+          <button
+            type="submit"
+            disabled={!valid || action.busy || next === limit}
+            className={expired.length ? 'mp-danger' : 'md-btn-filled h-9 rounded-[10px] px-4'}
+          >
+            {action.busy ? '保存中…' : expired.length ? '确认删除并保存' : '保存'}
+          </button>
+        </div>
+      </form>
+    </Popup>
+  );
+}
+
+function VersionHistory({
+  detail,
+  versions,
+  reload,
+}: {
+  detail: FileDetail;
+  versions: FileDetail['versions'];
+  reload: () => void;
+}) {
+  const { state, openModal, refreshFiles, refreshUser, toast } = useApp();
+  const { node, policy } = detail;
+  const base = '/api/v1/files/' + encodeURIComponent(node.id);
+  const headers = { 'If-Match': String(node.version) };
+  const writable = !!policy && !node.locked && !policy.dav_locked_until;
+  const refresh = async () => {
+    reload();
+    await Promise.all([refreshFiles(), refreshUser()]);
+  };
+  const configure = () => {
+    if (!policy) return;
+    openModal(
+      <RetentionDialog
+        name={node.display_name}
+        versions={versions}
+        limit={policy.history_limit}
+        save={async (next) => {
+          await requestData<VersionPolicy>(base + '/version-policy', {
+            method: 'PUT',
+            headers,
+            body: { history_limit: next },
+          });
+          await refresh();
+        }}
+      />,
+    );
+  };
+  const restore = (v: FileDetail['versions'][number]) => {
+    if (!policy) return;
+    const trimmed = Math.max(0, versions.length - policy.history_limit);
+    const warning = trimmed ? '将永久删除最早的 ' + trimmed + ' 个历史版本。' : '';
+    openModal(
+      <Confirm
+        title={'恢复 v' + v.version_no}
+        detail={'“' + node.display_name + '”将使用此版本的内容创建新版本。' + warning}
+        action={async () => {
+          const restored = await requestData<NodeDTO>(
+            base + '/versions/' + encodeURIComponent(v.id) + '/restore',
+            { method: 'POST', headers },
+          );
+          await refresh();
+          toast('已恢复为 v' + restored.version, 'success');
+        }}
+      />,
+    );
+  };
+  return (
+    <div className="space-y-3 text-[12px]">
+      {policy ? (
+        <div className="flex items-center justify-between gap-2">
+          <span className="md-text-variant">
+            {policy.history_count} 个历史版本，{versionSize(policy.history_bytes)}
+          </span>
+          <button
+            type="button"
+            className="md-btn-text h-8 shrink-0 rounded-[8px] px-2 font-semibold disabled:opacity-60"
+            onClick={configure}
+            disabled={!writable}
+          >
+            {policy.history_limit ? '保留 ' + policy.history_limit + ' 个' : '仅保留当前'}
+          </button>
+        </div>
+      ) : null}
+      {policy?.dav_locked_until || node.locked ? (
+        <div className="mp-status-warn flex items-center justify-between gap-2 rounded-[8px] px-3 py-2">
+          <span>
+            {policy?.dav_locked_until
+              ? 'WebDAV 锁定至 ' + formatTime(policy.dav_locked_until)
+              : '文件已锁定'}
+          </span>
+          <button type="button" className="font-semibold" onClick={reload}>
+            刷新
+          </button>
+        </div>
+      ) : null}
+      {versions.length === 0 ? <p className="md-text-variant">暂无版本记录</p> : null}
+      {versions.map((v, index) => (
+        <section key={v.id} className="md-container space-y-2 rounded-[12px] p-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex min-w-0 items-center gap-2 font-semibold md-text">
+              <span className="font-mono">v{v.version_no}</span>
+              {index === 0 ? (
+                <span className="rounded-[6px] bg-[var(--md-primary-container)] px-1.5 py-0.5 text-[var(--md-on-primary-container)]">
+                  当前版本
+                </span>
+              ) : null}
+            </span>
+            <span className="tabular-nums md-text-variant">{versionSize(v.size_bytes)}</span>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-1 tabular-nums md-text-variant">
+            <time dateTime={v.created_at}>{formatTime(v.created_at)}</time>
+            {v.note.startsWith('restore:') ? <span>恢复自 v{v.note.slice(8)}</span> : null}
+          </div>
+          <div className="flex items-start justify-between gap-1">
+            {v.sha256 ? (
+              <details className="min-w-0 flex-1 md-text-variant">
+                <summary className="cursor-pointer py-2">SHA-256</summary>
+                <code className="select-all break-all">{v.sha256}</code>
+              </details>
+            ) : (
+              <span />
+            )}
+            {state.features.download_enabled ? (
+              <a
+                className="md-btn-text inline-flex h-8 shrink-0 items-center rounded-[8px] px-2 font-semibold"
+                href={apiUrl(base + '/versions/' + encodeURIComponent(v.id) + '/download')}
+                download={node.display_name}
+                aria-label={'下载 v' + v.version_no}
+              >
+                下载
+              </a>
+            ) : null}
+            {index > 0 ? (
+              <button
+                type="button"
+                className="md-btn-tonal h-8 shrink-0 rounded-[8px] px-3 font-semibold disabled:opacity-50"
+                disabled={!writable}
+                onClick={() => restore(v)}
+                aria-label={'恢复 v' + v.version_no}
+              >
+                恢复
+              </button>
+            ) : null}
+          </div>
+        </section>
+      ))}
+    </div>
   );
 }
 

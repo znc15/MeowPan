@@ -1,0 +1,19 @@
+#modal-box:has(.mp-office-frame) {
+  max-width: min(1440px, 100%);
+}
+.mp-office-frame {
+  width: 100%;
+  height: calc(100dvh - 156px);
+  border: 0.5px solid var(--md-outline-variant);
+}
+#modal-box:has(.mp-image-editor, .mp-obj, .mp-book) {
+  max-width: min(760px, 100%);
+}
+.mp-obj {
+  color: var(--md-primary);
+  background: var(--md-surface-container-low);
+  border-radius: var(--md-radius-inner);
+}
+.mp-book {
+  padding-inline: 4px 12px;
+}

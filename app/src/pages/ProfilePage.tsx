@@ -2,12 +2,17 @@ import { useEffect, useState } from 'react';
 import { Check, ShieldCheck, Monitor, KeyRound, FolderSync } from 'lucide-react';
 import {
   api,
-  loginProviders,
+  apiUrl,
+  requestData,
+  requestRaw,
   type UserStats,
   type PersonalToken,
   type DAVAccount,
 } from '../lib/api';
 import { useApp } from '../lib/store';
+import { createPortal } from 'react-dom';
+import AuthOverlay from '../overlays/AuthOverlay';
+import { accountChanged, enabledLogins } from '../lib/accountSession';
 import { bytes, expiry, when, value, useResource, useAction } from '../lib/resources';
 import {
   Tabs,
@@ -58,6 +63,85 @@ export default function ProfilePage() {
         <Events />
       )}
     </div>
+  );
+}
+type DeviceAccount = { id: string; name: string; email: string; current: boolean };
+const accountsPath = '/api/v1/auth/accounts';
+const loadAccounts = () => requestData<DeviceAccount[]>(accountsPath);
+function DeviceAccounts() {
+  const source = useResource(loadAccounts);
+  const action = useAction();
+  const { openModal } = useApp();
+  const [adding, setAdding] = useState(false);
+  return (
+    <section className="mp-panel">
+      <div className="mp-split">
+        <h2>本机账号</h2>
+        <button className="mp-tonal" disabled={action.busy} onClick={() => setAdding(true)}>
+          添加账号
+        </button>
+      </div>
+      <Readout source={source}>
+        {(accounts) =>
+          accounts.map((a) => {
+            const path = accountsPath + '/' + encodeURIComponent(a.id);
+            return (
+              <div className="mp-line mp-split" key={a.id}>
+                <div className="min-w-0 break-all">
+                  <h3>{a.name}</h3>
+                  <small>{a.email}</small>
+                </div>
+                {a.current ? (
+                  <span className="mp-pill mp-status-success">当前账号</span>
+                ) : (
+                  <div className="mp-row">
+                    <button
+                      className="mp-tonal"
+                      disabled={action.busy}
+                      onClick={() =>
+                        void action.run(async () => {
+                          await requestData<{ csrf_token: string }>(path + '/switch', {
+                            method: 'POST',
+                          });
+                          accountChanged();
+                        }, '')
+                      }
+                    >
+                      切换
+                    </button>
+                    <button
+                      className="mp-text"
+                      disabled={action.busy}
+                      onClick={() =>
+                        openModal(
+                          <Confirm
+                            title="移除账号"
+                            detail={'在本机退出 ' + a.email + '。'}
+                            action={async () => {
+                              await requestRaw<void>(path, { method: 'DELETE' });
+                              source.reload();
+                            }}
+                          />,
+                        )
+                      }
+                    >
+                      移除
+                    </button>
+                  </div>
+                )}
+              </div>
+            );
+          })
+        }
+      </Readout>
+      <Notice error={action.error} />
+      {action.error && (
+        <button className="mp-text" onClick={source.reload}>
+          刷新账号
+        </button>
+      )}
+      {adding && createPortal(<AuthOverlay onCancelAdd={() => setAdding(false)} />, document.body)}
+    </section>
   );
 }
 function AccountPlan() {
@@ -180,6 +264,7 @@ function Overview() {
           </div>
         </form>
         <div className="mp-stack">
+          <DeviceAccounts />
           {state.features.billing_enabled ? (
             <AccountPlan />
           ) : (
@@ -262,6 +347,8 @@ function Events() {
   const events = useResource(api.auth.stats);
   const actions: Record<string, string> = {
     'auth.login': '登录',
+    'auth.account_switch': '切换账号',
+    'auth.account_remove': '移除本机账号',
     'auth.logout': '退出登录',
     'auth.register': '注册',
     'auth.profile_update': '更新资料',
@@ -305,7 +392,7 @@ function Security() {
   const pwd = useAction(),
     sessions = useAction(),
     bind = useAction();
-  const providers = loginProviders(state.oauthProviders);
+  const providers = enabledLogins(state.oauthProviders);
   const others = state.sessions.filter((s) => !s.current);
   return (
     <>
@@ -712,7 +799,7 @@ function Accounts() {
     <>
       <section className="mp-panel">
         <h2>WebDAV 挂载地址</h2>
-        <CopyValue text={window.location.origin + '/dav/'} />
+        <CopyValue text={new URL(apiUrl('/dav/'), window.location.href).href} />
       </section>
       <section className="mp-panel">
         <div className="mp-split">

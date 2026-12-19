@@ -6,9 +6,10 @@ import type { Transfer } from '../../lib/types';
 import {
   cancelOrphanUploads,
   cancelUpload,
-  cancelUploads,
   dismissTransfer,
   retryUpload,
+  watchUploadConnection,
+  type UploadTransfer,
 } from '../../features/upload';
 
 const STATUS_LABEL: Record<Transfer['status'], string> = {
@@ -28,6 +29,7 @@ function formatSize(bytes: number): string {
 export default function TransferWidget() {
   const { state, set, goNav } = useApp();
   const prevIdsRef = useRef<Set<string>>(new Set());
+  useEffect(watchUploadConnection, []);
 
   useEffect(() => {
     const prev = prevIdsRef.current;
@@ -35,6 +37,7 @@ export default function TransferWidget() {
     const hasNew = [...ids].some((id) => !prev.has(id));
     prevIdsRef.current = ids;
     if (hasNew) set('transferForceVisible', true);
+    if (prev.size && !ids.size) set('transferForceVisible', false);
   }, [state.transfers, set]);
 
   useEffect(() => {
@@ -48,6 +51,7 @@ export default function TransferWidget() {
     (t) => t.status === 'queued' || t.status === 'uploading',
   ).length;
   const allDone = !isEmpty && state.transfers.every((t) => t.status === 'done');
+  const pending = state.transfers.some((t) => !['done', 'canceled'].includes(t.status));
   const title = isEmpty
     ? '传输队列'
     : active > 0
@@ -55,13 +59,14 @@ export default function TransferWidget() {
       : allDone
         ? `传输完成 (${state.transfers.length})`
         : `传输队列 (${state.transfers.length})`;
-  const selectionBarVisible = state.nav === 'files' && state.selectedIds.size > 0;
+  const selectionBarVisible =
+    ['files', 'images', 'docs', 'media'].includes(state.nav) && state.selectedIds.size > 0;
 
   return (
     <div
       id="transfer-widget"
-      className={`md-dialog fixed bottom-[86px] left-3 right-3 z-30 overflow-hidden rounded-[18px] sm:left-auto sm:right-5 sm:w-80 lg:bottom-6${
-        selectionBarVisible ? ' hidden lg:block lg:bottom-24' : ''
+      className={`md-dialog fixed left-3 right-3 z-30 overflow-hidden rounded-[18px] sm:left-auto sm:right-5 sm:w-80 ${
+        selectionBarVisible ? 'bottom-[144px] lg:bottom-24' : 'bottom-[86px] lg:bottom-6'
       }`}
     >
       <div
@@ -91,83 +96,95 @@ export default function TransferWidget() {
               className={`md-chevron h-4 w-4${state.transferMinimized ? ' rotated' : ''}`}
             />
           </button>
-          <button
-            id="transfer-close-btn"
-            type="button"
-            className="flex h-7 w-7 items-center justify-center rounded-[8px] hover:bg-black/10"
-            aria-label="关闭传输队列"
-            onClick={() => {
-              cancelUploads();
-              set('transfers', []);
-              set('transferForceVisible', false);
-            }}
-          >
-            <Icon name="x" className="h-4 w-4" />
-          </button>
+          {(!pending || state.transfers.length > 1) && (
+            <button
+              id="transfer-close-btn"
+              type="button"
+              className="flex h-7 min-w-7 items-center justify-center rounded-[8px] px-1 text-[12px] font-semibold hover:bg-black/10"
+              aria-label={pending ? '取消并清空传输队列' : '关闭传输队列'}
+              onClick={() => {
+                state.transfers.forEach((t) => dismissTransfer(t.id));
+                if (!pending) set('transferForceVisible', false);
+              }}
+            >
+              {pending ? '取消全部' : <Icon name="x" className="h-4 w-4" />}
+            </button>
+          )}
         </div>
       </div>
       <div
         id="transfer-list"
         aria-live="polite"
-        className={`max-h-64 divide-y md-border-subtle overflow-y-auto${state.transferMinimized ? ' hidden' : ''}`}
+        className={`max-h-[min(16rem,calc(100dvh-14rem))] divide-y md-border-subtle overflow-y-auto${state.transferMinimized ? ' hidden' : ''}`}
       >
         {isEmpty ? (
           <div className="px-4 py-6 text-center text-[12px] md-text-variant">
             暂无进行中的上传任务
           </div>
         ) : (
-          state.transfers.map((t) => {
-            const isActive = t.status === 'queued' || t.status === 'uploading';
+          state.transfers.map((t: UploadTransfer) => {
+            const isActive =
+              t.status === 'queued' || t.status === 'uploading' || t.status === 'paused';
             const isFailed = t.status === 'failed' || t.status === 'canceled';
             const isDone = t.status === 'done';
-            const quotaError = Boolean(t.errorMessage && t.errorMessage.startsWith('空间不足'));
+            const quotaError = Boolean(t.errorMessage?.includes('空间不足'));
             return (
               <div key={t.id} className="px-4 py-3 text-[12px]">
                 <div className="flex items-center gap-2">
-                  <span className="min-w-0 flex-1 truncate font-semibold md-text">{t.name}</span>
+                  <span className="min-w-0 flex-1 truncate font-semibold md-text" title={t.name}>
+                    {t.name}
+                  </span>
                   <span
                     className={`shrink-0 rounded-[6px] px-1.5 py-0.5 text-[12px] font-semibold${
                       isDone
                         ? ' mp-status-success'
                         : t.status === 'failed'
                           ? ' mp-status-error'
-                          : t.status === 'canceled'
+                          : t.status === 'canceled' || t.status === 'paused'
                             ? ' mp-status-warn'
                             : ' mp-status-info'
                     }`}
                   >
-                    {isDone ? '完成' : STATUS_LABEL[t.status]}
+                    {isDone
+                      ? '完成'
+                      : t.cancelPending && !isFailed
+                        ? '待取消'
+                        : STATUS_LABEL[t.status]}
                   </span>
                   {isActive ? (
-                    <button
-                      type="button"
-                      className="md-btn-text flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px]"
-                      aria-label={`取消上传 ${t.name}`}
-                      title="取消上传"
-                      onClick={() => cancelUpload(t.id)}
-                    >
-                      <Icon name="x" className="h-3.5 w-3.5" />
-                    </button>
+                    !t.cancelPending && (
+                      <button
+                        type="button"
+                        className="md-btn-text flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px]"
+                        aria-label={`取消上传 ${t.name}`}
+                        title="取消上传"
+                        onClick={() => cancelUpload(t.id)}
+                      >
+                        <Icon name="x" className="h-3.5 w-3.5" />
+                      </button>
+                    )
                   ) : isFailed ? (
                     <>
                       <button
                         type="button"
                         className="md-btn-text flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px]"
-                        aria-label={`重试上传 ${t.name}`}
-                        title="重试上传"
+                        aria-label={`${t.cancelPending ? '重试取消' : '重试上传'} ${t.name}`}
+                        title={t.cancelPending ? '重试取消' : t.uploadId ? '继续上传' : '重试上传'}
                         onClick={() => retryUpload(t.id)}
                       >
                         <Icon name="rotate-ccw" className="h-3.5 w-3.5" />
                       </button>
-                      <button
-                        type="button"
-                        className="md-btn-text flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px]"
-                        aria-label={`移除传输项 ${t.name}`}
-                        title="移除"
-                        onClick={() => dismissTransfer(t.id)}
-                      >
-                        <Icon name="trash-2" className="h-3.5 w-3.5" />
-                      </button>
+                      {!t.cancelPending && (
+                        <button
+                          type="button"
+                          className="md-btn-text flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px]"
+                          aria-label={`移除传输项 ${t.name}`}
+                          title="移除"
+                          onClick={() => dismissTransfer(t.id)}
+                        >
+                          <Icon name="trash-2" className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                     </>
                   ) : (
                     <button
@@ -181,9 +198,14 @@ export default function TransferWidget() {
                     </button>
                   )}
                 </div>
-                <div className="md-container-high mt-2 h-1.5 w-full overflow-hidden rounded-full">
+                <div
+                  className="md-container-high mt-2 h-1.5 w-full overflow-hidden rounded-full"
+                  role="progressbar"
+                  aria-label={t.name}
+                  aria-valuenow={t.progress}
+                >
                   <div
-                    className="h-full rounded-[10px] transition-all duration-200"
+                    className="h-full rounded-full"
                     style={{
                       width: `${Math.min(100, Math.max(0, t.progress))}%`,
                       backgroundColor: isDone
@@ -210,7 +232,7 @@ export default function TransferWidget() {
                       style={{
                         color: quotaError
                           ? 'var(--rx-amber-11)'
-                          : t.status === 'canceled'
+                          : t.status === 'canceled' || t.status === 'paused'
                             ? 'var(--md-on-surface-variant)'
                             : 'var(--rx-red-11)',
                       }}
