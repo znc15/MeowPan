@@ -383,6 +383,54 @@ func (h *sharesHarness) createShare(user, body string) domain.ShareDTO {
 	return decodeData[domain.ShareDTO](h.t, resp)
 }
 
+func TestCreateShareExpiry(t *testing.T) {
+	h := newSharesHarness(t)
+	h.insertFolder("dir", "usr-a", "root", "Shared")
+	const future = "2099-02-03T00:15:00+08:00"
+	share := h.createShare("usr-a", `{"node_id":"dir","expires_at":"`+future+`"}`)
+	if share.ExpiresAt == nil {
+		t.Fatal("missing custom expiry")
+	}
+	at, err := time.Parse(time.RFC3339Nano, *share.ExpiresAt)
+	if err != nil || at.Location() != time.UTC || !at.Equal(time.Date(2099, 2, 2, 16, 15, 0, 0, time.UTC)) {
+		t.Fatalf("unexpected UTC expiry %q", *share.ExpiresAt)
+	}
+	public := h.do(http.MethodGet, "/api/v1/public/shares/"+share.Token, "", "")
+	if got := decodeData[domain.ShareDTO](t, public).ExpiresAt; got == nil || *got != *share.ExpiresAt {
+		t.Fatal("public share did not retain the custom expiry")
+	}
+
+	for _, field := range []string{
+		`"expires_at":""`,
+		`"expires_at":"2099-02-03T00:15:00"`,
+		`"expires_at":"2000-01-01T00:00:00Z"`,
+		`"expires_at":"` + future + `","expires_in_days":0`,
+		`"expires_in_days":-1`,
+	} {
+		resp := h.do(http.MethodPost, "/api/v1/shares", "usr-a", `{"node_id":"dir",`+field+`}`)
+		if resp.Status != http.StatusBadRequest || decodeError(t, resp).Code != domain.CodeInvalidArgument {
+			t.Errorf("%s: expected invalid argument, got status %d", field, resp.Status)
+		}
+	}
+	if s := h.createShare("usr-a", `{"node_id":"dir","expires_in_days":0}`); s.ExpiresAt != nil {
+		t.Fatal("zero days should create a permanent link")
+	}
+	for _, tc := range []struct {
+		body string
+		days int
+	}{
+		{`{"node_id":"dir"}`, 7},
+		{`{"node_id":"dir","expires_in_days":1}`, 1},
+		{`{"node_id":"dir","expires_in_days":30}`, 30},
+	} {
+		s := h.createShare("usr-a", tc.body)
+		created, err := time.Parse(time.RFC3339Nano, s.CreatedAt)
+		if err != nil || s.ExpiresAt == nil || *s.ExpiresAt != created.AddDate(0, 0, tc.days).Format(time.RFC3339Nano) {
+			t.Errorf("%s: expected %d days from creation", tc.body, tc.days)
+		}
+	}
+}
+
 func TestShareCreateListResetAndOneTimeCode(t *testing.T) {
 	h := newSharesHarness(t)
 	h.insertFile("file-1", "usr-a", "root", "secret.txt", "text/plain", "classified")

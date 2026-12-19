@@ -555,12 +555,13 @@ func (s *Service) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		NodeID        string `json:"node_id"`
-		Password      string `json:"password"`
-		AutoPassword  bool   `json:"auto_password"`
-		ExpiresInDays *int   `json:"expires_in_days"`
-		AllowPreview  *bool  `json:"allow_preview"`
-		AllowDownload *bool  `json:"allow_download"`
+		NodeID        string  `json:"node_id"`
+		Password      string  `json:"password"`
+		AutoPassword  bool    `json:"auto_password"`
+		ExpiresInDays *int    `json:"expires_in_days"`
+		ExpiresAt     *string `json:"expires_at"`
+		AllowPreview  *bool   `json:"allow_preview"`
+		AllowDownload *bool   `json:"allow_download"`
 	}
 	if apiErr := httpwrap.DecodeJSON(r, &req); apiErr != nil {
 		httpwrap.WriteError(w, r, apiErr)
@@ -611,19 +612,37 @@ func (s *Service) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	days := 7
-	if req.ExpiresInDays != nil {
-		days = *req.ExpiresInDays
-	}
-	if days < 0 {
-		httpwrap.WriteError(w, r, errInvalid("有效期不能为负数"))
-		return
-	}
 	nowTime := time.Now().UTC()
 	var expiresAt *string
-	if days > 0 {
-		v := nowTime.Add(time.Duration(days) * 24 * time.Hour).Format(time.RFC3339Nano)
+	if req.ExpiresAt != nil {
+		if req.ExpiresInDays != nil {
+			httpwrap.WriteError(w, r, errInvalid("到期时间与有效天数只能指定一项"))
+			return
+		}
+		expiry, err := db.Expiry(*req.ExpiresAt)
+		if err != nil {
+			httpwrap.WriteError(w, r, asError(err))
+			return
+		}
+		v, ok := expiry.(string)
+		if !ok {
+			httpwrap.WriteError(w, r, errInvalid("请选择到期时间"))
+			return
+		}
 		expiresAt = &v
+	} else {
+		days := 7
+		if req.ExpiresInDays != nil {
+			days = *req.ExpiresInDays
+		}
+		if days < 0 {
+			httpwrap.WriteError(w, r, errInvalid("有效期不能为负数"))
+			return
+		}
+		if days > 0 {
+			v := nowTime.Add(time.Duration(days) * 24 * time.Hour).Format(time.RFC3339Nano)
+			expiresAt = &v
+		}
 	}
 	allowPreview := true
 	if req.AllowPreview != nil {
