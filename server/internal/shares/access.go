@@ -149,16 +149,24 @@ func sharingUser(ctx context.Context, q db.Reader, id string) (name, group strin
 }
 
 func (s *Service) loadPublicShare(r *http.Request) (*publicShareContext, *domain.APIError) {
+	return s.readPublicShare(r, s.database)
+}
+
+func (s *Service) readPublicShare(r *http.Request, q db.Reader) (*publicShareContext, *domain.APIError) {
 	ctx := r.Context()
-	sh, err := scanShare(s.database.QueryRow(ctx, "SELECT "+shareSelectColumns+" FROM shares WHERE token_hash=?", hashToken(r.PathValue("token"))))
+	query := "SELECT " + shareSelectColumns + " FROM shares WHERE token_hash=?"
+	if _, ok := q.(*db.Tx); ok && s.database.Dialect == db.DialectPostgres {
+		query += " FOR UPDATE"
+	}
+	sh, err := scanShare(q.QueryRow(ctx, query, hashToken(r.PathValue("token"))))
 	if err != nil {
 		return nil, asError(err)
 	}
-	st, err := db.Settings(ctx, s.database, s.cfg)
+	st, err := db.Settings(ctx, q, s.cfg)
 	if err != nil {
 		return nil, asError(err)
 	}
-	sc, ae := openShare(ctx, s.database, sh, st)
+	sc, ae := openShare(ctx, q, sh, st)
 	if ae != nil {
 		return nil, ae
 	}
@@ -171,7 +179,7 @@ func (s *Service) loadPublicShare(r *http.Request) (*publicShareContext, *domain
 			receipt = c.Value
 		}
 		if uid != sh.OwnerID {
-			paid, e := s.database.SharePurchased(ctx, sh.ID, uid, receipt)
+			paid, e := db.HasSharePurchase(ctx, q, sh.ID, uid, receipt)
 			if e != nil {
 				return nil, asError(e)
 			}
@@ -406,6 +414,14 @@ func (s *Service) showShare(w http.ResponseWriter, r *http.Request, sc *publicSh
 	if (!unlocked || sc.PaymentRequired) && n.ID != sc.Root.node.ID && sc.Rules[n.ID].allow == 0 {
 		httpwrap.WriteError(w, r, errForbidden("请先解锁分享"))
 		return
+	}
+	if sc.Share.Collection != "" && n.ID != sc.Share.ID {
+		name, err := collectionDownloadName(ctx, s.database, sc.Share, n)
+		if err != nil {
+			httpwrap.WriteError(w, r, asError(err))
+			return
+		}
+		n.DisplayName = name
 	}
 	data := map[string]any{"share_id": sc.Share.ID, "owner_name": sc.OwnerName, "expires_at": sc.Share.ExpiresAt, "locked": !unlocked,
 		"node_name": n.DisplayName, "node_kind": n.Kind, "file_type": n.FileType}
