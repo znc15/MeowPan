@@ -1,52 +1,85 @@
 import {
   useEffect,
-  useMemo,
+  useLayoutEffect,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 import { Icon } from './ui/Icon';
+import Pagination from './ui/Pagination';
 import { getFileMeta } from '../lib/format';
 import { useApp } from '../lib/store';
 import { browseFiles, folderPath } from '../lib/browse';
-import { formatApiErrorMessage } from '../lib/api';
+import { messages } from '../lib/i18n';
+import { formatError } from '../lib/i18n/errors';
 import type { NavKey } from '../lib/types';
 import { NewFolderDialog, NewMarkdownDialog } from '../features/FileCreateDialogs';
 import { triggerFilePicker } from '../features/upload';
 
 type QuickActionId = 'upload' | 'new-folder' | 'new-markdown' | 'toggle-theme';
 
-type PaletteItem =
-  | { kind: 'nav'; id: NavKey; icon: string; label: string; sub: string }
-  | {
-      kind: 'file';
-      id: string;
-      folder: boolean;
-      parent: string;
-      icon: string;
-      label: string;
-      sub: string;
-    }
-  | { kind: 'act'; act: QuickActionId; icon: string; label: string; sub: string; kbd?: string };
+type PaletteItem = { icon: string; label: string; sub: string } & (
+  | { kind: 'nav'; id: NavKey }
+  | { kind: 'file'; id: string; folder: boolean; parent: string }
+  | { kind: 'act'; id: QuickActionId; kbd?: string }
+);
+
+const pageSize = 6;
+const itemKey = (item: PaletteItem) => item.kind + '-' + item.id;
+const shortcut = (e: KeyboardEvent) => (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k';
 
 export default function CommandPalette() {
-  const { state, patch, toggleTheme, toast, openModal, goNav } = useApp();
-  const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState('');
-  const [activeIdx, setActiveIdx] = useState(0);
-  const inputRef = useRef<HTMLInputElement>(null);
-  const [results, setResults] = useState<{
-    query: string;
-    owner: string;
-    items: PaletteItem[];
-    error?: string;
-  }>();
-  const search = query.trim();
-  const owner = state.user.id ?? '';
-  const current = results?.owner === owner && results.query === search ? results : undefined;
+  const { state, set, closeMenu } = useApp();
 
   useEffect(() => {
-    if (!open) return;
+    if (state.overlay) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!shortcut(e) || e.isComposing || e.defaultPrevented) return;
+      if (document.querySelector('#modal-root:not(.hidden), dialog[open]')) return;
+      e.preventDefault();
+      if (e.repeat) return;
+      closeMenu();
+      set('activePopover', 'command');
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [state.overlay, set, closeMenu]);
+
+  return state.activePopover === 'command' ? <SearchDialog key={state.user.id} /> : null;
+}
+
+function SearchDialog() {
+  const { state, set, patch, toggleTheme, toast, openModal, goNav } = useApp();
+  const { locale } = state;
+  const { nav, sidebar } = messages[locale];
+  const en = locale === 'en-US';
+  const label = en ? 'Search files, pages or actions' : '搜索文件、页面或操作';
+  const clear = en ? 'Clear search' : '清除搜索';
+  const dialog = useRef<HTMLDialogElement>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const [query, setQuery] = useState('');
+  const [request, setRequest] = useState({ search: '', page: 1 });
+  const [activeKey, setActiveKey] = useState<string>();
+  const [results, setResults] = useState<{
+    request: typeof request;
+    items: PaletteItem[];
+    total: number;
+    page: number;
+    error?: string;
+  }>();
+  // A repeated query after a change must still wait for its own response.
+  const current = results?.request === request ? results : undefined;
+  const { search } = request;
+  const pages = search && current ? Math.ceil(current.total / pageSize) : 0;
+
+  useLayoutEffect(() => {
+    const el = dialog.current!;
+    el.showModal();
+    return () => el.close();
+  }, []);
+
+  useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
     const timer = window.setTimeout(
@@ -54,145 +87,149 @@ export default function CommandPalette() {
         const params = new URLSearchParams({
           scope: 'all',
           sort_by: 'recent',
-          limit: search ? '6' : '4',
+          limit: search ? String(pageSize) : '4',
         });
-        if (search) params.set('q', search);
+        if (search) {
+          params.set('q', search);
+          params.set('page', String(request.page));
+        }
         try {
           const { data, page } = await browseFiles(params, signal);
           if (signal.aborted) return;
           const items = data.map<PaletteItem>((f) => ({
             kind: 'file',
             id: f.id,
-            parent: f.parent_id,
+            parent: f.parent_id || 'root',
             folder: f.kind === 'folder',
             icon: f.kind === 'folder' ? 'folder' : getFileMeta(f.file_type).icon,
             label: f.display_name,
             sub: folderPath(f.parent_id, page)
-              .map((p) => p.name)
+              .map((p) => (p.id === 'root' ? nav.files : p.name))
               .join(' / '),
           }));
-          setResults({ query: search, owner, items });
+          setResults({
+            request,
+            items,
+            total: page.total,
+            page: Math.floor(page.offset / pageSize) + 1,
+          });
         } catch (error) {
           if (!signal.aborted)
-            setResults({ query: search, owner, items: [], error: formatApiErrorMessage(error) });
+            setResults({
+              request,
+              items: [],
+              total: 0,
+              page: request.page,
+              error: formatError(locale, error),
+            });
         }
       },
-      search ? 180 : 0,
+      search && request.page === 1 ? 180 : 0,
     );
     return () => {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [open, search, owner]);
+  }, [request, search, locale, nav.files]);
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (document.querySelector('#modal-root:not(.hidden)')) return;
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        setOpen((prev) => !prev);
-        setResults(undefined);
-        setQuery('');
-        setActiveIdx(0);
-        return;
-      }
-      if (e.key === 'Escape') {
-        setOpen(false);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
-
-  useEffect(() => {
-    if (open) inputRef.current?.focus();
-  }, [open]);
-
-  const pages = useMemo<Array<{ id: NavKey; icon: string; label: string; sub: string }>>(() => {
-    const list: Array<{ id: NavKey; icon: string; label: string; sub: string }> = [
-      { id: 'files', icon: 'hard-drive', label: '我的文件', sub: '切换页面' },
-      { id: 'images', icon: 'image', label: '图片', sub: '图片相册' },
-      { id: 'docs', icon: 'file-text', label: '文档', sub: '文档中心' },
-      { id: 'media', icon: 'film', label: '视频与音频', sub: '视频与音频' },
-    ];
-    list.push({ id: 'shares', icon: 'share-2', label: '我的分享', sub: '外链管理' });
-    if (state.features.offline_enabled) {
-      list.push({ id: 'tasks', icon: 'git-branch', label: '任务中心', sub: '离线下载任务' });
-    }
-    if (state.features.billing_enabled) {
-      list.push({ id: 'billing', icon: 'crown', label: '会员扩容', sub: '会员与容量扩容' });
-    }
-    list.push(
-      { id: 'trash', icon: 'trash-2', label: '回收站', sub: '还原或清理文件' },
-      {
-        id: 'profile',
-        icon: 'user-round',
-        label: '个人中心',
-        sub: '账号安全、API Token 与 WebDAV',
-      },
-      { id: 'settings', icon: 'sliders-horizontal', label: '设置', sub: '存储策略与外观' },
-    );
-    if (state.user.role === 'admin') {
-      list.push({
-        id: 'admin',
-        icon: 'shield',
-        label: '后台管理',
-        sub: '管理员视图',
-      });
-    }
-    return list;
-  }, [state.features.offline_enabled, state.features.billing_enabled, state.user.role]);
-
-  const quickActions = useMemo<
-    Array<{ act: QuickActionId; icon: string; label: string; sub: string; kbd?: string }>
-  >(
-    () => [
-      { act: 'upload', icon: 'upload', label: '上传文件', sub: '上传到当前目录' },
-      {
-        act: 'new-folder',
-        icon: 'folder-plus',
-        label: '新建文件夹',
-        sub: '在当前目录创建',
-        kbd: 'N',
-      },
-      {
-        act: 'new-markdown',
-        icon: 'file-plus-2',
-        label: '新建 Markdown 文档',
-        sub: '在当前目录创建',
-      },
-      { act: 'toggle-theme', icon: 'contrast', label: '切换明暗主题', sub: '切换浅色 / 深色外观' },
-    ],
-    [],
+  const destinations: PaletteItem[] = [];
+  const addPage = (id: NavKey, icon: string, sub: string) =>
+    destinations.push({ kind: 'nav', id, icon, label: nav[id], sub });
+  addPage('files', 'hard-drive', en ? 'Browse files' : '切换页面');
+  addPage('images', 'image', en ? 'Photo albums' : '图片相册');
+  addPage('docs', 'file-text', en ? 'Library' : '文档中心');
+  addPage('media', 'film', en ? 'Media library' : '媒体库');
+  addPage('shares', 'share-2', en ? 'Manage links' : '外链管理');
+  if (state.features.offline_enabled) addPage('tasks', 'git-branch', sidebar.offline);
+  if (state.features.billing_enabled)
+    addPage('billing', 'crown', en ? 'Plans and storage' : '会员与容量扩容');
+  addPage('trash', 'trash-2', en ? 'Restore or delete' : '还原或清理文件');
+  addPage(
+    'profile',
+    'user-round',
+    en ? 'Security, API tokens and WebDAV' : '账号安全、API Token 与 WebDAV',
   );
+  addPage('settings', 'sliders-horizontal', en ? 'Storage and appearance' : '存储策略与外观');
+  if (state.user.role === 'admin') addPage('admin', 'shield', en ? 'Administration' : '管理员视图');
 
-  const groups = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const matchedPages = pages.filter(
-      (p) => !q || p.label.toLowerCase().includes(q) || p.sub.toLowerCase().includes(q),
-    );
-    const matchedActs = quickActions
-      .filter((a) => !q || a.label.toLowerCase().includes(q) || a.sub.toLowerCase().includes(q))
-      .map<PaletteItem>((a) => ({ kind: 'act', ...a }));
-    return [
-      { title: '页面', items: matchedPages.map<PaletteItem>((p) => ({ kind: 'nav', ...p })) },
-      { title: q ? '文件' : '最近文件', items: current?.items ?? [] },
-      { title: '快捷操作', items: matchedActs },
-    ].filter((g) => g.items.length > 0);
-  }, [query, pages, quickActions, current]);
+  const actions: PaletteItem[] = [
+    { kind: 'act', id: 'upload', icon: 'upload', label: sidebar.upload, sub: sidebar.uploadHere },
+    {
+      kind: 'act',
+      id: 'new-folder',
+      icon: 'folder-plus',
+      label: sidebar.folder,
+      sub: sidebar.here,
+      kbd: state.nav === 'files' ? 'N' : undefined,
+    },
+    {
+      kind: 'act',
+      id: 'new-markdown',
+      icon: 'file-plus-2',
+      label: sidebar.markdown,
+      sub: sidebar.here,
+    },
+    {
+      kind: 'act',
+      id: 'toggle-theme',
+      icon: 'contrast',
+      label: en ? 'Toggle theme' : '切换明暗主题',
+      sub: en ? 'Light / dark' : '浅色 / 深色外观',
+    },
+  ];
 
-  const flatItems = useMemo(() => groups.flatMap((g) => g.items), [groups]);
-  const safeActiveIdx = flatItems.length === 0 ? 0 : Math.min(activeIdx, flatItems.length - 1);
-  useEffect(() => {
-    if (open)
-      document
-        .querySelector('[data-cmd-idx="' + safeActiveIdx + '"]')
-        ?.scrollIntoView({ block: 'nearest' });
-  }, [safeActiveIdx, open]);
+  const q = search.toLowerCase();
+  const matches = (item: PaletteItem) =>
+    !q || item.label.toLowerCase().includes(q) || item.sub.toLowerCase().includes(q);
+  const fileGroup = {
+    title: search ? (en ? 'Files' : '文件') : en ? 'Recent files' : '最近文件',
+    items: current?.items ?? [],
+  };
+  const localGroups = [
+    { title: en ? 'Pages' : '页面', items: destinations.filter(matches) },
+    { title: en ? 'Quick actions' : '快捷操作', items: actions.filter(matches) },
+  ];
+  const groups = (
+    request.page > 1
+      ? [fileGroup]
+      : search
+        ? [...localGroups, fileGroup]
+        : [localGroups[0], fileGroup, localGroups[1]]
+  ).filter((g) => g.items.length);
+  const items = groups.flatMap((g) => g.items);
+  const activeIdx = Math.max(
+    0,
+    items.findIndex((item) => itemKey(item) === activeKey),
+  );
+  const active = items[activeIdx];
 
-  const executeItem = (item: PaletteItem | undefined) => {
-    if (!item) return;
-    setOpen(false);
+  useLayoutEffect(() => {
+    if (!list.current) return;
+    if (!activeKey || activeIdx === 0) list.current.scrollTop = 0;
+    else list.current.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+  }, [activeKey, activeIdx, current, request]);
+
+  const changeQuery = (value: string) => {
+    setQuery(value);
+    if (value.trim() !== search) {
+      setActiveKey(undefined);
+      setRequest({ search: value.trim(), page: 1 });
+    }
+  };
+
+  const changePage = (page: number) => {
+    setActiveKey(undefined);
+    setRequest({ search, page });
+    input.current?.focus();
+  };
+
+  const close = () => {
+    dialog.current?.close();
+    set('activePopover', null);
+  };
+
+  const executeItem = (item: PaletteItem) => {
+    close();
     if (item.kind === 'nav') {
       goNav(item.id);
       return;
@@ -207,132 +244,202 @@ export default function CommandPalette() {
       });
       return;
     }
-    if (item.act === 'upload') {
+    if (item.id === 'upload') {
       triggerFilePicker();
       if (!document.getElementById('hidden-file-input')) {
-        toast('当前页面无法打开文件选择器', 'error');
+        toast(en ? 'File picker unavailable on this page' : '当前页面无法打开文件选择器', 'error');
       }
-    } else if (item.act === 'new-folder') {
+    } else if (item.id === 'new-folder') {
       openModal(<NewFolderDialog />);
-    } else if (item.act === 'new-markdown') {
+    } else if (item.id === 'new-markdown') {
       openModal(<NewMarkdownDialog />);
-    } else if (item.act === 'toggle-theme') {
+    } else if (item.id === 'toggle-theme') {
       toggleTheme();
     }
   };
 
   const handleInputKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
     if (e.nativeEvent.isComposing) return;
-    const count = flatItems.length;
-    if (e.key === 'ArrowDown') {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
-      if (count > 0) setActiveIdx((safeActiveIdx + 1) % count);
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      if (count > 0) setActiveIdx((safeActiveIdx - 1 + count) % count);
+      const step = e.key === 'ArrowDown' ? 1 : -1;
+      if (items.length)
+        setActiveKey(itemKey(items[(activeIdx + step + items.length) % items.length]));
     } else if (e.key === 'Enter') {
       e.preventDefault();
-      executeItem(flatItems[safeActiveIdx]);
+      if (active) executeItem(active);
+    } else if (current && pages > 1 && (e.key === 'PageDown' || e.key === 'PageUp')) {
+      e.preventDefault();
+      const next = current.page + (e.key === 'PageDown' ? 1 : -1);
+      if (next >= 1 && next <= pages) changePage(next);
     }
   };
 
-  if (!open) return null;
-
-  let runningIdx = -1;
-
+  let idx = 0;
   return (
-    <div
-      className="mp-backdrop-fade fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]"
-      role="dialog"
+    <dialog
+      ref={dialog}
+      id="command-palette"
       aria-modal="true"
-      aria-label="命令面板"
-      onClick={() => setOpen(false)}
+      className="md-dialog md-text mx-auto mb-auto mt-[6dvh] w-[calc(100%_-_24px)] max-w-lg overflow-hidden rounded-[var(--md-radius-sheet)] p-0 backdrop:bg-black/45 sm:mt-[14dvh]"
+      aria-label={en ? 'Command palette' : '命令面板'}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) close();
+      }}
+      onCancel={(e) => {
+        e.preventDefault();
+        close();
+      }}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.nativeEvent.isComposing) return;
+        if (e.key === 'Escape' || shortcut(e.nativeEvent)) {
+          e.preventDefault();
+          if (!e.repeat) close();
+        }
+      }}
     >
-      <div
-        className="md-dialog animate-dialog w-full max-w-lg overflow-hidden rounded-[20px]"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="p-3 sm:p-4">
-          <div className="relative flex items-center">
-            <Icon
-              name="search"
-              className="pointer-events-none absolute left-3.5 h-4 w-4 md-text-variant"
-            />
-            <input
-              ref={inputRef}
-              id="cmd-input"
-              type="text"
-              autoComplete="off"
-              aria-label="搜索文件、页面或快捷操作"
-              placeholder="搜索文件、页面或快捷操作..."
-              value={query}
-              onChange={(e) => {
-                setQuery(e.target.value);
-                setActiveIdx(0);
-              }}
-              onKeyDown={handleInputKeyDown}
-              className="md-container-high md-text h-11 w-full rounded-[12px] pl-10 pr-16 text-[13px]"
-            />
-            <kbd className="pointer-events-none absolute right-3 rounded-[6px] md-sheet px-1.5 py-0.5 font-mono text-[12px] md-text-variant">
-              ESC
-            </kbd>
-          </div>
-          <div id="cmd-results" className="mt-3 max-h-[55vh] space-y-1 overflow-y-auto pr-0.5">
-            {!current ? (
-              <div role="status" className="px-2 py-1 text-[12px] md-text-variant">
-                正在查找文件…
-              </div>
-            ) : null}
-            {current?.error && (
-              <div role="alert" className="mp-status-error rounded-lg px-2 py-1 text-[12px]">
-                {current.error}
-              </div>
+      <div className="flex max-h-[80dvh] flex-col p-3 sm:p-4">
+        <div className="relative flex shrink-0 items-center">
+          <Icon
+            name="search"
+            className="pointer-events-none absolute left-3.5 h-4 w-4 md-text-variant"
+          />
+          <input
+            ref={input}
+            id="cmd-input"
+            type="text"
+            autoComplete="off"
+            role="combobox"
+            aria-label={label}
+            aria-controls="cmd-results"
+            aria-expanded="true"
+            aria-autocomplete="list"
+            aria-activedescendant={active ? 'cmd-option-' + activeIdx : undefined}
+            placeholder={label}
+            value={query}
+            onChange={(e) => changeQuery(e.target.value)}
+            onKeyDown={handleInputKeyDown}
+            className={`md-container-high md-text md-ctrl h-11 min-w-0 flex-1 pl-10 text-[13px] ${query ? 'pr-[88px]' : 'pr-[52px]'}`}
+          />
+          <div className="absolute right-1 flex items-center">
+            {query && (
+              <button
+                type="button"
+                aria-label={clear}
+                title={clear}
+                className="md-btn-text md-ctrl-sm grid h-9 w-9 place-items-center"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  changeQuery('');
+                  input.current?.focus();
+                }}
+              >
+                <Icon name="x-circle" className="h-4 w-4" />
+              </button>
             )}
-            {flatItems.length === 0 && current && !current.error ? (
-              <div className="py-8 text-center text-[13px] md-text-variant">
-                未找到匹配的文件或指令
-              </div>
-            ) : (
-              groups.map((group) => (
-                <div key={group.title} className="space-y-1">
-                  <div className="px-2 pb-0.5 pt-1 text-[12px] font-semibold md-text-variant">
-                    {group.title}
-                  </div>
-                  {group.items.map((it) => {
-                    runningIdx += 1;
-                    const idx = runningIdx;
-                    return (
-                      <button
-                        key={`${it.kind}-${it.kind === 'nav' || it.kind === 'file' ? it.id : it.act}`}
-                        type="button"
-                        data-cmd-idx={idx}
-                        onClick={() => executeItem(it)}
-                        onMouseEnter={() => setActiveIdx(idx)}
-                        className={`flex w-full items-center justify-between gap-3 rounded-[10px] px-3 py-2.5 text-left text-[13px] transition-colors ${
-                          idx === safeActiveIdx
-                            ? 'bg-[var(--md-secondary-container)] text-[var(--md-on-secondary-container)] font-semibold'
-                            : 'md-text hover:bg-[var(--md-surface-container)]'
-                        }`}
-                      >
-                        <span className="flex min-w-0 items-center gap-2.5">
-                          <Icon name={it.icon} className="h-4 w-4 shrink-0" />
-                          <span className="truncate">{it.label}</span>
-                        </span>
-                        <span
-                          title={it.sub}
-                          className="max-w-[45%] shrink-0 truncate text-[12px] opacity-75"
-                        >
-                          {'kbd' in it && it.kbd ? it.kbd : it.sub}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              ))
-            )}
+            <button
+              type="button"
+              aria-label={en ? 'Close' : '关闭'}
+              onClick={close}
+              className="md-btn-text md-ctrl-sm grid h-9 w-11 place-items-center text-[12px]"
+            >
+              <span className="hidden sm:inline">Esc</span>
+              <span className="sm:hidden">{en ? 'Close' : '关闭'}</span>
+            </button>
           </div>
         </div>
+        <div
+          ref={list}
+          id="cmd-results"
+          role="listbox"
+          aria-label={en ? 'Results' : '搜索结果'}
+          aria-busy={!current}
+          className="mt-3 max-h-[55dvh] space-y-1 overflow-y-auto overscroll-contain pr-0.5"
+        >
+          {groups.map((group) => (
+            <div key={group.title} role="group" aria-label={group.title} className="space-y-1">
+              <div
+                aria-hidden="true"
+                className="px-2 pb-0.5 pt-1 text-[12px] font-semibold md-text-variant"
+              >
+                {group.title}
+                {group === fileGroup && search && current && (
+                  <span className="ml-2 tabular-nums">{current.total}</span>
+                )}
+              </div>
+              {group.items.map((item) => {
+                const index = idx++;
+                const selected = index === activeIdx;
+                return (
+                  <button
+                    key={itemKey(item)}
+                    id={'cmd-option-' + index}
+                    type="button"
+                    role="option"
+                    tabIndex={-1}
+                    data-cmd-idx={index}
+                    aria-selected={selected}
+                    onClick={() => executeItem(item)}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onPointerMove={(e) => {
+                      if (e.pointerType === 'mouse' && !selected) setActiveKey(itemKey(item));
+                    }}
+                    className={`flex w-full items-center gap-2.5 rounded-[var(--md-radius-inner)] px-3 py-2.5 text-left text-[13px] ${
+                      selected
+                        ? 'bg-[var(--md-secondary-container)] text-[var(--md-on-secondary-container)] font-semibold'
+                        : 'md-text'
+                    }`}
+                  >
+                    <Icon name={item.icon} className="h-4 w-4 shrink-0" />
+                    <span
+                      className={`flex min-w-0 flex-1 ${item.kind === 'file' ? 'flex-col' : 'items-center justify-between gap-2'}`}
+                    >
+                      <span title={item.label} className="truncate">
+                        {item.label}
+                      </span>
+                      <span
+                        title={item.sub}
+                        className={`truncate text-[12px] font-normal opacity-80 ${item.kind !== 'file' ? 'max-w-[45%]' : ''}`}
+                      >
+                        {item.kind === 'act' && item.kbd ? item.kbd : item.sub}
+                      </span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+        </div>
+        {!current ? (
+          <div role="status" className="px-2 py-3 text-[13px] md-text-variant">
+            {en ? 'Searching files…' : '正在查找文件…'}
+          </div>
+        ) : current.error ? (
+          <div
+            role="alert"
+            className="mp-status-error flex items-center justify-between gap-2 rounded-lg px-3 py-1 text-[13px]"
+          >
+            <span className="break-words min-w-0">{current.error}</span>
+            <button
+              type="button"
+              className="shrink-0 p-2 font-semibold"
+              onClick={() => changePage(request.page)}
+            >
+              {en ? 'Retry' : '重试'}
+            </button>
+          </div>
+        ) : !items.length ? (
+          <div role="status" className="py-8 text-center text-[13px] md-text-variant">
+            {en ? 'No matching files, pages or actions' : '没有匹配的文件、页面或操作'}
+          </div>
+        ) : null}
+        {current && pages > 1 && (
+          <div className="mp-hairline-t -mb-2 mt-2 shrink-0">
+            <Pagination page={current.page} pages={pages} onChange={changePage} />
+          </div>
+        )}
       </div>
-    </div>
+    </dialog>
   );
 }

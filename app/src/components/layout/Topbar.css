@@ -1,3 +1,17 @@
+#search-input::-webkit-search-cancel-button {
+  display: none;
+}
+
+#search-filter-menu {
+  transition: none;
+}
+
+#search-filter-menu .md-chip {
+  min-height: 36px;
+  padding-inline: 4px;
+  line-height: 1.3;
+}
+
 #policy-dropdown-menu {
   max-height: min(28rem, calc(100dvh - 80px));
   border-radius: calc(var(--md-radius-inner) + 6px);
