@@ -110,7 +110,7 @@ export async function checkCollections({ page, db, uid, click, count }) {
     await page.$eval('.mp-pagination [aria-current="page"]', (el) => el.textContent),
     '50',
   );
-  await click('input[aria-label="选择 月报-00502.md"]');
+  await click('input[aria-label="选择 月报-00502.md"]:enabled');
   await page.type('[aria-label="搜索回收站"]', '00503');
   await count('共 1 项');
   assert.equal(await page.$('#empty-trash-btn'), null);
@@ -118,7 +118,7 @@ export async function checkCollections({ page, db, uid, click, count }) {
   await click('[data-restore-trash="report-00503"]');
   await count('共 0 项');
   await page.waitForSelector('#main-content ::-p-text(没有匹配的项目)');
-  await click('button[aria-label="清除搜索"]');
+  await click('button[aria-label="清除搜索"]:enabled');
   await count('共 497 项');
   assert(requests.every((q) => Number(q.get('page')) > 0 && q.get('limit') === '10'));
   console.log(

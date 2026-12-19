@@ -142,6 +142,8 @@ export interface UserProfile {
 export interface Transfer {
   id: string;
   uploadId?: string;
+  archiveIds?: string[];
+  browserSave?: boolean;
   name: string;
   size: number;
   confirmedBytes?: number;
@@ -150,6 +152,7 @@ export interface Transfer {
   status:
     | 'queued'
     | 'uploading'
+    | 'downloading'
     | 'completing'
     | 'paused'
     | 'waiting'

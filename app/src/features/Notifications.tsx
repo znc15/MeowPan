@@ -58,7 +58,7 @@ function NotificationButton() {
   const {
     state: { locale, transfers, backendJobs },
   } = useApp();
-  const uploads = transfers.filter((t) => t.status === 'done').length;
+  const uploads = transfers.filter((t) => !t.archiveIds && t.status === 'done').length;
   const tasks = backendJobs.filter(
     (j) => j.kind === 'offline_download' && (j.status === 'succeeded' || j.status === 'failed'),
   ).length;

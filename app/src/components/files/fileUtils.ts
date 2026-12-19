@@ -1,3 +1,4 @@
+import { downloadArchive } from '../../features/download';
 import { useCallback, useMemo } from 'react';
 import { api, formatApiErrorMessage } from '../../lib/api';
 import { useApp } from '../../lib/store';
@@ -141,26 +142,22 @@ export function useFileActions() {
     [state.files, refreshFiles, refreshUser, set, toast],
   );
 
-  const downloadItems = useCallback(
-    (ids: string[]) => {
-      if (ids.length === 0) return;
-      const files = ids
-        .map((id) => state.files.find((f) => f.id === id))
-        .filter((f): f is FileItem => Boolean(f));
-      const downloadable = files.filter((f) => f.type !== 'folder');
-      downloadable.forEach((f) => triggerDownload(f.id));
-      if (downloadable.length > 0) {
-        toast(`已开始下载 ${downloadable.length} 个文件`);
-      }
-      if (files.length > downloadable.length) {
-        toast('文件夹暂不支持直接下载，请进入目录选择文件', 'info');
-      }
+  const downloadZip = useCallback(
+    (items: FileItem[]) => {
+      if (!state.features.download_enabled || !items.length) return;
+      const name = items.length === 1 ? items[0].name + '.zip' : 'MeowPan.zip';
+      void downloadArchive(
+        items.map((item) => item.id),
+        name,
+        set,
+        en,
+      );
     },
-    [state.files, toast],
+    [state.features.download_enabled, set, en],
   );
 
   return useMemo(
-    () => ({ toggleStar, trashItems, copyItems, downloadItems }),
-    [toggleStar, trashItems, copyItems, downloadItems],
+    () => ({ toggleStar, trashItems, copyItems, downloadZip }),
+    [toggleStar, trashItems, copyItems, downloadZip],
   );
 }

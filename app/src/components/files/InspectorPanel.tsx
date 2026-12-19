@@ -22,7 +22,7 @@ import { messages, type Locale } from '../../lib/i18n';
 import { formatBytes, getFileMeta } from '../../lib/format';
 import { FOLDER_COLORS, FOLDER_EMOJIS } from '../../lib/fixtures';
 import { Icon } from '../ui/Icon';
-import { getFolderVisual } from './fileUtils';
+import { getFolderVisual, useFileActions } from './fileUtils';
 import { FileImagePreview, PreviewDialog, RenameDialog, ShareDialog } from './FileDialogs';
 import './inspector-panel.css';
 
@@ -87,6 +87,7 @@ async function copyText(value: string): Promise<boolean> {
 }
 
 export default function InspectorPanel() {
+  const { downloadZip } = useFileActions();
   const { state, set, toast, openModal, refreshFiles } = useApp();
   const isWide = useIsWide();
   const en = state.locale === 'en-US';
@@ -507,6 +508,12 @@ export default function InspectorPanel() {
               {en ? 'Preview' : '预览'}
             </button>
           )
+        )}
+        {folder && state.features.download_enabled && (
+          <button type="button" data-download-folder={item.id} onClick={() => downloadZip([item])}>
+            <Icon name="download-cloud" />
+            {en ? 'Download ZIP' : '打包下载'}
+          </button>
         )}
         {!folder && state.features.download_enabled && (
           <a href={api.files.downloadUrl(item.id)} download={item.name}>

@@ -926,10 +926,11 @@ export const api = {
   },
 
   files: {
-    downloadArchive: (node_ids: string[], filename = 'MeowPan.zip') =>
+    downloadArchive: (node_ids: string[], filename = 'MeowPan.zip', signal?: AbortSignal) =>
       requestRaw<Response>('/api/v1/files/archive', {
         method: 'POST',
         body: { node_ids, filename },
+        signal,
         stream: true,
       }),
     saveContent: (id: string, content: string, version?: number) =>

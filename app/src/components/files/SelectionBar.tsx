@@ -4,13 +4,13 @@ import { api, formatApiErrorMessage } from '../../lib/api';
 import { useApp } from '../../lib/store';
 import { Icon } from '../ui/Icon';
 import { MoveDialog, ShareDialog } from './FileDialogs';
-import { useFileActions } from './fileUtils';
+import { triggerDownload, useFileActions } from './fileUtils';
 import { ArchiveDialog, isZip } from '../../features/FileApps';
 import './selection-bar.css';
 
 export default function SelectionBar() {
   const { state, set, toast, openModal, refreshFiles } = useApp();
-  const { trashItems, copyItems, downloadItems } = useFileActions();
+  const { trashItems, copyItems, downloadZip } = useFileActions();
   const [busy, setBusy] = useState(false);
   const count = state.selectedIds.size;
   const visible = count > 0;
@@ -31,38 +31,9 @@ export default function SelectionBar() {
   const ids = Array.from(state.selectedIds);
   const selected = state.files.filter((file) => state.selectedIds.has(file.id));
 
-  async function archive() {
-    setBusy(true);
-    try {
-      const filename = 'MeowPan.zip';
-      const picker = (
-        window as Window & {
-          showSaveFilePicker?: (options: {
-            suggestedName: string;
-          }) => Promise<{ createWritable: () => Promise<WritableStream<Uint8Array>> }>;
-        }
-      ).showSaveFilePicker;
-      const destination = picker
-        ? await picker.call(window, { suggestedName: filename })
-        : undefined;
-      const response = await api.files.downloadArchive(ids, filename);
-      if (destination && response.body)
-        await response.body.pipeTo(await destination.createWritable());
-      else {
-        const href = URL.createObjectURL(await response.blob());
-        const a = document.createElement('a');
-        a.href = href;
-        a.download = filename;
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(href), 60000);
-      }
-    } catch (e) {
-      if (!(e instanceof DOMException && e.name === 'AbortError'))
-        toast(formatApiErrorMessage(e), 'error');
-    } finally {
-      setBusy(false);
-    }
-  }
+  const hasFolder = selected.some((f) => f.type === 'folder');
+  const pack = hasFolder || selected.length > 1;
+  const zipLabel = en ? 'Download ZIP' : '打包下载';
   const anyUnstarred = selected.some((file) => !file.starred);
   const handleStar = async () => {
     if (busy) return;
@@ -127,15 +98,17 @@ export default function SelectionBar() {
         <span id="selection-count" aria-live="polite" className="tabular-nums">
           {en ? `${count} selected` : `已选 ${count} 项`}
         </span>
-        <button
-          id="batch-download-btn"
-          type="button"
-          disabled={busy || !state.features.download_enabled}
-          onClick={() => downloadItems(ids)}
-        >
-          <Icon name="download" className="h-3.5 w-3.5" />
-          {en ? 'Download' : '下载'}
-        </button>
+        {state.features.download_enabled && (
+          <button
+            id="batch-download-btn"
+            type="button"
+            disabled={busy || selected.length !== count}
+            onClick={() => (pack ? downloadZip(selected) : triggerDownload(ids[0]))}
+          >
+            <Icon name="download" className="h-3.5 w-3.5" />
+            {pack ? zipLabel : en ? 'Download' : '下载'}
+          </button>
+        )}
         <button id="batch-move-btn" type="button" disabled={busy} onClick={handleMove}>
           <Icon name="folder-input" className="h-3.5 w-3.5" />
           {en ? 'Move' : '移动'}
@@ -186,18 +159,17 @@ export default function SelectionBar() {
               </button>
             </>
           )}
-          {state.features.download_enabled && (
+          {state.features.download_enabled && !hasFolder && (
             <button
               type="button"
               id="batch-archive-btn"
-              disabled={busy}
-              onClick={() => void archive()}
+              disabled={busy || selected.length !== count}
+              onClick={() => (pack ? ids.forEach(triggerDownload) : downloadZip(selected))}
             >
               <Icon name="download-cloud" className="h-4 w-4" />
-              {en ? 'Download ZIP' : '打包下载'}
+              {pack ? (en ? 'Download separately' : '分别下载') : zipLabel}
             </button>
           )}
-
           <button
             id="batch-star-btn"
             type="button"

@@ -1,6 +1,7 @@
 // Run from app/ with Vite on localhost:5183. The API and database are private to this run.
 import assert from 'node:assert/strict';
 import { checkCollections } from './collections.mjs';
+import { checkDownload } from './archive.mjs';
 import { spawn, execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -286,6 +287,7 @@ try {
     sub,
   );
   await checkCollections({ page, db, uid, click, count });
+  await checkDownload({ page, click });
   assert.deepEqual(errors, []);
   console.log(
     'Passed: 10,000 files, current-page refresh, selection, locate, filters, palette, move, trash undo and mobile layout.',

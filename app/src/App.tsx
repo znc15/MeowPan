@@ -5,6 +5,7 @@ import { installShotHook } from './lib/shot';
 import { installMaterialRipple } from './lib/motion';
 import { AdminGate, AdminSkeleton } from './pages/admin/AdminGate';
 import { useUploadQueue } from './features/upload';
+import { abortArchives } from './features/download';
 
 const Workspace = lazy(() => import('./Workspace'));
 const HomeOverlay = lazy(() => import('./overlays/HomeOverlay'));
@@ -18,6 +19,7 @@ const AdminShell = lazy(() => import('./pages/admin/AdminShell'));
 function Shell() {
   const { state, patch, set } = useApp();
   const { startUploads } = useUploadQueue();
+  useEffect(() => abortArchives, [state.user.id]);
   useEffect(() => {
     document.body.dataset.ready = '1';
   }, []);

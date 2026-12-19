@@ -102,7 +102,11 @@ export default function Topbar() {
   const policyButton = useRef<HTMLButtonElement>(null);
   const policyOpen = state.activePopover === 'policy';
   const activeTransferCount = state.transfers.filter(
-    (t) => t.status === 'queued' || t.status === 'uploading',
+    (t) =>
+      t.status === 'queued' ||
+      t.status === 'uploading' ||
+      t.status === 'downloading' ||
+      t.status === 'completing',
   ).length;
   const isAdmin = state.user.role === 'admin';
 

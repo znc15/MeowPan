@@ -702,8 +702,11 @@ export function MoveDialog({ ids }: { ids: string[] }) {
 }
 
 export function useFileContextMenu() {
-  const { set, patch, openMenu, openModal, goNav } = useApp();
-  const { trashItems, copyItems } = useFileActions();
+  const { state, set, patch, openMenu, openModal, goNav } = useApp();
+  const canDownload = state.features.download_enabled;
+  const canLink = canDownload && state.features.public_share_enabled !== false;
+  const en = state.locale === 'en-US';
+  const { trashItems, copyItems, downloadZip } = useFileActions();
 
   return useCallback(
     (file: FileItem, x: number, y: number) => {
@@ -726,13 +729,16 @@ export function useFileContextMenu() {
         });
         items.push({
           icon: 'link-2',
-          label: '获取直链',
+          label: canLink ? '获取直链' : en ? 'Manage links' : '管理直链',
           onClick: () => openModal(<DirectLinks file={file} />),
         });
+      }
+      if (canDownload) {
+        const folder = file.type === 'folder';
         items.push({
           icon: 'download',
-          label: '下载',
-          onClick: () => triggerDownload(file.id),
+          label: folder ? (en ? 'Download ZIP' : '打包下载') : '下载',
+          onClick: () => (folder ? downloadZip([file]) : triggerDownload(file.id)),
         });
       }
       items.push(
@@ -768,6 +774,18 @@ export function useFileContextMenu() {
       });
       openMenu(x, y, items);
     },
-    [set, patch, openMenu, openModal, goNav, copyItems, trashItems],
+    [
+      set,
+      patch,
+      openMenu,
+      openModal,
+      goNav,
+      copyItems,
+      trashItems,
+      downloadZip,
+      canDownload,
+      canLink,
+      en,
+    ],
   );
 }

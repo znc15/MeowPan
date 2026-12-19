@@ -1,3 +1,4 @@
+import { cancelArchive, downloadArchive } from '../../features/download';
 import { useEffect, useRef, useState } from 'react';
 import { Pause, Play, RotateCcw, Trash2, X, type LucideIcon } from 'lucide-react';
 import { Icon } from '../ui/Icon';
@@ -23,6 +24,7 @@ const zh = {
   status: {
     queued: '排队中',
     uploading: '上传中',
+    downloading: '下载中',
     completing: '正在合并',
     paused: '已暂停',
     waiting: '等待网络',
@@ -38,7 +40,7 @@ const zh = {
   clear: '取消并清空传输队列',
   close: '关闭传输队列',
   cancelAll: '取消全部',
-  empty: '暂无上传任务',
+  empty: '暂无传输任务',
   autoResume: '联网后自动续传',
   autoCancel: '联网后取消上传',
   cancel: '取消上传',
@@ -57,6 +59,7 @@ const en: typeof zh = {
   status: {
     queued: 'Queued',
     uploading: 'Uploading',
+    downloading: 'Downloading',
     completing: 'Finalizing',
     paused: 'Paused',
     waiting: 'Offline',
@@ -65,14 +68,14 @@ const en: typeof zh = {
     failed: 'Failed',
     canceled: 'Canceled',
   },
-  active: 'Uploading',
+  active: 'Transferring',
   done: 'Completed',
   expand: 'Expand transfer queue',
   collapse: 'Collapse transfer queue',
   clear: 'Cancel and clear all transfers',
   close: 'Close transfer queue',
   cancelAll: 'Cancel all',
-  empty: 'No uploads in the queue',
+  empty: 'No transfers in the queue',
   autoResume: 'Resumes when online',
   autoCancel: 'Cancels when online',
   cancel: 'Cancel upload',
@@ -121,13 +124,21 @@ function queueSummary(transfers: Transfer[], labels: typeof zh, queue: string) {
   let active = 0;
   let done = 0;
   let canceled = 0;
+  let archiveFailures = 0;
   for (const t of transfers) {
     if (canPause(t)) pausable.push(t.id);
     if (t.status === 'paused') paused.push(t.id);
-    else if (t.status === 'failed') failed.push(t.id);
-    else if (t.status === 'done') done++;
+    else if (t.status === 'failed') {
+      if (t.archiveIds) archiveFailures++;
+      else failed.push(t.id);
+    } else if (t.status === 'done') done++;
     else if (t.status === 'canceled') canceled++;
-    else if (t.status === 'queued' || t.status === 'uploading' || t.status === 'completing')
+    else if (
+      t.status === 'queued' ||
+      t.status === 'uploading' ||
+      t.status === 'downloading' ||
+      t.status === 'completing'
+    )
       active++;
   }
   const total = transfers.length;
@@ -135,7 +146,7 @@ function queueSummary(transfers: Transfer[], labels: typeof zh, queue: string) {
   let title = queue;
   if (active) title = labels.active;
   else if (pending) {
-    if (failed.length === pending) title = labels.status.failed;
+    if (failed.length + archiveFailures === pending) title = labels.status.failed;
     else if (paused.length === pending) title = labels.status.paused;
     else if (pausable.length === pending) title = labels.status.waiting;
   } else if (done && done === total) title = labels.done;
@@ -207,6 +218,8 @@ export default function TransferWidget() {
   const queuePage = usePagination(state.transfers, 5, state.transfers[0]?.id);
   const prevIdsRef = useRef<Set<string>>(new Set());
   useEffect(watchUploadConnection, []);
+  const dismiss = (t: Transfer) =>
+    t.archiveIds ? cancelArchive(t.id, set, true) : dismissTransfer(t.id);
 
   useEffect(() => {
     const prev = prevIdsRef.current;
@@ -222,6 +235,7 @@ export default function TransferWidget() {
 
   const isEmpty = state.transfers.length === 0;
   const multiple = state.transfers.length > 1;
+  const hasArchives = state.transfers.some((t) => t.archiveIds);
   const english = state.locale === 'en-US';
   const labels = english ? en : zh;
   const queue = messages[state.locale].topbar.transfers;
@@ -274,7 +288,7 @@ export default function TransferWidget() {
               aria-label={closeLabel}
               title={closeLabel}
               onClick={() => {
-                state.transfers.forEach((t) => dismissTransfer(t.id));
+                state.transfers.forEach(dismiss);
                 if (!pending) set('transferForceVisible', false);
               }}
             >
@@ -287,17 +301,21 @@ export default function TransferWidget() {
         <div className="mp-transfer-tools">
           {pausable.length > 0 && (
             <button type="button" onClick={() => pauseUploads(pausable)}>
-              {labels.pauseAll}
+              {hasArchives ? (english ? 'Pause uploads' : '暂停全部上传') : labels.pauseAll}
             </button>
           )}
           {paused.length > 0 && (
             <button type="button" onClick={() => resumeUploads(paused)}>
-              {labels.resumeAll}
+              {hasArchives ? (english ? 'Resume uploads' : '继续全部上传') : labels.resumeAll}
             </button>
           )}
           {failed.length > 0 && (
             <button type="button" onClick={() => retryUploads(failed)}>
-              {labels.retryFailed}
+              {hasArchives
+                ? english
+                  ? 'Retry failed uploads'
+                  : '重试失败上传'
+                : labels.retryFailed}
             </button>
           )}
           {hasDone && (
@@ -357,7 +375,11 @@ export default function TransferWidget() {
                             : ' mp-status-info'
                     }`}
                   >
-                    {labels.status[t.status]}
+                    {isDone && t.browserSave
+                      ? english
+                        ? 'Sent to browser'
+                        : '已交给浏览器'
+                      : labels.status[t.status]}
                   </span>
                   <div className="flex shrink-0">
                     {canPause(t) && (
@@ -379,9 +401,21 @@ export default function TransferWidget() {
                     {isFailed && (
                       <Action
                         name={t.name}
-                        label={t.cancelPending ? labels.retryCancel : labels.retry}
+                        label={
+                          t.archiveIds
+                            ? english
+                              ? 'Retry download'
+                              : '重试下载'
+                            : t.cancelPending
+                              ? labels.retryCancel
+                              : labels.retry
+                        }
                         icon={RotateCcw}
-                        onClick={() => retryUpload(t.id)}
+                        onClick={() =>
+                          t.archiveIds
+                            ? void downloadArchive(t.archiveIds, t.name, set, english, t.id)
+                            : retryUpload(t.id)
+                        }
                       />
                     )}
                     {isDone || isFailed
@@ -390,50 +424,75 @@ export default function TransferWidget() {
                             name={t.name}
                             label={labels.remove}
                             icon={isDone ? X : Trash2}
-                            onClick={() => dismissTransfer(t.id)}
+                            onClick={() => dismiss(t)}
                           />
                         )
                       : !t.cancelPending && (
                           <Action
                             name={t.name}
-                            label={labels.cancel}
+                            label={
+                              t.archiveIds
+                                ? english
+                                  ? 'Cancel download'
+                                  : '取消下载'
+                                : labels.cancel
+                            }
                             icon={X}
-                            onClick={() => cancelUpload(t.id)}
+                            onClick={() =>
+                              t.archiveIds ? cancelArchive(t.id, set) : cancelUpload(t.id)
+                            }
                           />
                         )}
                   </div>
                 </div>
-                <div
-                  className="md-container-high mt-2 h-1.5 w-full overflow-hidden rounded-full"
-                  role="progressbar"
-                  aria-label={t.name}
-                  aria-valuenow={t.progress}
-                >
-                  <div
-                    className="h-full rounded-full"
-                    style={{
-                      width: `${Math.min(100, Math.max(0, t.progress))}%`,
-                      backgroundColor: isDone
-                        ? 'var(--rx-green-9)'
-                        : t.status === 'failed'
-                          ? 'var(--rx-red-9)'
-                          : 'var(--md-primary)',
-                    }}
-                  />
-                </div>
-                <div className="mt-1.5 flex items-center justify-between gap-2 text-[12px] md-text-variant">
-                  <span className="tabular-nums flex flex-wrap gap-x-3 gap-y-1">
-                    <span className="whitespace-nowrap">
-                      {formatSize(t.confirmedBytes ?? 0)} / {formatSize(t.size)}
-                    </span>
-                    {!state.transferMinimized && t.rate && t.rate.speedBps > 0 && remaining > 0 && (
-                      <LiveRate rate={t.rate} remaining={remaining} english={english} />
-                    )}
-                  </span>
-                  <span className="tabular-nums shrink-0 font-mono font-semibold">
-                    {isDone ? '100%' : `${Math.round(t.progress)}%`}
-                  </span>
-                </div>
+                {t.archiveIds ? (
+                  <div className="mt-1 flex items-center gap-2 text-[12px] tabular-nums md-text-variant">
+                    <Icon name="download-cloud" className="h-4 w-4" />
+                    {!t.confirmedBytes && !isFailed
+                      ? english
+                        ? 'Preparing ZIP…'
+                        : '正在打包…'
+                      : formatSize(t.confirmedBytes ?? 0)}
+                    {t.rate && <span>{formatSize(t.rate.speedBps)}/s</span>}
+                  </div>
+                ) : (
+                  <>
+                    <div
+                      className="md-container-high mt-2 h-1.5 w-full overflow-hidden rounded-full"
+                      role="progressbar"
+                      aria-label={t.name}
+                      aria-valuenow={t.progress}
+                    >
+                      <div
+                        className="h-full rounded-full"
+                        style={{
+                          width: `${Math.min(100, Math.max(0, t.progress))}%`,
+                          backgroundColor: isDone
+                            ? 'var(--rx-green-9)'
+                            : t.status === 'failed'
+                              ? 'var(--rx-red-9)'
+                              : 'var(--md-primary)',
+                        }}
+                      />
+                    </div>
+                    <div className="mt-1.5 flex items-center justify-between gap-2 text-[12px] md-text-variant">
+                      <span className="tabular-nums flex flex-wrap gap-x-3 gap-y-1">
+                        <span className="whitespace-nowrap">
+                          {formatSize(t.confirmedBytes ?? 0)} / {formatSize(t.size)}
+                        </span>
+                        {!state.transferMinimized &&
+                          t.rate &&
+                          t.rate.speedBps > 0 &&
+                          remaining > 0 && (
+                            <LiveRate rate={t.rate} remaining={remaining} english={english} />
+                          )}
+                      </span>
+                      <span className="tabular-nums shrink-0 font-mono font-semibold">
+                        {isDone ? '100%' : `${Math.round(t.progress)}%`}
+                      </span>
+                    </div>
+                  </>
+                )}
                 {message ? (
                   <div className="mt-1.5 flex items-center justify-between gap-2">
                     <span

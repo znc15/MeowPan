@@ -33,7 +33,7 @@ type CustomStyle = CSSProperties & { '--i'?: number };
 
 export default function FilesWorkspace() {
   const { state, set, patch, openModal, refreshFiles } = useApp();
-  const { toggleStar } = useFileActions();
+  const { toggleStar, downloadZip } = useFileActions();
   const openFileMenu = useFileContextMenu();
   const files = state.files;
   const selection = usePageSelection();
@@ -480,20 +480,22 @@ export default function FilesWorkspace() {
                         >
                           <Icon name="share-2" className="h-3.5 w-3.5" />
                         </button>
-                        <button
-                          type="button"
-                          data-action="download"
-                          data-id={f.id}
-                          title={download}
-                          aria-label={`${download} ${f.name}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            triggerDownload(f.id);
-                          }}
-                          className="md-btn-text flex h-7 w-7 items-center justify-center rounded-[7px]"
-                        >
-                          <Icon name="download" className="h-3.5 w-3.5" />
-                        </button>
+                        {state.features.download_enabled && (
+                          <button
+                            type="button"
+                            data-action="download"
+                            data-id={f.id}
+                            title={download}
+                            aria-label={`${download} ${f.name}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              triggerDownload(f.id);
+                            }}
+                            className="md-btn-text flex h-7 w-7 items-center justify-center rounded-[7px]"
+                          >
+                            <Icon name="download" className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                       </div>
                     </div>
 
@@ -777,16 +779,17 @@ export default function FilesWorkspace() {
                         className={`h-4 w-4 ${f.starred ? 'fill-[var(--rx-amber-9)] text-[var(--rx-amber-11)]' : ''}`}
                       />
                     </button>
-                    {f.type !== 'folder' ? (
+                    {state.features.download_enabled ? (
                       <button
                         type="button"
                         data-action="download"
                         data-id={f.id}
-                        title={download}
-                        aria-label={`${download} ${f.name}`}
+                        title={f.type === 'folder' ? (en ? 'Download ZIP' : '打包下载') : download}
+                        aria-label={`${f.type === 'folder' ? (en ? 'Download ZIP' : '打包下载') : download} ${f.name}`}
                         onClick={(e) => {
                           e.stopPropagation();
-                          triggerDownload(f.id);
+                          if (f.type === 'folder') downloadZip([f]);
+                          else triggerDownload(f.id);
                         }}
                         className="md-btn-text flex h-8 w-8 items-center justify-center rounded-[8px]"
                       >
