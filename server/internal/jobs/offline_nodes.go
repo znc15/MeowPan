@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -20,6 +21,10 @@ import (
 )
 
 const legacyAria = "legacy-aria2"
+
+// Legacy RPC changes are saved in system_settings, not offline_nodes.
+const ariaSettingsTime = `(SELECT COALESCE(MAX(updated_at),'') FROM system_settings
+ WHERE key IN ('aria2_enabled','aria2_rpc_url','secret:aria2'))`
 
 type nodeConfig struct {
 	Name      string   `json:"name"`
@@ -36,11 +41,13 @@ type nodeConfig struct {
 
 type taskNode struct {
 	nodeConfig
-	ID         string `json:"id"`
-	Configured bool   `json:"secret_configured"`
-	Checked    string `json:"checked_at,omitempty"`
-	Health     string `json:"health"`
-	secret     string
+	ID            string `json:"id"`
+	Configured    bool   `json:"secret_configured"`
+	Checked       string `json:"checked_at,omitempty"`
+	Health        string `json:"health"`
+	secret        string
+	updatedAt     string
+	ariaUpdatedAt string
 }
 
 func invalidOffline(msg string) error {
@@ -62,11 +69,16 @@ func (n taskNode) online() string {
 	if !ok || time.Since(t) > 3*time.Minute {
 		return "unknown"
 	}
+	// Settings and probes can share a clock tick. Only trust a later check.
+	if changed, ok := parseTimeStr(n.ariaUpdatedAt); ok && !t.After(changed) {
+		return "unknown"
+	}
 	return n.Health
 }
 
 func (r *Runner) taskNodes(ctx context.Context, st db.SiteSettings) ([]taskNode, error) {
-	rows, e := r.db.Query(ctx, "SELECT id,config_json,credential,checked_at,health FROM offline_nodes ORDER BY id")
+	rows, e := r.db.Query(ctx, `SELECT id,config_json,credential,checked_at,health,updated_at,
+ CASE WHEN id=? THEN `+ariaSettingsTime+` ELSE '' END FROM offline_nodes ORDER BY id`, legacyAria)
 	if e != nil {
 		return nil, e
 	}
@@ -75,7 +87,7 @@ func (r *Runner) taskNodes(ctx context.Context, st db.SiteSettings) ([]taskNode,
 	for rows.Next() {
 		var n taskNode
 		var raw string
-		if e = rows.Scan(&n.ID, &raw, &n.secret, &n.Checked, &n.Health); e != nil {
+		if e = rows.Scan(&n.ID, &raw, &n.secret, &n.Checked, &n.Health, &n.updatedAt, &n.ariaUpdatedAt); e != nil {
 			return nil, e
 		}
 		if e = json.Unmarshal([]byte(raw), &n.nodeConfig); e != nil {
@@ -99,11 +111,13 @@ func (r *Runner) unlockNode(ctx context.Context, n *taskNode) error {
 	key := "offline-node:" + n.ID
 	if n.ID == legacyAria {
 		key = "aria2"
+		// A queued check must not send a replacement secret to the old URL.
+		endpoint, _ := json.Marshal(n.Endpoint)
 		var v string
-		e := r.db.QueryRow(ctx, "SELECT value_json FROM system_settings WHERE key='secret:aria2'").Scan(&v)
-		if e == sql.ErrNoRows {
-			return nil
-		}
+		e := r.db.QueryRow(ctx, `SELECT COALESCE((SELECT value_json FROM system_settings WHERE key='secret:aria2'),'""')
+ FROM system_settings WHERE key='aria2_rpc_url' AND value_json=?
+ AND EXISTS (SELECT 1 FROM system_settings WHERE key='aria2_enabled' AND value_json='true')
+ AND `+ariaSettingsTime+`=?`, string(endpoint), n.ariaUpdatedAt).Scan(&v)
 		if e != nil || json.Unmarshal([]byte(v), &n.secret) != nil {
 			return errors.New("节点配置读取失败")
 		}
@@ -152,9 +166,17 @@ func (r *Runner) listOfflineNodes(req *http.Request) (any, error) {
 	if e != nil {
 		return nil, e
 	}
-	list := []map[string]any{}
+	list := make([]map[string]any, 0, len(nodes))
 	for _, n := range nodes {
-		list = append(list, map[string]any{"id": n.ID, "name": n.Name, "region": n.Region, "engine": n.Engine, "mode": n.mode(), "health": n.Health, "speed_limit_kbps": n.Speed, "capabilities": []string{"magnet", "torrent"}})
+		item := map[string]any{
+			"id": n.ID, "name": n.Name, "region": n.Region, "engine": n.Engine,
+			"mode": n.mode(), "health": n.Health, "speed_limit_kbps": n.Speed,
+			"capabilities": []string{"magnet", "torrent"},
+		}
+		if n.Checked != "" {
+			item["checked_at"] = n.Checked
+		}
+		list = append(list, item)
 	}
 	return list, nil
 }
@@ -203,8 +225,12 @@ func (r *Runner) saveNode(req *http.Request) (any, error) {
 		}
 	}
 	if n.RemoteDir != "" {
-		n.RemoteDir = path.Clean(n.RemoteDir)
-		if !path.IsAbs(n.RemoteDir) && !(len(n.RemoteDir) > 2 && n.RemoteDir[1:3] == ":/") {
+		// The downloader may use a Windows drive even on a Unix worker.
+		if len(n.RemoteDir) > 2 && n.RemoteDir[1:3] == ":/" {
+			n.RemoteDir = n.RemoteDir[:2] + path.Clean(n.RemoteDir[2:])
+		} else if path.IsAbs(n.RemoteDir) {
+			n.RemoteDir = path.Clean(n.RemoteDir)
+		} else {
 			return nil, invalidOffline("下载目录需使用绝对路径")
 		}
 	}
@@ -313,14 +339,36 @@ func (r *Runner) checkNode(ctx context.Context, n taskNode) error {
 }
 
 func (r *Runner) checkNodeUnlocked(ctx context.Context, n taskNode) error {
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	e := newPeer(n).probe(ctx)
+	probeCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	e := newPeer(n).probe(probeCtx)
+	cancel()
+	// A peer timeout is a failed check. A canceled job or worker is not.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	health := "online"
 	if e != nil {
 		health = "offline"
 	}
-	_, _ = r.db.Exec(context.WithoutCancel(ctx), "UPDATE offline_nodes SET checked_at=?,health=? WHERE id=?", domain.NowUTC(), health, n.ID)
+	// A save resets checked_at; a manual probe advances it without editing the node.
+	match := "id=? AND updated_at=?"
+	args := []any{n.ID, n.updatedAt}
+	if n.ID == legacyAria {
+		match += " AND " + ariaSettingsTime + "=?"
+		args = append(args, n.ariaUpdatedAt)
+	}
+	updateArgs := append([]any{domain.NowUTC(), health, n.Checked}, args...)
+	err := db.Changed(r.db.Exec(ctx, "UPDATE offline_nodes SET checked_at=?,health=? WHERE checked_at=? AND "+match, updateArgs...))
+	// Another check can win the write, but a replaced node cannot receive the job.
+	if e == nil && err != nil {
+		var current bool
+		if err := r.db.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM offline_nodes WHERE "+match+")", args...).Scan(&current); err != nil {
+			return errors.New("下载节点状态读取失败")
+		}
+		if !current {
+			return errors.New("下载节点配置已变更，请重试")
+		}
+	}
 	return e
 }
 
@@ -333,12 +381,28 @@ func (r *Runner) heartbeat(ctx context.Context) {
 	if e != nil {
 		return
 	}
+	queue := make(chan taskNode)
+	var workers sync.WaitGroup
+	for range min(4, len(nodes)) {
+		workers.Go(func() {
+			for n := range queue {
+				if ctx.Err() != nil {
+					return
+				}
+				_ = r.checkNode(ctx, n)
+			}
+		})
+	}
+	defer workers.Wait()
+	defer close(queue)
 	for _, n := range nodes {
-		if ctx.Err() != nil {
-			return
+		if !n.Enabled {
+			continue
 		}
-		if n.Enabled {
-			_ = r.checkNode(ctx, n)
+		select {
+		case <-ctx.Done():
+			return
+		case queue <- n:
 		}
 	}
 }
