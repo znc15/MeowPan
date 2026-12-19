@@ -1,7 +1,6 @@
 import { ClassifyDialog } from '../../features/Categories';
 import ShareExpiry from '../../features/ShareExpiry';
-import FolderPicker from './FolderPicker';
-import { selectionRoots } from '../../lib/browse';
+import { MoveDialog } from './DestinationDialog';
 import { DirectLinks } from './FileExtras';
 import FilePreview from './FilePreview';
 import Select from '../ui/Select';
@@ -582,131 +581,14 @@ export function RenameDialog({ file }: { file: FileItem }) {
   );
 }
 
-interface FailedMove {
-  id: string;
-  name: string;
-  message: string;
-}
-
-export function MoveDialog({ ids }: { ids: string[] }) {
-  const { state, set, toast, closeModal, refreshFiles } = useApp();
-  const [targetId, setTargetId] = useState('root');
-  const [failed, setFailed] = useState<FailedMove[]>([]);
-  const [submitting, setSubmitting] = useState(false);
-
-  const [destName, setDestName] = useState('我的文件');
-  const [moveRootIds] = useState(() => selectionRoots(ids, state));
-  const [original] = useState(
-    () => new Map(state.files.filter((f) => ids.includes(f.id)).map((f) => [f.id, f])),
-  );
-
-  const handleConfirm = async () => {
-    if (submitting || ids.includes(targetId)) return;
-    setSubmitting(true);
-    setFailed([]);
-    const idsToTry = failed.length > 0 ? failed.map((f) => f.id) : moveRootIds;
-    const failures: FailedMove[] = [];
-    const succeeded: string[] = [];
-    for (const id of idsToTry) {
-      const file = state.files.find((f) => f.id === id) ?? original.get(id);
-      if (!file) continue;
-      try {
-        await api.files.patch(id, { parent_id: targetId }, file.etag);
-        succeeded.push(id);
-      } catch (err) {
-        failures.push({ id, name: file.name, message: formatApiErrorMessage(err) });
-      }
-    }
-    if (succeeded.length > 0) {
-      await refreshFiles();
-      set('selectedIds', new Set<string>());
-    }
-    if (failures.length > 0) {
-      setFailed(failures);
-      toast(
-        `以下项目移动失败：${failures.map((f) => `${f.name}（${f.message}）`).join('、')}`,
-        'error',
-      );
-      setSubmitting(false);
-      return;
-    }
-    toast(`已移动 ${idsToTry.length} 项到「${destName}」`, 'success');
-    setSubmitting(false);
-    closeModal();
-  };
-
-  return (
-    <>
-      <div className="flex items-center justify-between px-6 pt-5 pb-2">
-        <div className="min-w-0 truncate text-base font-semibold md-text">
-          移动 {failed.length || moveRootIds.length} 项到「{destName}」
-        </div>
-        <button
-          type="button"
-          data-close-modal
-          aria-label="关闭"
-          onClick={closeModal}
-          className="md-btn-text flex h-8 w-8 items-center justify-center rounded-[8px]"
-        >
-          <Icon name="x" className="h-5 w-5" />
-        </button>
-      </div>
-      <div className="px-6 py-3">
-        <FolderPicker
-          value={targetId}
-          onChange={(id, name) => {
-            setTargetId(id);
-            setDestName(name);
-          }}
-          excludeIds={ids}
-          disabled={submitting}
-        />
-      </div>
-      {failed.length > 0 ? (
-        <div
-          role="alert"
-          className="mx-6 mb-2 rounded-[12px] px-3 py-2 text-[12px] mp-status-error"
-        >
-          <div className="font-semibold">部分项目移动失败</div>
-          <ul className="mt-1 space-y-0.5">
-            {failed.map((f) => (
-              <li key={f.id} className="break-words">
-                {f.name}：{f.message}
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
-      <div className="flex items-center justify-end gap-2 px-6 pb-6 pt-3">
-        <button
-          type="button"
-          data-close-modal
-          onClick={closeModal}
-          className="md-btn-text md-ripple rounded-[10px] px-5 py-2 text-xs font-semibold"
-        >
-          取消
-        </button>
-        <button
-          type="button"
-          id="confirm-move-btn"
-          disabled={submitting}
-          aria-busy={submitting}
-          onClick={() => void handleConfirm()}
-          className="md-btn-filled md-ripple rounded-[10px] px-5 py-2 text-xs font-semibold disabled:opacity-60"
-        >
-          {submitting ? '移动中...' : failed.length > 0 ? '重试失败项' : '确认移动'}
-        </button>
-      </div>
-    </>
-  );
-}
+export { MoveDialog };
 
 export function useFileContextMenu() {
   const { state, set, patch, openMenu, openModal, goNav } = useApp();
   const canDownload = state.features.download_enabled;
   const canLink = canDownload && state.features.public_share_enabled !== false;
   const en = state.locale === 'en-US';
-  const { trashItems, copyItems, downloadZip } = useFileActions();
+  const { trashItems, duplicateFile, downloadZip } = useFileActions();
 
   return useCallback(
     (file: FileItem, x: number, y: number) => {
@@ -752,10 +634,19 @@ export function useFileContextMenu() {
           label: '管理分类',
           onClick: () => openModal(<ClassifyDialog ids={[file.id]} />),
         },
-        { icon: 'copy', label: '创建副本', onClick: () => void copyItems([file.id]) },
+        {
+          icon: 'copy',
+          label: en ? 'Duplicate' : '创建副本',
+          onClick: () => void duplicateFile(file),
+        },
+        {
+          icon: 'folder-plus',
+          label: en ? 'Copy to…' : '复制到…',
+          onClick: () => openModal(<MoveDialog ids={[file.id]} copy />),
+        },
         {
           icon: 'folder-input',
-          label: '移动到...',
+          label: en ? 'Move to…' : '移动到…',
           onClick: () => openModal(<MoveDialog ids={[file.id]} />),
         },
         { icon: 'pencil', label: '重命名', onClick: () => openModal(<RenameDialog file={file} />) },
@@ -780,7 +671,7 @@ export function useFileContextMenu() {
       openMenu,
       openModal,
       goNav,
-      copyItems,
+      duplicateFile,
       trashItems,
       downloadZip,
       canDownload,

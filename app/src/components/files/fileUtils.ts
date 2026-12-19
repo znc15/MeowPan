@@ -2,6 +2,7 @@ import { downloadArchive } from '../../features/download';
 import { useCallback, useMemo } from 'react';
 import { api, formatApiErrorMessage } from '../../lib/api';
 import { useApp } from '../../lib/store';
+import { formatError } from '../../lib/i18n/errors';
 import { FOLDER_COLORS } from '../../lib/fixtures';
 import type { FileItem } from '../../lib/types';
 
@@ -106,40 +107,27 @@ export function useFileActions() {
     [state.files, state.inspectedId, refreshAfterTrash, en, owner, goNav, set, toast],
   );
 
-  const copyItems = useCallback(
-    async (ids: string[]): Promise<Array<{ name: string; message: string }>> => {
-      if (ids.length === 0) return [];
-      const failed: Array<{ name: string; message: string }> = [];
-      const succeededIds: string[] = [];
-      for (const id of ids) {
-        const file = state.files.find((f) => f.id === id);
-        if (!file) continue;
-        try {
-          await api.files.copy(id, { target_parent_id: file.parentId || 'root' });
-          succeededIds.push(id);
-        } catch (err) {
-          failed.push({ name: file.name, message: formatApiErrorMessage(err) });
-        }
-      }
-      if (succeededIds.length > 0) {
+  const duplicateFile = useCallback(
+    async (file: FileItem) => {
+      try {
+        const created = await api.files.copy(
+          file.id,
+          { target_parent_id: file.parentId || 'root' },
+          file.etag || String(file.version),
+        );
         set('selectedIds', (prev) => {
-          if (prev.size === 0) return prev;
+          if (!prev.has(file.id)) return prev;
           const next = new Set(prev);
-          succeededIds.forEach((id) => next.delete(id));
+          next.delete(file.id);
           return next;
         });
         await Promise.allSettled([refreshFiles(), refreshUser()]);
-        toast(`已复制 ${succeededIds.length} 项`, 'success');
+        toast(en ? 'Created ' + created.display_name : '已创建 ' + created.display_name, 'success');
+      } catch (err) {
+        toast(formatError(state.locale, err), 'error');
       }
-      if (failed.length > 0) {
-        toast(
-          `以下项目复制失败：${failed.map((f) => `${f.name}（${f.message}）`).join('、')}`,
-          'error',
-        );
-      }
-      return failed;
     },
-    [state.files, refreshFiles, refreshUser, set, toast],
+    [en, refreshFiles, refreshUser, set, state.locale, toast],
   );
 
   const downloadZip = useCallback(
@@ -157,7 +145,7 @@ export function useFileActions() {
   );
 
   return useMemo(
-    () => ({ toggleStar, trashItems, copyItems, downloadZip }),
-    [toggleStar, trashItems, copyItems, downloadZip],
+    () => ({ toggleStar, trashItems, duplicateFile, downloadZip }),
+    [toggleStar, trashItems, duplicateFile, downloadZip],
   );
 }

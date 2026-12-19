@@ -63,7 +63,7 @@
   margin: auto;
   width: 184px;
   padding: 6px;
-  max-height: calc(100dvh - 24px);
+  max-height: calc(100dvh - 180px);
   overflow: auto;
   color: var(--md-on-surface);
   background: var(--md-surface-container-high);
@@ -88,33 +88,9 @@
   }
 }
 
-@container selection (width >= 780px) {
-  .mp-batch [popovertarget] {
-    display: none;
-  }
-
-  #mp-batch-more:not(:popover-open) {
-    display: contents;
-    color: inherit;
-  }
-
-  .mp-batch {
-    flex-wrap: wrap;
-    justify-content: center;
-  }
-
-  .mp-batch button {
-    flex-shrink: 0;
-  }
-}
-
-@container selection (780px <= width < 1040px) {
-  .mp-batch button {
+@container selection (width < 790px) {
+  .mp-batch > button {
     padding-inline: 6px;
-  }
-
-  .mp-batch:lang(en) button:not(#batch-clear-btn) svg {
-    display: none;
   }
 }
 

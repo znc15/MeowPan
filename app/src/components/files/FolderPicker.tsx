@@ -1,8 +1,8 @@
 import Pagination from '../ui/Pagination';
 import Spinner from '../ui/Spinner';
-import { useEffect, useState } from 'react';
-import { formatApiErrorMessage } from '../../lib/api';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { folderPageSize, folderPath, listChildFolders } from '../../lib/browse';
+import { formatError } from '../../lib/i18n/errors';
 import { useApp } from '../../lib/store';
 import { Icon } from '../ui/Icon';
 
@@ -23,14 +23,21 @@ export default function FolderPicker({
   disabled,
   name,
 }: FolderPickerProps) {
-  const en = useApp().state.locale === 'en-US';
-  const [request, setRequest] = useState({ parent: value, page: 1 });
+  const { locale, filePage } = useApp().state;
+  const en = locale === 'en-US';
+  const crumbs = useRef<HTMLDivElement>(null);
+  const [request, setRequest] = useState(() => ({
+    parent: value,
+    page: 1,
+    path: folderPath(value, filePage),
+  }));
   const [result, setResult] = useState<{
     request: typeof request;
     data?: FolderResult;
     error?: string;
   }>();
-  if (request.parent !== value) setRequest({ parent: value, page: 1 });
+  if (request.parent !== value)
+    setRequest({ parent: value, page: 1, path: folderPath(value, filePage) });
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
@@ -39,15 +46,24 @@ export default function FolderPicker({
         if (!signal.aborted) setResult({ request, data });
       },
       (err) => {
-        if (!signal.aborted) setResult({ request, error: formatApiErrorMessage(err) });
+        if (!signal.aborted) setResult({ request, error: formatError(locale, err) });
       },
     );
     return () => controller.abort();
-  }, [request]);
+  }, [request, locale]);
   const current = result?.request === request ? result : undefined;
   const page = current?.data?.page;
-  const path = folderPath(value, page ?? null);
-  if (en) path[0].name = 'My files';
+  const path = (page ? folderPath(value, page) : request.path).map((folder, i) =>
+    i === 0 ? { id: 'root', name: en ? 'My files' : '我的文件' } : folder,
+  );
+  useLayoutEffect(() => {
+    if (crumbs.current) crumbs.current.scrollLeft = crumbs.current.scrollWidth;
+  }, [value, page]);
+  const choose = (next: typeof path) => {
+    const folder = next[next.length - 1];
+    setRequest({ parent: folder.id, page: 1, path: next });
+    onChange(folder.id, folder.name);
+  };
   const excluded = new Set(excludeIds);
   const blocked = path.some((p) => excluded.has(p.id));
   const options = current?.data?.data.filter((f) => !excluded.has(f.id)) ?? [];
@@ -55,19 +71,19 @@ export default function FolderPicker({
     <fieldset
       aria-label={en ? 'Select folder' : '选择目录'}
       disabled={disabled}
-      className="md-container-low min-w-0 rounded-xl p-2 text-[13px] md-text"
+      className="mp-hairline min-w-0 rounded-2xl bg-[var(--md-surface-sheet)] p-2 text-[13px] md-text"
     >
       {name && <input type="hidden" name={name} value={value} />}
-      <div className="flex flex-wrap items-center gap-1 px-1 pb-1.5 mp-hairline-b">
+      <div ref={crumbs} className="flex items-center overflow-x-auto pb-1.5 mp-hairline-b">
         {path.map((folder, i) => (
           <button
             type="button"
-            className="md-btn-text flex min-w-0 items-center gap-1 rounded-lg px-1.5 py-1.5 font-semibold disabled:md-text"
+            className="md-btn-text flex max-w-[80%] shrink-0 items-center gap-1 rounded-lg px-1.5 py-2 font-medium aria-[current=location]:font-semibold aria-[current=location]:text-[var(--md-primary)]"
             key={folder.id}
             disabled={value === folder.id}
             aria-current={value === folder.id ? 'location' : undefined}
             title={folder.name}
-            onClick={() => onChange(folder.id, folder.name)}
+            onClick={() => choose(path.slice(0, i + 1))}
           >
             <Icon name={i ? 'chevron-right' : 'hard-drive'} className="h-4 w-4 shrink-0" />
             <span className="truncate">{folder.name}</span>
@@ -106,7 +122,7 @@ export default function FolderPicker({
               key={f.id}
               title={f.display_name}
               className="move-opt md-btn-text flex w-full items-center gap-2 rounded-lg px-2 py-2.5 text-left"
-              onClick={() => onChange(f.id, f.display_name)}
+              onClick={() => choose([...path, { id: f.id, name: f.display_name }])}
             >
               <Icon name="folder" className="h-4 w-4 shrink-0 text-[var(--rx-amber-11)]" />
               <span className="min-w-0 flex-1 truncate">{f.display_name}</span>
@@ -114,7 +130,7 @@ export default function FolderPicker({
             </button>
           ))
         ) : (
-          <p className="p-2 text-[12px] md-text-variant">
+          <p className="px-2 py-4 text-center text-[12px] md-text-variant">
             {en ? 'No subfolders' : '没有可选的子目录'}
           </p>
         )}
@@ -123,7 +139,7 @@ export default function FolderPicker({
         <Pagination
           page={Math.floor(page.offset / folderPageSize) + 1}
           pages={Math.ceil(page.total / folderPageSize)}
-          onChange={(n) => setRequest({ parent: value, page: n })}
+          onChange={(n) => setRequest({ parent: value, page: n, path })}
         />
       )}
     </fieldset>

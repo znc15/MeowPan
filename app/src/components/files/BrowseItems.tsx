@@ -1,6 +1,7 @@
 import { useRef, type DragEvent, type MouseEvent, type KeyboardEvent } from 'react';
 import { useApp } from '../../lib/store';
-import { api, formatApiErrorMessage } from '../../lib/api';
+import { api, ApiError } from '../../lib/api';
+import { formatError } from '../../lib/i18n/errors';
 import { folderPath, isFileSearch, selectionRoots } from '../../lib/browse';
 import type { FileItem } from '../../lib/types';
 import { Icon } from '../ui/Icon';
@@ -117,29 +118,30 @@ export function useFolderDrop() {
   async function move(source: string, target: string) {
     if (busy.current || !state.files.some((f) => f.id === source)) return;
     const ids = state.selectedIds.has(source) ? [...state.selectedIds] : [source];
-    const roots = selectionRoots(ids, state);
+    const en = state.locale === 'en-US';
+    const roots = new Set(selectionRoots(ids, state));
     const ancestors = folderPath(
       state.files.find((f) => f.id === target)?.parentId ?? target,
       state.filePage,
     );
-    if (roots.includes(target) || ancestors.some((f) => roots.includes(f.id))) {
-      toast('目标目录位于所选文件夹内，请更换位置', 'error');
+    if (roots.has(target) || ancestors.some((f) => roots.has(f.id))) {
+      toast(
+        en ? 'Choose a folder outside the selection' : '目标目录位于所选文件夹内，请更换位置',
+        'error',
+      );
       return;
     }
-    const files = state.files.filter((f) => roots.includes(f.id) && f.parentId !== target);
+    const files = state.files.filter((f) => roots.has(f.id) && f.parentId !== target);
     if (!files.length) return;
     busy.current = true;
-    const failed: string[] = [];
-    const succeeded = new Set<string>();
     try {
-      for (const file of files) {
-        try {
-          await api.files.patch(file.id, { parent_id: target }, file.etag);
-          succeeded.add(file.id);
-        } catch (err) {
-          failed.push(file.name + '：' + formatApiErrorMessage(err));
-        }
-      }
+      const result = await api.files.batch({
+        operation: 'move',
+        target_parent_id: target,
+        items: files.map((f) => ({ id: f.id, etag: f.etag || String(f.version) })),
+      });
+      const failed = result.items.filter((item) => item.error);
+      const succeeded = new Set(result.items.filter((item) => item.changed).map((item) => item.id));
       if (succeeded.size) {
         set(
           'selectedIds',
@@ -154,10 +156,21 @@ export function useFolderDrop() {
               }),
             ),
         );
-        await refreshFiles();
-        toast('已移动 ' + succeeded.size + ' 项', 'success');
       }
-      if (failed.length) toast(failed.join('；'), 'error');
+      await refreshFiles();
+      if (failed[0]?.error) {
+        const message = formatError(state.locale, new ApiError(200, failed[0].error));
+        toast(
+          en
+            ? `Moved ${succeeded.size}, failed ${failed.length}: ${message}`
+            : `已移动 ${succeeded.size} 项，${failed.length} 项失败：${message}`,
+          'error',
+        );
+      } else {
+        toast(en ? `Moved ${succeeded.size}` : `已移动 ${succeeded.size} 项`, 'success');
+      }
+    } catch (error) {
+      toast(formatError(state.locale, error), 'error');
     } finally {
       busy.current = false;
     }
