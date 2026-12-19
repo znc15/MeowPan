@@ -146,7 +146,22 @@ func weightedIndex(candidates []storage.WriteRule) int {
 	panic("empty weight interval")
 }
 
-func (s *Service) selectWriteRule(ctx context.Context, uid, parent, requested, mime string, size int64) (storage.WriteRule, string, *domain.APIError) {
+func (s *Service) invalidateProbe(ctx context.Context, id string) {
+	if reg, ok := s.storageReg.(*storage.Registry); ok && ctx.Err() == nil {
+		reg.InvalidateProbe(id)
+	}
+}
+
+func (s *Service) writeHealthy(ctx context.Context, id string) bool {
+	probe := s.storageReg.ProbePolicy
+	if reg, ok := s.storageReg.(*storage.Registry); ok {
+		probe = reg.ProbeWritePolicy
+	}
+	result, ae := probe(ctx, id)
+	return ae == nil && result != nil && result.Healthy
+}
+
+func (s *Service) selectWriteRule(ctx context.Context, uid, parent, requested, mime string, size int64, tried map[string]bool) (storage.WriteRule, string, *domain.APIError) {
 	var none storage.WriteRule
 	requested = strings.TrimSpace(requested)
 	rules, ae := s.writeRules(ctx, s.database, uid, requested, "", false)
@@ -162,8 +177,9 @@ func (s *Service) selectWriteRule(ctx context.Context, uid, parent, requested, m
 	}
 	for _, pref := range prefs {
 		for _, rule := range rules {
-			if rule.ID == pref.Policy && rule.Check(mime, size) == nil {
-				if result, e := s.storageReg.ProbePolicy(ctx, rule.ID); e == nil && result != nil && result.Healthy {
+			if rule.ID == pref.Policy && !tried[rule.ID] && rule.Check(mime, size) == nil {
+				tried[rule.ID] = true
+				if s.writeHealthy(ctx, rule.ID) {
 					return rule, "folder", nil
 				}
 			}
@@ -176,6 +192,9 @@ func (s *Service) selectWriteRule(ctx context.Context, uid, parent, requested, m
 	var choices []storage.WriteRule
 	var rejection *domain.APIError
 	for _, rule := range rules {
+		if tried[rule.ID] {
+			continue
+		}
 		if !balanced && rule.ID == rule.Default {
 			return rule, "default", rule.Check(mime, size)
 		}
@@ -194,7 +213,8 @@ func (s *Service) selectWriteRule(ctx context.Context, uid, parent, requested, m
 	for len(choices) > 0 {
 		i := weightedIndex(choices)
 		p := choices[i]
-		if result, e := s.storageReg.ProbePolicy(ctx, p.ID); e == nil && result != nil && result.Healthy {
+		tried[p.ID] = true
+		if s.writeHealthy(ctx, p.ID) {
 			return p, "weighted", nil
 		}
 		choices = append(choices[:i], choices[i+1:]...)
@@ -203,7 +223,7 @@ func (s *Service) selectWriteRule(ctx context.Context, uid, parent, requested, m
 }
 
 func (s *Service) resolveWritePolicy(ctx context.Context, uid, parent, requested, mime string, size int64) (string, domain.StorageDriver, *domain.StoragePolicyInfo, *domain.APIError) {
-	p, reason, ae := s.selectWriteRule(ctx, uid, parent, requested, mime, size)
+	p, reason, ae := s.selectWriteRule(ctx, uid, parent, requested, mime, size, make(map[string]bool))
 	if ae != nil {
 		return "", nil, nil, ae
 	}
@@ -215,8 +235,12 @@ func (s *Service) resolveWritePolicy(ctx context.Context, uid, parent, requested
 		info = &domain.StoragePolicyInfo{ID: p.ID}
 	}
 	info.MaxFileSizeBytes = domain.FormatBytesString(min(p.Limit, p.Free))
-	s.database.RecordAudit(ctx, domain.AuditEventDTO{Action: "policy.route", ActorID: uid, TargetType: "storage_policy", TargetID: p.ID, RequestID: httpwrap.RequestID(ctx), Details: map[string]any{"parent_id": parent, "reason": reason}})
+	s.recordRoute(ctx, uid, parent, p.ID, reason)
 	return p.ID, driver, info, nil
+}
+
+func (s *Service) recordRoute(ctx context.Context, uid, parent, policy, reason string) {
+	s.database.RecordAudit(ctx, domain.AuditEventDTO{Action: "policy.route", ActorID: uid, TargetType: "storage_policy", TargetID: policy, RequestID: httpwrap.RequestID(ctx), Details: map[string]any{"parent_id": parent, "reason": reason}})
 }
 
 type policyHint struct {

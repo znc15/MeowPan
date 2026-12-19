@@ -72,6 +72,7 @@ func (s *Service) handleConfirmPart(w http.ResponseWriter, r *http.Request) {
 	}
 	part, err := d.UploadedPart(r.Context(), u.StorageKey, u.DriverUploadID, partNo)
 	if err != nil {
+		s.invalidateProbe(r.Context(), u.PolicyID)
 		httpwrap.WriteError(w, r, errStorageUnavailable("查询直传分片失败"))
 		return
 	}

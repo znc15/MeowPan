@@ -139,42 +139,73 @@ func (s *Service) handleCreateUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mimeType := sniffMimeByName(displayName, req.MimeType)
-	policyID, driver, _, apiErr := s.resolveWritePolicy(ctx, p.UserID, parentID, req.PolicyID, mimeType, totalSize)
-	if apiErr != nil {
-		httpwrap.WriteError(w, r, apiErr)
-		return
-	}
-	st, err := db.Settings(r.Context(), s.database, s.cfg)
+	st, err := db.Settings(ctx, s.database, s.cfg)
 	if err != nil {
 		httpwrap.WriteError(w, r, nil)
 		return
 	}
-	chunkSize := st.DefaultChunkBytes
-	direct := 0
-	if _, ok := driver.(directPartDriver); ok && totalSize > 0 {
-		// S3-compatible drivers require at least 5 MiB except for the last part.
-		if totalSize > 10000*(5<<30) {
-			httpwrap.WriteError(w, r, errInvalid("文件超过对象存储分片上限"))
-			return
+	uploadID, opID := newID("up"), newID("upq")
+	storageKey := "u/" + p.UserID + "/" + uploadID
+	var driver domain.StorageDriver
+	var policyID, driverUploadID string
+	var chunkSize int64
+	var direct int
+	reserved := false
+	// Only initialization can change the destination. Once a session exists,
+	// every part (including retries and direct uploads) uses its stored policy.
+	tried := make(map[string]bool)
+	for {
+		rule, reason, ae := s.selectWriteRule(ctx, p.UserID, parentID, req.PolicyID, mimeType, totalSize, tried)
+		if ae != nil {
+			apiErr = ae
+			break
 		}
-		chunkSize = min(5<<30, max(chunkSize, 5<<20, (totalSize+9999)/10000))
-		direct = 1
+		policyID = rule.ID
+		automatic := reason == "folder" || reason == "weighted"
+		driver, apiErr = domain.DriverForIO(ctx, s.storageReg, policyID)
+		if apiErr != nil {
+			if automatic && ctx.Err() == nil && (apiErr.Code == domain.CodeStorageUnavailable || apiErr.Code == domain.CodeResourceNotFound) {
+				s.invalidateProbe(ctx, policyID)
+				continue
+			}
+			break
+		}
+		chunkSize, direct = st.DefaultChunkBytes, 0
+		if _, ok := driver.(directPartDriver); ok && totalSize > 0 {
+			// S3-compatible drivers require at least 5 MiB except for the last part.
+			if totalSize > 10000*(5<<30) {
+				apiErr = errInvalid("文件超过对象存储分片上限")
+				break
+			}
+			chunkSize = min(5<<30, max(chunkSize, 5<<20, (totalSize+9999)/10000))
+			direct = 1
+		}
+		if !reserved {
+			if apiErr = s.authSvc.ReserveQuota(ctx, p.UserID, opID, totalSize); apiErr != nil {
+				break
+			}
+			reserved = true
+		}
+		if totalSize > 0 {
+			driverUploadID, err = driver.InitMultipart(ctx, storageKey, mimeType)
+			if err != nil {
+				s.invalidateProbe(ctx, policyID)
+				if automatic && ctx.Err() == nil {
+					continue
+				}
+				apiErr = errStorageUnavailable("初始化分片上传失败")
+				break
+			}
+		}
+		s.recordRoute(ctx, p.UserID, parentID, policyID, reason)
+		break
 	}
-	uploadID := newID("up")
-	opID := newID("upq")
-	if apiErr := s.authSvc.ReserveQuota(r.Context(), p.UserID, opID, totalSize); apiErr != nil {
+	if apiErr != nil {
+		if reserved {
+			_ = s.authSvc.ReleaseQuota(context.WithoutCancel(ctx), p.UserID, opID)
+		}
 		httpwrap.WriteError(w, r, apiErr)
 		return
-	}
-	storageKey := "u/" + p.UserID + "/" + uploadID
-	var driverUploadID string
-	if totalSize > 0 {
-		driverUploadID, err = driver.InitMultipart(r.Context(), storageKey, mimeType)
-		if err != nil {
-			_ = s.authSvc.ReleaseQuota(context.WithoutCancel(r.Context()), p.UserID, opID)
-			httpwrap.WriteError(w, r, errStorageUnavailable("初始化分片上传失败"))
-			return
-		}
 	}
 	ttl := 24 * time.Hour
 	if s.cfg != nil {
@@ -319,7 +350,7 @@ func (s *Service) openPart(r *http.Request) (*uploadSession, domain.StorageDrive
 	if _, ae := s.folderPolicyID(r.Context(), s.database, u.UserID, u.PolicyID); ae != nil {
 		return nil, nil, 0, ae
 	}
-	driver, _, ae := s.storageReg.DriverForPolicy(r.Context(), u.PolicyID)
+	driver, ae := domain.DriverForIO(r.Context(), s.storageReg, u.PolicyID)
 	return u, driver, partNo, ae
 }
 
@@ -362,10 +393,12 @@ func (s *Service) handlePutPart(w http.ResponseWriter, r *http.Request) {
 	}
 	etag, sha, written, err := driver.PutPart(r.Context(), u.StorageKey, u.DriverUploadID, partNo, body, size)
 	if err != nil {
+		s.invalidateProbe(r.Context(), u.PolicyID)
 		httpwrap.WriteError(w, r, errStorageUnavailable("上传分片失败"))
 		return
 	}
 	if written != size {
+		s.invalidateProbe(r.Context(), u.PolicyID)
 		httpwrap.WriteError(w, r, errStorageUnavailable("分片写入不完整"))
 		return
 	}
@@ -508,7 +541,7 @@ func (s *Service) handleCompleteUpload(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, errConflict("同一目录下已存在同名项目"))
 		return
 	}
-	driver, _, apiErr := s.storageReg.DriverForPolicy(r.Context(), u.PolicyID)
+	driver, apiErr := domain.DriverForIO(r.Context(), s.storageReg, u.PolicyID)
 	if apiErr != nil {
 		httpwrap.WriteError(w, r, apiErr)
 		return
@@ -535,6 +568,7 @@ func (s *Service) handleCompleteUpload(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		s.invalidateProbe(ctx, u.PolicyID)
 		httpwrap.WriteError(w, r, errStorageUnavailable("完成分片上传失败"))
 		return
 	}
@@ -542,6 +576,7 @@ func (s *Service) handleCompleteUpload(w http.ResponseWriter, r *http.Request) {
 		meta.StorageKey = u.StorageKey
 	}
 	if meta.SizeBytes != u.TotalSize {
+		s.invalidateProbe(ctx, u.PolicyID)
 		_ = driver.DeleteObject(r.Context(), meta.StorageKey)
 		_ = s.cancelSession(r.Context(), u)
 		ae := domain.NewAPIError(http.StatusBadRequest, domain.CodeInvalidArgument, "实际对象大小与声明大小不一致", false)
@@ -745,7 +780,7 @@ func (s *Service) cancelSession(ctx context.Context, u *uploadSession) *domain.A
 		}
 	}
 	if u.DriverUploadID != "" {
-		driver, _, ae := s.storageReg.DriverForPolicy(ctx, u.PolicyID)
+		driver, ae := domain.DriverForIO(ctx, s.storageReg, u.PolicyID)
 		if ae != nil || driver.AbortMultipart(ctx, u.StorageKey, u.DriverUploadID) != nil {
 			return errStorageUnavailable("已释放配额，清理临时分片失败")
 		}

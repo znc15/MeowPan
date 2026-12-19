@@ -459,7 +459,8 @@ func (s *Service) handleCreateMarkdown(w http.ResponseWriter, r *http.Request) {
 	storageKey := "m/" + p.UserID + "/" + nodeID
 	meta, err := driver.PutObject(r.Context(), storageKey, mimeType, bytes.NewReader(contentBytes), size)
 	if err != nil || meta == nil {
-		_ = s.authSvc.ReleaseQuota(r.Context(), p.UserID, opID)
+		s.invalidateProbe(r.Context(), policyID)
+		_ = s.authSvc.ReleaseQuota(context.WithoutCancel(r.Context()), p.UserID, opID)
 		httpwrap.WriteError(w, r, errStorageUnavailable("写入存储失败"))
 		return
 	}
@@ -1070,7 +1071,7 @@ func (s *Service) handleCopyFile(w http.ResponseWriter, r *http.Request) {
 	var copiedBlobs []copiedBlobRef
 	cleanupCopied := func() {
 		for _, b := range copiedBlobs {
-			driver, _, apiErr := s.storageReg.DriverForPolicy(r.Context(), b.policyID)
+			driver, apiErr := domain.DriverForIO(r.Context(), s.storageReg, b.policyID)
 			if apiErr == nil && driver != nil {
 				_ = driver.DeleteObject(r.Context(), b.storageKey)
 			}
@@ -1093,7 +1094,7 @@ func (s *Service) handleCopyFile(w http.ResponseWriter, r *http.Request) {
 			httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "复制失败", true))
 			return
 		}
-		driver, _, apiErr := s.storageReg.DriverForPolicy(r.Context(), policyID)
+		driver, apiErr := domain.DriverForIO(r.Context(), s.storageReg, policyID)
 		if apiErr != nil {
 			cleanupCopied()
 			httpwrap.WriteError(w, r, apiErr)
@@ -1263,7 +1264,7 @@ func (s *Service) handleDownloadFile(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, errInvalid("目录不能下载"))
 		return
 	}
-	driver, _, apiErr := s.storageReg.DriverForPolicy(r.Context(), policyID)
+	driver, apiErr := domain.DriverForIO(r.Context(), s.storageReg, policyID)
 	if apiErr != nil {
 		httpwrap.WriteError(w, r, apiErr)
 		return
@@ -1344,7 +1345,7 @@ func (s *Service) handlePreviewFile(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, errInvalid("目录不能预览"))
 		return
 	}
-	driver, _, apiErr := s.storageReg.DriverForPolicy(r.Context(), policyID)
+	driver, apiErr := domain.DriverForIO(r.Context(), s.storageReg, policyID)
 	if apiErr != nil {
 		httpwrap.WriteError(w, r, apiErr)
 		return

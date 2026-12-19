@@ -124,7 +124,7 @@ func (s *Service) StoreStream(ctx context.Context, in StreamWrite, body io.Reade
 		if reuse {
 			length = min(1, length)
 		} else {
-			source, _, ae = s.storageReg.DriverForPolicy(ctx, v.policy)
+			source, ae = domain.DriverForIO(ctx, s.storageReg, v.policy)
 			if ae != nil {
 				return "", ae
 			}
@@ -147,6 +147,9 @@ func (s *Service) StoreStream(ctx context.Context, in StreamWrite, body io.Reade
 	if !reuse {
 		size, sha, meta, e = putStream(ctx, d, in, body, key, mime, limit)
 		if e != nil {
+			if ae, ok := e.(*domain.APIError); ok && ae.Code == domain.CodeStorageUnavailable {
+				s.invalidateProbe(ctx, policy)
+			}
 			return "", e
 		}
 		defer func() {
@@ -155,6 +158,7 @@ func (s *Service) StoreStream(ctx context.Context, in StreamWrite, body io.Reade
 			}
 		}()
 		if meta.SizeBytes != size {
+			s.invalidateProbe(ctx, policy)
 			return "", errStorageUnavailable("写入大小不一致")
 		}
 		physicalSize = size

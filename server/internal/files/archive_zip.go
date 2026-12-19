@@ -370,6 +370,7 @@ func (j *archiveWork) extract(ctx context.Context) error {
 			return errInvalid("压缩内容损坏：" + e.Path)
 		}
 		if writeErr != nil || meta == nil || meta.SizeBytes != e.Size {
+			j.invalidateProbe(ctx, policy)
 			return errStorageUnavailable("解压写入失败：" + e.Path)
 		}
 		e.meta = meta

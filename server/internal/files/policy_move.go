@@ -123,11 +123,11 @@ func (s *Service) movePolicyObject(ctx context.Context, b policyBatch, it policy
 	if ae := CheckDAVLock(ctx, s.database, b.Owner, it.Node, false); ae != nil {
 		return ae
 	}
-	src, _, ae := s.storageReg.DriverForPolicy(ctx, oldPolicy)
+	src, ae := domain.DriverForIO(ctx, s.storageReg, oldPolicy)
 	if ae != nil {
 		return ae
 	}
-	dst, _, ae := s.storageReg.DriverForPolicy(ctx, b.Target)
+	dst, ae := domain.DriverForIO(ctx, s.storageReg, b.Target)
 	if ae != nil {
 		return ae
 	}
@@ -165,6 +165,7 @@ func (s *Service) movePolicyObject(ctx context.Context, b policyBatch, it policy
 	}()
 	meta, e := dst.PutObject(ctx, newKey, mime, body, it.Size)
 	if e != nil || meta == nil || meta.SizeBytes != it.Size {
+		s.invalidateProbe(ctx, b.Target)
 		return errStorageUnavailable("目标存储写入失败")
 	}
 	if sha != "" && meta.SHA256 != "" && sha != meta.SHA256 {

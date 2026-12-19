@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -311,4 +312,137 @@ func TestUploadWriteRulesAndFolderLocks(t *testing.T) {
 	if err := h.db.QueryRow(t.Context(), "SELECT COUNT(*) FROM nodes WHERE parent_id=?", folder.ID).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("unauthorized files=%d, err=%v", n, err)
 	}
+}
+
+func TestUploadRoutingFallbackBeforeSession(t *testing.T) {
+	h := uploadHarness(t)
+	ctx := t.Context()
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := h.db.Exec(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var heads, initiations, parts atomic.Int32
+	var failInit, failProbe atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case "HEAD":
+			heads.Add(1)
+			if failProbe.Load() {
+				w.WriteHeader(503)
+			}
+		case "POST":
+			if !r.URL.Query().Has("uploads") {
+				t.Error("unexpected POST")
+			}
+			initiations.Add(1)
+			if failInit.Load() {
+				w.WriteHeader(503)
+				return
+			}
+			fmt.Fprint(w, "<InitiateMultipartUploadResult><UploadId>store-id</UploadId></InitiateMultipartUploadResult>")
+		case "PUT":
+			parts.Add(1)
+			w.WriteHeader(503)
+		case "DELETE":
+			w.WriteHeader(204)
+		default:
+			t.Error(r.Method)
+		}
+	}))
+	defer srv.Close()
+	h.cfg.S3 = config.S3Config{Endpoint: srv.URL, Region: "east", Bucket: "test", AccessKeyID: "fixture", SecretAccessKey: "test-only", ForcePathStyle: true}
+	reg := storage.NewRegistry(h.db, h.cfg)
+	h.service.storageReg = reg
+	exec("UPDATE storage_policies SET enabled=1,endpoint=?,region='east',bucket='test' WHERE id='pol-s3'", srv.URL)
+	exec("INSERT INTO group_policies(group_id,policy_id) VALUES('grp-user','pol-s3')")
+	folder := h.createFolder("usr-a", "root", "incoming")
+	exec("INSERT INTO folder_policies(node_id,policy_id) VALUES(?,'pol-s3')", folder.ID)
+	create := func(name, policy string, want int) map[string]any {
+		t.Helper()
+		body := fmt.Sprintf(`{"parent_id":%q,"policy_id":%q,"display_name":%q,"total_size_bytes":"3"}`, folder.ID, policy, name)
+		r := h.do("POST", "/api/v1/uploads", "usr-a", body)
+		if r.Status != want {
+			t.Fatalf("create %s: %d %s", name, r.Status, r.Body)
+		}
+		if want != 201 {
+			return nil
+		}
+		return decodeData[map[string]any](t, r)
+	}
+	cancel := func(v map[string]any) {
+		t.Helper()
+		if r := h.do("DELETE", "/api/v1/uploads/"+v["upload_id"].(string), "usr-a", ""); r.Status != 204 {
+			t.Fatal(r.Status, string(r.Body))
+		}
+	}
+	for i := range 8 {
+		s := create(fmt.Sprintf("batch-%d.txt", i), "", 201)
+		if s["policy_id"] != "pol-s3" || s["direct_upload"] != true {
+			t.Fatalf("folder not used: %v", s)
+		}
+		cancel(s)
+	}
+	if heads.Load() != 1 || initiations.Load() != 8 {
+		t.Fatalf("8 uploads: probes=%d initiations=%d", heads.Load(), initiations.Load())
+	}
+	t.Logf("8 multipart sessions: probes=%d initiations=%d", heads.Load(), initiations.Load())
+	failInit.Store(true)
+	fallback := create("failover.txt", "", 201)
+	if fallback["policy_id"] != "pol-local" || fallback["direct_upload"] != false || initiations.Load() != 9 {
+		t.Fatalf("failed multipart setup did not switch to local: %v", fallback)
+	}
+	checkUploadQuota(t, h, 0, 3)
+	cancel(fallback)
+	create("manual.txt", "pol-s3", 503)
+	checkUploadQuota(t, h, 0, 0)
+
+	// An established remote upload stays on its chosen driver if a part fails.
+	failInit.Store(false)
+	current := create("active.txt", "", 201)
+	if heads.Load() != 2 || current["policy_id"] != "pol-s3" {
+		t.Fatal("failed init did not expire prior health", heads.Load())
+	}
+	path := "/api/v1/uploads/" + current["upload_id"].(string)
+	if r := h.do("PUT", path+"/parts/1", "usr-a", "abc"); r.Status != 503 {
+		t.Fatal(r.Status)
+	}
+	stored, err := h.service.loadUploadSession(ctx, "usr-a", current["upload_id"].(string))
+	if err != nil || stored.PolicyID != "pol-s3" || stored.Status != "open" || parts.Load() != 1 {
+		t.Fatal("part failure changed session", err)
+	}
+	checkUploadQuota(t, h, 0, 3)
+	cancel(current)
+	failProbe.Store(true)
+	down := create("unavailable.txt", "", 201)
+	if down["policy_id"] != "pol-local" || heads.Load() != 3 {
+		t.Fatalf("failed part did not invalidate health, %v, probes=%d", down, heads.Load())
+	}
+	cancel(down)
+	failProbe.Store(false)
+	if probe, ae := reg.ProbePolicy(ctx, "pol-s3"); ae != nil || !probe.Healthy {
+		t.Fatal(probe, ae)
+	}
+	recovered := create("recovered.txt", "", 201)
+	if recovered["policy_id"] != "pol-s3" || heads.Load() != 4 {
+		t.Fatal("manual probe did not restore routing")
+	}
+	cancel(recovered)
+	exec("UPDATE storage_policies SET quota_total_bytes=2 WHERE id='pol-s3'")
+	full := create("full.txt", "", 201)
+	if full["policy_id"] != "pol-local" {
+		t.Fatal("cached health bypassed quota")
+	}
+	cancel(full)
+	exec("UPDATE storage_policies SET quota_total_bytes=32 WHERE id='pol-s3'")
+	exec("UPDATE group_policies SET weight=1 WHERE policy_id='pol-s3'")
+	exec("INSERT INTO group_policies(group_id,policy_id,weight) VALUES('grp-user','pol-local',0)")
+	failInit.Store(true)
+	previous := initiations.Load()
+	create("zero-weight.txt", "", 503)
+	if initiations.Load() != previous+1 {
+		t.Fatal("retried the failed folder as a weighted candidate")
+	}
+	checkUploadQuota(t, h, 0, 0)
 }
