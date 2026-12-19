@@ -55,6 +55,7 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 	}
 	s.registerBilling(mux, secure)
 	s.registerGovernance(mux, secure)
+	s.registerAnnouncements(mux, secure)
 	mux.Handle("GET /api/v1/admin/overview", secure(respond(200, s.overview)))
 	mux.Handle("GET /api/v1/admin/users", secure(respond(200, s.listUsers)))
 	mux.Handle("POST /api/v1/admin/users", secure(respond(201, s.createUser)))
