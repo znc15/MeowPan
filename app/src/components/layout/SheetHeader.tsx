@@ -96,14 +96,6 @@ export default function SheetHeader() {
     { id: 'audio', label: en ? 'Audio' : '音频' },
   ];
 
-  const { jobCounts } = state;
-  const taskTabs: Array<{ id: AppState['taskFilter']; label: string; count: number }> = [
-    { id: 'all', label: en ? 'All tasks' : '全部任务', count: jobCounts.all },
-    { id: 'active', label: en ? 'In progress' : '未完成', count: jobCounts.active },
-    { id: 'completed', label: en ? 'Completed' : '已完成', count: jobCounts.completed },
-    { id: 'failed', label: en ? 'Failed / Canceled' : '失败 / 已取消', count: jobCounts.failed },
-  ];
-
   const handleSortPick = (field: AppState['sortBy']) => {
     const nextDir: AppState['sortDir'] =
       state.sortBy === field
@@ -193,10 +185,21 @@ export default function SheetHeader() {
           <span
             id="item-count-label"
             aria-live="polite"
-            className="tabular-nums text-[12px] font-medium md-text-variant"
+            className={`tabular-nums text-[12px] font-medium md-text-variant ${state.nav === 'tasks' ? 'hidden sm:inline' : ''}`}
           >
             {countLabel}
           </span>
+          {state.nav === 'tasks' && offlineEnabled && (
+            <button
+              type="button"
+              id="inline-new-task-btn"
+              className="md-btn-filled md-ripple ml-2 flex h-9 shrink-0 items-center gap-1.5 rounded-[10px] px-3.5 text-[12px] font-semibold leading-none"
+              onClick={() => openModal(<OfflineTaskDialog />)}
+            >
+              <Icon name="plus" className="h-4 w-4" />
+              {sidebar.offline}
+            </button>
+          )}
           {isFiles ? (
             <button
               id="mobile-view-toggle-btn"
@@ -284,7 +287,7 @@ export default function SheetHeader() {
       </div>
 
       {/* Subpage Filter / Tab Bar — single-line horizontal chip strip (R2) */}
-      <div id="sub-toolbar" className="mt-3 flex min-w-0 flex-col gap-2">
+      <div id="sub-toolbar" className="mt-3 flex min-w-0 flex-col gap-2 empty:hidden">
         {hasFilterStrip ? (
           <div
             id="tag-filter-bar"
@@ -420,51 +423,6 @@ export default function SheetHeader() {
             </button>
           </div>
         )}
-        {state.nav === 'tasks' ? (
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="md-container no-scrollbar inline-flex max-w-full items-center gap-1 overflow-x-auto rounded-[12px] p-1">
-              {taskTabs.map((tb) => {
-                const act = state.taskFilter === tb.id;
-                return (
-                  <button
-                    key={tb.id}
-                    type="button"
-                    data-task-filter={tb.id}
-                    aria-pressed={act}
-                    className={`md-ripple flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[9px] px-3 text-[12px] font-semibold ${
-                      act
-                        ? 'bg-[var(--md-secondary-container)] text-[var(--md-on-secondary-container)] shadow-sm'
-                        : 'md-text-variant hover:text-[var(--md-on-surface)]'
-                    }`}
-                    onClick={() => set('taskFilter', tb.id)}
-                  >
-                    <span>{tb.label}</span>
-                    <span
-                      className={`tabular-nums rounded-[6px] px-1.5 py-0.5 text-[12px] ${
-                        act
-                          ? 'bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)]'
-                          : 'bg-black/5 dark:bg-white/10'
-                      }`}
-                    >
-                      {tb.count}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-            {offlineEnabled ? (
-              <button
-                type="button"
-                id="inline-new-task-btn"
-                className="md-btn-filled md-ripple flex h-9 shrink-0 items-center gap-1.5 rounded-[10px] px-3.5 text-[12px] font-semibold leading-none"
-                onClick={() => openModal(<OfflineTaskDialog />)}
-              >
-                <Icon name="plus" className="h-4 w-4" />
-                {sidebar.offline}
-              </button>
-            ) : null}
-          </div>
-        ) : null}
       </div>
     </div>
   );

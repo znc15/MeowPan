@@ -1,10 +1,13 @@
-import { useEffect, useReducer, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import { Icon } from '../components/ui/Icon';
 import Pagination from '../components/ui/Pagination';
 import Spinner from '../components/ui/Spinner';
-import { api, formatApiErrorMessage, requestData, type JobDTO, type JobPage } from '../lib/api';
+import { api, ApiError, requestData, type JobDTO, type JobFilter, type JobPage } from '../lib/api';
+import { formatDateTime } from '../lib/i18n';
+import { formatError } from '../lib/i18n/errors';
+import { bytes, taskNames } from '../lib/resources';
 import { useApp } from '../lib/store';
-import { taskNames } from '../lib/resources';
+import './tasks-page.css';
 
 const JOB_STATUS_META = {
   queued: { zh: '排队中', en: 'Queued', cls: 'mp-status-info' },
@@ -15,6 +18,19 @@ const JOB_STATUS_META = {
   canceled: { zh: '已取消', en: 'Canceled', cls: 'mp-hairline md-container md-text-variant' },
 };
 
+const filters = [
+  { id: 'all', zh: '全部任务', en: 'All tasks', short: 'All' },
+  { id: 'active', zh: '未完成', en: 'In progress', short: 'Active' },
+  { id: 'completed', zh: '已完成', en: 'Completed', short: 'Done' },
+  { id: 'failed', zh: '失败 / 已取消', en: 'Failed / Canceled', short: '' },
+] as const;
+
+const sources: Record<string, { zh: string; en: string; icon: string }> = {
+  magnet: { zh: '磁力链接', en: 'Magnet', icon: 'magnet' },
+  torrent: { zh: '种子', en: 'Torrent', icon: 'file' },
+  http: { zh: 'HTTP', en: 'HTTP', icon: 'link-2' },
+};
+
 const taskNamesEn: Record<string, string> = {
   offline_download: 'Remote download',
   compress: 'Compress files',
@@ -22,149 +38,401 @@ const taskNamesEn: Record<string, string> = {
   policy_batch: 'Storage migration and import',
 };
 
-const PIPELINE_STAGES = [
-  { key: 'parse', zh: '解析来源', en: 'Resolve', icon: 'link-2' },
-  { key: 'fetch', zh: '节点拉取', en: 'Download', icon: 'server' },
-  { key: 'verify', zh: '校验转存', en: 'Verify', icon: 'shield-check' },
-  { key: 'store', zh: '写入网盘', en: 'Save', icon: 'folder-check' },
+const failureMessages: Record<string, string> = {
+  可用空间不足: 'Not enough storage space.',
+  超过离线下载大小上限: 'This file exceeds the remote download size limit.',
+  下载链接已失效: 'The download link has expired.',
+  离线下载未启用: 'Remote downloads are disabled.',
+  无法读取种子文件: 'Could not read the torrent file.',
+  目标目录或存储策略不可用: 'The destination folder or storage policy is unavailable.',
+  原节点已停用或用户组权限已变更:
+    'The original node is disabled or your group no longer has access.',
+  '所选节点已停用、保存位置或用户组权限已变更':
+    'The selected node is disabled, its destination changed or your group lost access.',
+  节点未启用或用户组无使用权限: 'No download node is available to your group.',
+  '连接失败，请检查公网地址、重定向或网络限制':
+    'Connection failed. Check the public URL, redirects and network restrictions.',
+  '节点下载失败，请检查种子、磁盘或任务状态':
+    'Download failed on the node. Check the torrent, disk and task status.',
+  离线文件保存失败: 'Could not save the downloaded file.',
+  节点文件转存失败: 'Could not save files from the node to your drive.',
+};
+
+function field(value: unknown) {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function failureReason(job: JobDTO, en: boolean) {
+  if (job.status !== 'failed') return '';
+  const message = field(job.error_message) || field(job.error_code);
+  if (!en) return message;
+  return (
+    failureMessages[message] ?? message.replace(/^源站返回 HTTP (\d+)$/, 'Source returned HTTP $1')
+  );
+}
+
+function byteSize(value: unknown) {
+  const raw = field(value);
+  return /^\d+$/.test(raw) ? bytes(raw) : '';
+}
+
+function transferSize(result: JobDTO['result'], en: boolean) {
+  const done = byteSize(result?.downloaded_bytes);
+  const total = byteSize(result?.total_bytes);
+  if (!done) return total && (en ? 'Total: ' + total : '共 ' + total);
+  const showTotal = total && result?.downloaded_bytes !== result?.total_bytes;
+  return (en ? 'Downloaded: ' : '已下载 ') + (showTotal ? done + ' / ' + total : done);
+}
+
+function executionLabel(job: JobDTO, result: JobDTO['result'], en: boolean) {
+  const { payload } = job;
+  if (payload?.source === 'http' || result?.executor_id === 'local')
+    return en ? 'This server' : '本站';
+  const preferred = field(result?.preferred_name) || field(payload?.preferred_name);
+  const selected = field(payload?.node_id);
+  const executor = field(result?.executor_name) || field(result?.executor_id);
+  if (!executor) {
+    if (preferred) return en ? 'Preferred: ' + preferred : '首选节点：' + preferred;
+    if (selected) return en ? 'Selected node' : '已指定节点';
+    return payload?.source ? (en ? 'Automatic selection' : '自动选择节点') : '';
+  }
+  const engine = field(result?.engine);
+  const details = [
+    executor,
+    field(result?.region),
+    engine === 'aria2' ? 'Aria2' : engine === 'qbittorrent' ? 'qBittorrent' : engine,
+  ]
+    .filter(Boolean)
+    .join(' / ');
+  if (result?.reassigned === true)
+    return (
+      (en ? 'Switched to backup before start: ' : '执行前已切换备用节点：') +
+      (preferred ? preferred + ' → ' : '') +
+      details
+    );
+  if (!selected && (payload?.source === 'torrent' || payload?.source === 'magnet'))
+    return (en ? 'Auto-selected: ' : '自动选择：') + details;
+  return details;
+}
+
+function destination(direct: boolean, done: boolean, saved: unknown, en: boolean) {
+  if (direct) {
+    if (done) return en ? 'Saved to node only' : '仅存于下载节点';
+    return en ? 'Node only' : '仅保存到节点';
+  }
+  if (typeof saved === 'number')
+    return en
+      ? `Saved to drive: ${saved} ${saved === 1 ? 'file' : 'files'}`
+      : `已转存 ${saved} 个文件到网盘`;
+  if (done) return en ? 'Saved to drive' : '已存入网盘';
+  return en ? 'Save to drive' : '转存网盘';
+}
+
+const stages = [
+  { key: 'parse', zh: '解析', en: 'Resolve' },
+  { key: 'fetch', zh: '下载', en: 'Download' },
+  { key: 'verify', zh: '校验', en: 'Verify' },
+  { key: 'store', zh: '转存', en: 'Save' },
 ];
 
-function formatDateTime(iso?: string | null): string {
-  if (!iso) return '—';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+function Pipeline({ job, direct, en }: { job: JobDTO; direct: boolean; en: boolean }) {
+  const steps = direct ? stages.slice(0, 2) : stages;
+  const current = steps.findIndex(({ key }) => key === job.stage);
+  if (current < 0) return null;
+  return (
+    <ol className="mp-task-steps" aria-label={en ? 'Download stages' : '下载阶段'}>
+      {steps.map((stage, index) => (
+        <li key={stage.key} aria-current={index === current ? 'step' : undefined}>
+          {index < current && <Icon name="check" className="h-3.5 w-3.5" />}
+          {en ? stage.en : stage.zh}
+        </li>
+      ))}
+    </ol>
+  );
 }
 
-function getJobStageIndex(job: JobDTO): number {
-  const stage = job.stage.toLowerCase();
-  if (job.status === 'succeeded' || stage === 'completed' || stage === 'done') return 3;
-  if (/verify|checksum|validate/.test(stage)) return 2;
-  if (/store|save|persist|commit|complete/.test(stage)) return 3;
-  if (/fetch|download|pull|transfer|copy|upload/.test(stage)) return 1;
-  if (/parse|resolve|init|queue|start/.test(stage)) return 0;
-  const progress = Math.max(0, Math.min(100, job.progress || 0));
-  if (progress >= 75) return 3;
-  if (progress >= 50) return 2;
-  if (progress >= 25) return 1;
-  return 0;
-}
+type Action = 'pause' | 'retry' | 'cancel' | 'locate';
 
-function JobStatusPill({ status, en }: { status: JobDTO['status']; en: boolean }) {
-  const meta = JOB_STATUS_META[status] ?? {
-    en: status,
-    zh: status,
-    cls: 'mp-hairline md-container md-text-variant',
+const TaskRow = memo(function TaskRow({
+  job,
+  owner,
+  en,
+  onAction,
+}: {
+  job: JobDTO;
+  owner?: string;
+  en: boolean;
+  onAction: (job: JobDTO, action: Action) => Promise<void>;
+}) {
+  const [pending, setPending] = useState<Action>();
+  const { payload, result, status } = job;
+  const meta = JOB_STATUS_META[status];
+  const offline = job.kind === 'offline_download';
+  const own = offline && !!owner && job.user_id === owner;
+  const done = status === 'succeeded';
+  const active = status === 'running' || status === 'queued';
+  const paused = status === 'paused';
+  const title = (en ? taskNamesEn : taskNames)[job.kind] ?? job.kind;
+  const name = offline ? field(payload?.filename) : field(payload?.name);
+  const fileId = field(result?.node_id);
+  const mode = result?.mode ?? payload?.mode;
+  const direct =
+    offline && (mode === 'node' || (!mode && done && !fileId && payload?.source !== 'http'));
+  // Retry resets the stage before the previous execution result is replaced.
+  const waiting =
+    status === 'queued' ||
+    ['queued', 'running', 'parse'].includes(job.stage) ||
+    (status === 'canceled' && !job.progress);
+  const execution = waiting ? undefined : result;
+  const executor = offline ? executionLabel(job, execution, en) : '';
+  const size = offline ? transferSize(execution, en) : '';
+  const progress = done
+    ? 100
+    : status === 'queued' || job.stage === 'running'
+      ? 0
+      : Math.min(100, Math.max(0, job.progress || 0));
+  const failure = failureReason(job, en);
+  const source = sources[field(payload?.source)];
+  const unknownTotal = job.stage === 'fetch' && !!size && !field(execution?.total_bytes);
+  const locate = fileId && !direct;
+  const action = async (kind: Action) => {
+    setPending(kind);
+    try {
+      await onAction(job, kind);
+    } finally {
+      setPending(undefined);
+    }
   };
-  return (
-    <span
-      className={`inline-flex shrink-0 items-center rounded-[6px] px-2 py-0.5 text-[12px] font-semibold ${meta.cls}`}
-    >
-      {en ? meta.en : meta.zh}
-    </span>
-  );
-}
 
-function JobPipeline({ job, direct, en }: { job: JobDTO; direct: boolean; en: boolean }) {
-  const stages = direct ? PIPELINE_STAGES.slice(0, 2) : PIPELINE_STAGES;
-  const current = Math.min(stages.length - 1, getJobStageIndex(job));
-  const track = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const el = track.current;
-    const step = el?.querySelector<HTMLElement>('[aria-current="step"]');
-    if (el && step && el.scrollWidth > el.clientWidth)
-      el.scrollLeft = step.offsetLeft - (el.clientWidth - step.offsetWidth) / 2;
-  }, [current]);
   return (
-    <div ref={track} className="relative overflow-x-auto pb-1">
-      <div
-        className={`flex items-center gap-1 rounded-[12px] md-sheet p-2 ${direct ? '' : 'min-w-[460px]'}`}
-      >
-        {stages.map((stage, idx) => {
-          const passed = job.status === 'succeeded' ? true : idx < current;
-          const isCurrent = job.status !== 'succeeded' && idx === current;
-          let nodeCls = 'md-container md-text-variant';
-          let iconName = stage.icon;
-          if (passed) {
-            nodeCls = 'mp-status-success';
-            iconName = 'check';
-          } else if (isCurrent && job.status === 'failed') {
-            nodeCls = 'mp-status-error';
-            iconName = 'alert-triangle';
-          } else if (isCurrent && job.status === 'paused') {
-            nodeCls = 'mp-status-warn';
-          } else if (isCurrent && job.status === 'canceled') {
-            nodeCls = 'mp-hairline md-container md-text-variant';
-          } else if (isCurrent && (job.status === 'running' || job.status === 'queued')) {
-            nodeCls = 'mp-status-info';
-          }
-          return (
-            <div
-              key={stage.key}
-              aria-current={idx === current ? 'step' : undefined}
-              className="flex flex-1 items-center last:flex-none"
-            >
+    <article className="mp-task" data-status={status} data-job-id={job.id} aria-busy={!!pending}>
+      <header className="mp-task-heading">
+        <span className={`mp-pill ${meta.cls}`}>{en ? meta.en : meta.zh}</span>
+        <h3 className="select-text font-semibold md-text" title={name || title}>
+          {name && !offline ? title + (en ? ': ' : '：') : ''}
+          {name || title}
+        </h3>
+      </header>
+      {offline && (
+        <div className="mp-task-details">
+          {source && (
+            <span>
+              <Icon name={source.icon} />
+              {en ? source.en : source.zh}
+            </span>
+          )}
+          {executor && (
+            <span className="mp-task-executor">
+              <Icon name="server" />
+              {executor}
+            </span>
+          )}
+          <span>
+            <Icon name={direct ? 'hard-drive' : 'folder'} />
+            {destination(direct, done, result?.saved_count, en)}
+          </span>
+        </div>
+      )}
+      {failure && (
+        <div className="mp-task-error select-text">
+          <Icon name="alert-circle" />
+          {failure}
+        </div>
+      )}
+      {!done && status !== 'queued' && progress > 0 && (
+        <div className="mp-task-progress">
+          {offline && <Pipeline job={job} direct={direct} en={en} />}
+          {!unknownTotal && (
+            <div className="mp-task-meter">
               <div
-                className={`flex shrink-0 flex-col sm:flex-row items-center gap-1.5 rounded-[10px] px-1 sm:px-2.5 py-1.5 text-[12px] font-semibold ${nodeCls}`}
+                role="progressbar"
+                aria-label={en ? 'Task progress' : '任务进度'}
+                aria-valuenow={progress}
               >
-                <Icon name={iconName} className="h-3.5 w-3.5" />
-                <span>{en ? stage.en : stage.zh}</span>
+                <div style={{ width: progress + '%' }} />
               </div>
-              {idx < stages.length - 1 ? (
-                <div
-                  className="sm:mx-1 h-[2px] min-w-[3px] flex-1 rounded-full"
-                  style={{
-                    backgroundColor:
-                      idx < current ? 'var(--rx-green-8)' : 'var(--md-outline-variant)',
-                  }}
-                />
-              ) : null}
+              <strong>
+                {en ? 'Overall ' : '总进度 '}
+                {progress}%
+              </strong>
             </div>
-          );
-        })}
-      </div>
-    </div>
+          )}
+        </div>
+      )}
+      <footer className="mp-task-meta tabular-nums">
+        {size && (
+          <span
+            className="font-medium md-text"
+            title={
+              [execution?.downloaded_bytes, execution?.total_bytes].filter(Boolean).join(' / ') +
+              ' B'
+            }
+          >
+            {size}
+          </span>
+        )}
+        {done && <span>100%</span>}
+        {offline ? (
+          job.attempt > 0 && <span>{en ? `Runs: ${job.attempt}` : `执行 ${job.attempt} 次`}</span>
+        ) : (
+          <span>
+            {en
+              ? `Attempt ${job.attempt}/${job.max_attempts}`
+              : `尝试 ${job.attempt}/${job.max_attempts}`}
+          </span>
+        )}
+        <time dateTime={job.updated_at}>
+          {en ? 'Updated ' : '更新于 '}
+          {formatDateTime(en ? 'en-US' : 'zh-CN', job.updated_at)}
+        </time>
+      </footer>
+      {(locate || (own && !done)) && (
+        <div className="mp-task-actions">
+          {locate && (
+            <button
+              type="button"
+              className="mp-tonal"
+              disabled={!!pending}
+              onClick={() => void action('locate')}
+            >
+              <Icon name="folder-open" />
+              {pending === 'locate'
+                ? en
+                  ? 'Locating…'
+                  : '定位中…'
+                : en
+                  ? 'Show in folder'
+                  : '打开所在位置'}
+            </button>
+          )}
+          {own && active && (
+            <button
+              type="button"
+              className="mp-tonal"
+              data-pause-job={job.id}
+              disabled={!!pending}
+              onClick={() => void action('pause')}
+            >
+              {pending === 'pause' ? (en ? 'Pausing…' : '暂停中…') : en ? 'Pause' : '暂停'}
+            </button>
+          )}
+          {own && (paused || status === 'failed' || status === 'canceled') && (
+            <button
+              type="button"
+              className="mp-button"
+              data-retry-job={job.id}
+              disabled={!!pending}
+              onClick={() => void action('retry')}
+            >
+              <Icon name={paused ? 'play' : 'rotate-ccw'} />
+              {pending === 'retry'
+                ? en
+                  ? 'Submitting…'
+                  : '提交中…'
+                : paused
+                  ? en
+                    ? 'Resume'
+                    : '继续'
+                  : en
+                    ? 'Retry'
+                    : '重试'}
+            </button>
+          )}
+          {own && (active || paused) && (
+            <button
+              type="button"
+              className="mp-text"
+              data-cancel-job={job.id}
+              disabled={!!pending}
+              onClick={() => void action('cancel')}
+            >
+              {pending === 'cancel' ? (en ? 'Canceling…' : '取消中…') : en ? 'Cancel' : '取消'}
+            </button>
+          )}
+        </div>
+      )}
+    </article>
   );
+});
+
+function group(status: JobDTO['status']): JobFilter {
+  if (status === 'succeeded') return 'completed';
+  return status === 'failed' || status === 'canceled' ? 'failed' : 'active';
 }
 
-export default function TasksPage() {
+// The API returns UTC times with variable fractional precision.
+function newer(a: JobDTO, b: JobDTO) {
+  return a.updated_at.replace(/Z$/, '') > b.updated_at.replace(/Z$/, '');
+}
+
+type Query = { filter: JobFilter; page: number };
+type PageResult = { query: Query; version: number; data?: JobPage; error?: unknown };
+
+function TaskHistory() {
   const { state, set, toast, goNav, patch, refreshUser } = useApp();
-  const { taskFilter, user } = state;
+  const { taskFilter, backendJobs } = state;
+  const owner = state.user.id;
   const en = state.locale === 'en-US';
-  const names = en ? taskNamesEn : taskNames;
-  const [disconnected, offline] = useState(false);
-  const [actionId, setActionId] = useState<string | null>(null);
-  const newest = state.backendJobs[0]?.id;
-  const [query, setQuery] = useState({ filter: taskFilter, owner: user.id, newest, page: 1 });
-  if (query.filter !== taskFilter || query.owner !== user.id || query.newest !== newest)
-    setQuery({ filter: taskFilter, owner: user.id, newest, page: 1 });
+  const [disconnected, setDisconnected] = useState(false);
+  const [query, setQuery] = useState<Query>({ filter: taskFilter, page: 1 });
+  // Creating a task from the dialog prepends it to the store. A stream snapshot
+  // also replaces that list but must preserve the page the user is reading.
+  const newest = backendJobs[0]?.id;
+  const [head, setHead] = useState(newest);
+  if (head !== newest) setHead(newest);
+  if (query.filter !== taskFilter || (head !== newest && taskFilter === 'all'))
+    setQuery({ filter: taskFilter, page: 1 });
+
   const [version, refresh] = useReducer((n: number) => n + 1, 0);
-  const [result, setResult] = useState<{
-    query: typeof query;
-    version: number;
-    data?: JobPage;
-    error?: string;
-  }>();
+  const [result, setResult] = useState<PageResult>();
   const history = result?.query === query ? result.data : undefined;
   const refreshing = result?.query !== query || result.version !== version;
-  const error = !refreshing && result?.error;
-
+  const error = !refreshing && result?.error ? formatError(state.locale, result.error) : '';
   const currentPage = useRef(1);
+  const totalJobs = useRef<number | undefined>(undefined);
+  const latest = useRef(new Map<string, JobDTO>());
+  const timer = useRef<number | undefined>(undefined);
+  const mounted = useRef(false);
+
+  const scheduleRefresh = useCallback(() => {
+    if (timer.current !== undefined) return;
+    timer.current = window.setTimeout(() => {
+      timer.current = undefined;
+      refresh();
+    }, 250);
+  }, []);
+
   useEffect(() => {
     currentPage.current = query.page;
     document.getElementById('content-scroll')?.scrollTo(0, 0);
   }, [query]);
 
   useEffect(() => {
+    window.clearTimeout(timer.current);
+    timer.current = undefined;
     const controller = new AbortController();
     const { signal } = controller;
     void api.jobs
       .page(currentPage.current, query.filter, signal)
       .then((data) => {
         if (signal.aborted) return;
+        if (data.page !== currentPage.current)
+          document.getElementById('content-scroll')?.scrollTo(0, 0);
         currentPage.current = data.page;
-        setResult({ query, version, data });
+        // The page read and the initial stream snapshot can arrive in either order.
+        const initial = totalJobs.current === undefined;
+        if (initial && latest.current.size > data.counts.all) scheduleRefresh();
+        const items = data.items.map((job) => {
+          const live = latest.current.get(job.id);
+          if (live && newer(live, job)) {
+            if (initial && group(live.status) !== group(job.status)) scheduleRefresh();
+            return live;
+          }
+          latest.current.set(job.id, job);
+          return job;
+        });
+        setResult({ query, version, data: { ...data, items } });
+        totalJobs.current = data.counts.all;
         set('jobCounts', data.counts);
       })
       .catch((err) => {
@@ -173,342 +441,186 @@ export default function TasksPage() {
             query,
             version,
             data: prev?.query === query ? prev.data : undefined,
-            error: formatApiErrorMessage(err),
+            error: err,
           }));
       });
     return () => controller.abort();
-  }, [query, version, set]);
+  }, [query, version, set, scheduleRefresh]);
+
+  const receive = useCallback(
+    (jobs: JobDTO[], snapshot = false) => {
+      const changes = new Map<string, JobDTO>();
+      for (const job of jobs) {
+        const previous = latest.current.get(job.id);
+        if (previous && newer(previous, job)) continue;
+        latest.current.set(job.id, job);
+        changes.set(job.id, job);
+        // Created-at ordering and all four totals are stable within a filter group.
+        if (previous ? group(previous.status) !== group(job.status) : !snapshot) scheduleRefresh();
+        // The notification menu consumes statuses, not individual progress ticks.
+        if (!snapshot && previous?.status !== job.status) {
+          set('backendJobs', (items) =>
+            items.some((item) => item.id === job.id)
+              ? items.map((item) => (item.id === job.id ? job : item))
+              : [...items, job],
+          );
+        }
+      }
+      if (snapshot) {
+        if (totalJobs.current !== undefined && jobs.length > totalJobs.current) scheduleRefresh();
+        setHead(jobs[0]?.id);
+        set(
+          'backendJobs',
+          jobs.map((job) => latest.current.get(job.id) ?? job),
+        );
+      }
+      setResult((prev) => {
+        if (!prev?.data?.items.some((item) => changes.has(item.id))) return prev;
+        const items = prev.data.items.map((item) => changes.get(item.id) ?? item);
+        return { ...prev, data: { ...prev.data, items } };
+      });
+    },
+    [set, scheduleRefresh],
+  );
 
   useEffect(() => {
+    mounted.current = true;
     const es = new EventSource(api.jobs.streamUrl(), { withCredentials: true });
-    es.onopen = () => offline(false);
-    es.onerror = () => offline(true);
     let connected = false;
-    let timer: number | undefined;
-    const statuses = new Map<string, JobDTO['status']>();
-    const scheduleRefresh = () => {
-      if (timer !== undefined) return;
-      timer = window.setTimeout(() => {
-        timer = undefined;
-        refresh();
-      }, 250);
+    es.onopen = () => {
+      setDisconnected(false);
+      // A reconnect can miss changes to history outside the latest 200 rows.
+      if (connected) scheduleRefresh();
+      connected = true;
     };
-    const onSnapshot = (event: Event) => {
-      const raw = (event as MessageEvent<string>).data;
+    es.onerror = () => setDisconnected(true);
+    const onEvent = (event: MessageEvent<string>) => {
+      let data;
       try {
-        const parsed: unknown = JSON.parse(raw);
-        if (!Array.isArray(parsed)) return;
-        const jobs = parsed as JobDTO[];
-        statuses.clear();
-        for (const job of jobs) statuses.set(job.id, job.status);
-        set('backendJobs', jobs);
-        if (connected) scheduleRefresh();
-        connected = true;
+        data = JSON.parse(event.data);
       } catch {
-        // Ignore malformed stream events
+        return;
+      }
+      if (event.type === 'snapshot' && Array.isArray(data)) {
+        receive(data, true);
+      } else if (event.type === 'job' && typeof data?.id === 'string') {
+        receive([data]);
       }
     };
-    const onJob = (event: Event) => {
-      const raw = (event as MessageEvent<string>).data;
-      try {
-        const parsed: unknown = JSON.parse(raw);
-        if (!parsed || typeof parsed !== 'object') return;
-        const job = parsed as JobDTO;
-        if (typeof job.id !== 'string') return;
-        set('backendJobs', (prev) =>
-          prev.some((j) => j.id === job.id)
-            ? prev.map((j) => (j.id === job.id ? job : j))
-            : [...prev, job],
-        );
-        // A progress event can update a row in place. A status change can move it across pages.
-        if (statuses.get(job.id) !== job.status) scheduleRefresh();
-        statuses.set(job.id, job.status);
-        setResult((prev) =>
-          prev?.data?.items.some((j) => j.id === job.id && j.status === job.status)
-            ? {
-                ...prev,
-                data: {
-                  ...prev.data,
-                  items: prev.data.items.map((j) => (j.id === job.id ? job : j)),
-                },
-              }
-            : prev,
-        );
-      } catch {
-        // Ignore malformed stream events
-      }
-    };
-    es.addEventListener('snapshot', onSnapshot);
-    es.addEventListener('job', onJob);
+    es.addEventListener('snapshot', onEvent);
+    es.addEventListener('job', onEvent);
     return () => {
-      window.clearTimeout(timer);
-      es.removeEventListener('snapshot', onSnapshot);
-      es.removeEventListener('job', onJob);
+      mounted.current = false;
+      window.clearTimeout(timer.current);
       es.close();
     };
-  }, [set, user.id]);
-  async function locate(id: string) {
-    try {
-      const { node } = await api.files.get(id);
-      await refreshUser();
-      goNav('files');
-      patch({
-        currentFolderId: node.parent_id || 'root',
-        selectedIds: new Set([id]),
-        inspectedId: id,
-        search: '',
-        activeTag: '全部',
-        advType: 'all',
-        advSize: 'all',
-        advPolicy: 'all',
-      });
-    } catch (e) {
-      toast(formatApiErrorMessage(e), 'error');
-    }
-  }
+  }, [receive, scheduleRefresh]);
 
-  const retryJob = async (job: JobDTO) => {
-    setActionId(job.id);
-    try {
-      await api.jobs.retry(job.id);
-      toast(
-        job.status === 'paused'
-          ? en
-            ? 'Task resumed'
-            : '已继续任务'
-          : en
-            ? 'Task resubmitted'
-            : '已重新提交任务',
-      );
-      refresh();
-    } catch (err) {
-      toast(formatApiErrorMessage(err), 'error');
-    } finally {
-      setActionId(null);
-    }
-  };
+  const onAction = useCallback(
+    async (job: JobDTO, action: Action) => {
+      try {
+        if (action === 'locate') {
+          const id = field(job.result?.node_id);
+          const { node } = await api.files.get(id);
+          if (!mounted.current) return;
+          goNav('files');
+          patch({
+            currentFolderId: node.parent_id || 'root',
+            selectedIds: new Set([id]),
+            inspectedId: id,
+          });
+          void refreshUser();
+          return;
+        }
 
-  const stopJob = async (job: JobDTO, pause: boolean) => {
-    setActionId(job.id);
-    try {
-      if (pause)
-        await requestData('/api/v1/jobs/' + encodeURIComponent(job.id) + '/pause', {
-          method: 'POST',
-        });
-      else await api.jobs.cancel(job.id);
-      toast(pause ? (en ? 'Task paused' : '已暂停任务') : en ? 'Task canceled' : '已取消任务');
-      refresh();
-    } catch (err) {
-      toast(formatApiErrorMessage(err), 'error');
-    } finally {
-      setActionId(null);
-    }
-  };
+        const updated =
+          action === 'pause'
+            ? await requestData<JobDTO>('/api/v1/jobs/' + encodeURIComponent(job.id) + '/pause', {
+                method: 'POST',
+              })
+            : await api.jobs[action](job.id);
+        if (!mounted.current) return;
+        receive([updated]);
+        if (action === 'pause') toast(en ? 'Task paused' : '已暂停任务');
+        else if (action === 'cancel') toast(en ? 'Task canceled' : '已取消任务');
+        else if (job.status === 'paused') toast(en ? 'Task resumed' : '已继续任务');
+        else toast(en ? 'Task resubmitted' : '已重新提交任务');
+      } catch (err) {
+        if (!mounted.current) return;
+        if (err instanceof ApiError && err.status === 409) scheduleRefresh();
+        toast(formatError(state.locale, err), 'error');
+      }
+    },
+    [en, goNav, patch, receive, refreshUser, scheduleRefresh, state.locale, toast],
+  );
 
+  const refreshLabel = refreshing ? (en ? 'Refreshing…' : '刷新中…') : en ? 'Refresh' : '刷新';
+  const counts = history?.counts ?? state.jobCounts;
   return (
-    <div className="space-y-4 pb-8">
-      <div className="mp-row justify-end">
+    <div className="mp-tasks">
+      <div className="mp-task-tools">
+        <div role="group" aria-label={en ? 'Task status' : '任务状态'} className="mp-task-filters">
+          {filters.map(({ id, zh, en: english, short }) => (
+            <button
+              key={id}
+              type="button"
+              data-task-filter={id}
+              aria-pressed={taskFilter === id}
+              onClick={() => set('taskFilter', id)}
+            >
+              {en && short ? (
+                <>
+                  <span className="mp-task-wide">{english}</span>
+                  <span className="mp-task-short">{short}</span>
+                </>
+              ) : (
+                <span>{en ? english : zh}</span>
+              )}
+              <span className="tabular-nums">{counts[id]}</span>
+            </button>
+          ))}
+        </div>
         {disconnected && (
           <span role="status" className="mp-status-warn mp-pill">
             {en ? 'Reconnecting' : '正在重新连接'}
           </span>
-        )}{' '}
+        )}
         <button
           type="button"
           id="refresh-jobs-btn"
           disabled={refreshing}
+          aria-label={refreshLabel}
+          title={refreshLabel}
           onClick={refresh}
-          className="md-btn-tonal md-ripple flex shrink-0 items-center gap-1.5 rounded-[10px] px-3.5 py-2 text-[12px] font-semibold disabled:opacity-50"
+          className="mp-text"
         >
-          <Icon name="refresh-cw" className="h-3.5 w-3.5" />
-          {refreshing ? (en ? 'Refreshing…' : '刷新中…') : en ? 'Refresh' : '刷新'}
+          <Icon name="refresh-cw" className="h-4 w-4" />
+          <span>{refreshLabel}</span>
         </button>
       </div>
-
       {error && (
-        <div role="alert" className="mp-status-error rounded-[12px] p-3 text-[13px]">
+        <div role="alert" className="mp-status-error rounded-[12px] p-3">
           {error}
         </div>
       )}
       {!history ? (
         !error && <Spinner />
       ) : history.counts.all === 0 ? (
-        <div className="md-container rounded-[16px] p-10 text-center text-[13px] md-text-variant">
-          {en ? 'No tasks yet' : '暂无任务'}
-        </div>
+        <div className="mp-empty">{en ? 'No tasks yet' : '暂无任务'}</div>
       ) : history.total === 0 ? (
-        <div className="md-container rounded-[16px] p-10 text-center">
-          <div className="text-[13px] md-text-variant">
-            {en ? 'No matching tasks' : '没有匹配的任务'}
-          </div>
-          <button
-            type="button"
-            onClick={() => set('taskFilter', 'all')}
-            className="md-btn-tonal md-ripple mt-3 rounded-[10px] px-4 py-2 text-[12px] font-semibold"
-          >
+        <div className="mp-empty">
+          <div>{en ? 'No matching tasks' : '没有匹配的任务'}</div>
+          <button type="button" onClick={() => set('taskFilter', 'all')} className="mp-tonal mt-3">
             {en ? 'Clear filter' : '清除筛选'}
           </button>
         </div>
       ) : (
-        <div className="space-y-3">
-          {history.items.map((job) => {
-            const progress = Math.max(0, Math.min(100, job.progress || 0));
-            const barColor =
-              job.status === 'failed'
-                ? 'var(--rx-red-9)'
-                : job.status === 'succeeded'
-                  ? 'var(--rx-green-9)'
-                  : job.status === 'paused'
-                    ? 'var(--rx-amber-9)'
-                    : job.status === 'canceled'
-                      ? 'var(--md-outline)'
-                      : 'var(--md-primary)';
-            const busy = actionId === job.id;
-            const own = job.kind === 'offline_download' && job.user_id === state.user.id;
-            const node = job.result?.node_id;
-            const direct =
-              (job.result?.mode ?? job.payload?.mode) === 'node' ||
-              (own && job.status === 'succeeded' && !node);
-            const executor = job.result?.executor_name;
-            const count = job.result?.saved_count;
-            return (
-              <div key={job.id} className="md-card rounded-[16px] p-4">
-                <div className="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span
-                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px]"
-                        style={{
-                          backgroundColor: 'var(--md-primary-container)',
-                          color: 'var(--md-on-primary-container)',
-                        }}
-                      >
-                        <Icon name="git-branch" className="h-4 w-4" />
-                      </span>
-                      <span className="truncate text-[15px] font-semibold md-text">
-                        {job.kind === 'offline_download'
-                          ? String(job.payload?.filename || names.offline_download)
-                          : (names[job.kind] ?? job.kind)}
-                      </span>
-                      <JobStatusPill status={job.status} en={en} />
-                    </div>
-                    <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[12px] md-text-variant">
-                      <span className="tabular-nums">
-                        {en
-                          ? own
-                            ? `Runs: ${job.attempt}`
-                            : `Attempt ${job.attempt}/${job.max_attempts}`
-                          : own
-                            ? `执行 ${job.attempt} 次`
-                            : `尝试 ${job.attempt}/${job.max_attempts}`}
-                      </span>
-                      <span className="tabular-nums">
-                        {en ? 'Progress' : '进度'} {progress}%
-                      </span>
-                      <span>
-                        {en ? 'Updated' : '更新于'} {formatDateTime(job.updated_at)}
-                      </span>
-                      {typeof executor === 'string' && (
-                        <span>{[executor, job.result?.region].filter(Boolean).join(' / ')}</span>
-                      )}
-                      {typeof count === 'number' && (
-                        <span>{en ? `Files saved: ${count}` : `已转存 ${count} 个文件`}</span>
-                      )}
-                    </div>
-                  </div>
-                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                    {typeof node === 'string' && (
-                      <button className="mp-tonal" onClick={() => void locate(node)}>
-                        {en ? 'Show in folder' : '打开所在位置'}
-                      </button>
-                    )}
-                    {own && ['failed', 'canceled', 'paused'].includes(job.status) ? (
-                      <button
-                        type="button"
-                        data-retry-job={job.id}
-                        disabled={busy}
-                        onClick={() => void retryJob(job)}
-                        className="md-btn-filled md-ripple rounded-[8px] px-3 py-1.5 text-[12px] font-semibold disabled:opacity-50"
-                      >
-                        {busy
-                          ? en
-                            ? 'Submitting…'
-                            : '提交中…'
-                          : job.status === 'paused'
-                            ? en
-                              ? 'Resume'
-                              : '继续'
-                            : en
-                              ? 'Retry'
-                              : '重试'}
-                      </button>
-                    ) : null}
-                    {own && ['queued', 'running'].includes(job.status) && (
-                      <button
-                        type="button"
-                        className="mp-tonal"
-                        disabled={busy}
-                        onClick={() => void stopJob(job, true)}
-                      >
-                        {en ? 'Pause' : '暂停'}
-                      </button>
-                    )}
-                    {own && ['queued', 'running', 'paused'].includes(job.status) ? (
-                      <button
-                        type="button"
-                        data-cancel-job={job.id}
-                        disabled={busy}
-                        onClick={() => void stopJob(job, false)}
-                        className="md-btn-tonal md-ripple rounded-[8px] px-3 py-1.5 text-[12px] font-semibold disabled:opacity-50"
-                      >
-                        {en ? 'Cancel' : '取消'}
-                      </button>
-                    ) : null}
-                  </div>
-                </div>
-
-                <div
-                  role="progressbar"
-                  aria-label={en ? 'Download progress' : '下载进度'}
-                  aria-valuenow={progress}
-                  className="md-sheet mt-3 h-2 w-full overflow-hidden rounded-[6px]"
-                >
-                  <div
-                    className={`h-full ${job.status === 'running' ? 'md-progress-active' : ''}`}
-                    style={{ width: `${progress}%`, backgroundColor: barColor }}
-                  />
-                </div>
-
-                <div className="mt-3">
-                  {own && <JobPipeline job={job} direct={direct} en={en} />}
-                  {own && direct && (
-                    <p className="mp-sub">
-                      {job.status === 'succeeded'
-                        ? en
-                          ? 'Saved to the download node only'
-                          : '文件已保存在下载节点，未转存网盘'
-                        : en
-                          ? 'Save to the download node only'
-                          : '仅保存到下载节点'}
-                    </p>
-                  )}
-                  {own && job.status === 'failed' && (
-                    <p className="mp-sub">
-                      {PIPELINE_STAGES[getJobStageIndex(job)]?.[en ? 'en' : 'zh']}
-                      {en ? ' failed' : '失败'}
-                    </p>
-                  )}
-                </div>
-
-                {job.error_message || job.error_code ? (
-                  <div className="mp-status-error mt-2.5 flex items-start gap-2 rounded-[10px] px-3 py-2 text-[12px]">
-                    <Icon name="alert-circle" className="mt-0.5 h-4 w-4 shrink-0" />
-                    <span className="break-all">{job.error_message || job.error_code}</span>
-                  </div>
-                ) : null}
-              </div>
-            );
-          })}
+        <>
+          {history.items
+            .filter((job) => taskFilter === 'all' || group(job.status) === taskFilter)
+            .map((job) => (
+              <TaskRow key={job.id} job={job} en={en} owner={owner} onAction={onAction} />
+            ))}
           <Pagination
             page={history.page}
             pages={history.total_pages}
@@ -516,8 +628,13 @@ export default function TasksPage() {
             disabled={refreshing}
             onChange={(page) => setQuery({ ...query, page })}
           />
-        </div>
+        </>
       )}
     </div>
   );
+}
+
+export default function TasksPage() {
+  const { state } = useApp();
+  return <TaskHistory key={state.user.id} />;
 }
