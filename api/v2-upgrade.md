@@ -24,6 +24,11 @@
 - `GET/PUT /admin/settings/registration-domains` 管理注册域名与邮件服务。启用过滤后，密码注册先调用 `POST /auth/registration-code` 验证邮箱。域名按完整名称匹配，拒绝优先。
 - `GET/PATCH /admin/settings`：`offline_enabled,billing_enabled,download_enabled` 默认开启；`offline_max_size_bytes` 默认 `"5368709120"`。`aria2_enabled,aria2_rpc_url,aria2_rpc_secret` 配置 RPC，URL 不带账号或查询串；只返回 `aria2_secret_configured`，空密钥保留。
 
+## 翻页
+
+- `GET /jobs?page=2&limit=10&filter=completed` 按状态翻页。`items` 为本页任务，`total` 为筛选后的总数，`counts` 包含 `all,active,completed,failed` 四组计数。
+- `GET /files/{id}` 的文件动态、`/auth/me/stats` 的账号活动、`/billing/wallet` 的积分明细、`/policy-batches` 的批次、`/admin/billing/reconciliation` 的差异订单均可传 `page`，每页 10 条。页码从 1 开始，结果中的 `page,pages,total` 分别为实际页码、总页数和记录数。省略时按原接口返回近期记录。
+
 ## 离线下载
 
 调用 `GET /jobs/offline-nodes` 选择组内节点。`POST /jobs/offline` 传 `url` 或 `torrent_base64` 二选一，可带 `node_id,parent_id,policy_id,filename`，返回 201 Job。目标目录默认 `root`。`GET /jobs/stream` 先发 `snapshot`，随后按 `job` 事件的 id 更新；断开后从 `GET /jobs` 刷新。
@@ -39,15 +44,15 @@
 - `POST /billing/orders` 支持 `Idempotency-Key`。例：`{"type":"plan","product_id":"plan-pro","cycle":"monthly"}`。套餐周期 `monthly|yearly`；扩容包 `pack` 或积分充值 `points` 用 `once`。积分充值的 `product_id` 为积分数字符串，100 积分抵 1 元。
 - `GET /billing/wallet` 取得渠道与积分余额。`POST /billing/orders/{id}/pay` 传 `payment_method`，按可用渠道选择 `points|manual|wechat|alipay|stripe|custom`。从 `GET /billing/orders/{id}` 读取 `amount_cents,status,checkout_until,refunded_cents,refund_request`。外部跳转返回后查询到账状态，`paid` 后刷新权益；`POST /billing/orders/{id}/cancel` 取消允许撤回的待付订单。
 - 支付渠道通知入口是 `POST /api/v1/billing/notify/{channel}`。密钥配置、签名和通知字段见 [OpenAPI](openapi.yaml) 中的 `/billing/notify/{channel}`。Stripe 使用正式环境事件。接入时核对原订单金额、重复通知和退款撤权。
-- `GET /public/shares/{token}/checkout` 获取分享现价和订单状态，访客浏览器需保留购买凭据 Cookie。`POST` 传 `price_cents,payment_method`。价格变化返回 409，刷新后由用户确认；已送审或在途订单按锁定金额处理。分享收益按下单时的 `MEOWPAN_SHARE_BPS` 计算，默认 8000 基点，冻结 7 天。
-- `/admin/billing/plans` 和 `/admin/billing/packs` 管理商品。`GET /admin/billing/orders` 查询订单，`PATCH /admin/billing/orders/{id}` 提交 `status=paid|refunded|reject|canceled`。线下到账和退款须两名不同管理员复核；账目核对见 `/admin/billing/reconciliation`。
+- `GET /public/shares/{token}/checkout` 获取分享现价和订单状态，访客浏览器需保留购买凭据 Cookie。`POST` 传 `price_cents,payment_method`。价格变化返回 409，刷新后由用户确认；已支付或渠道收款中的订单按锁定金额处理。分享收益按下单时的 `MEOWPAN_SHARE_BPS` 计算，默认 8000 基点，冻结 7 天。
+- `/admin/billing/plans` 和 `/admin/billing/packs` 管理商品。`GET /admin/billing/orders` 查询订单，`PATCH /admin/billing/orders/{id}` 提交 `status=paid|refunded|canceled`。一名管理员确认后，线下到账、登记退款和退回积分立即生效。原路退款按支付渠道回执结算；账目核对见 `/admin/billing/reconciliation`。
 - `POST /admin/billing/redeem-codes` 生成 `plan|pack|quota|points` 兑换码，分别指定 `target_id`、`quota_bytes` 或 `points`，可设置份数、次数及有效期。仅生成时返回完整码。`POST /billing/redeem` 传 `{code}` 核销，按商品刷新会员、额度或钱包。
 
 ## 个人中心与文件
 
 - `PATCH /auth/me` 支持 `avatar_text`（1–4 个字符）、`avatar_bg`、`name`、`bio`。`POST /auth/change-password` 传 `{current_password,new_password}`，成功后返回用户资料并撤销其他会话；保留原 `PATCH /auth/me` 改密入口。
 
-- `GET /auth/me/stats`：`file_types` 内 image/doc/video/audio/archive/code/other 各含 `count,size_bytes`（在用文件）；`policies[]` 为 `policy_id,size_bytes`（含回收站）。另有 `share_count,trash_count,api_token_count,webdav_account_count,recent_events[]`。最近 20 条事件为 `id,action,level,occurred_at,target_type,target_id,error_code`。
+- `GET /auth/me/stats`：`file_types` 内 image/doc/video/audio/archive/code/other 各含 `count,size_bytes`（在用文件）；`policies[]` 为 `policy_id,size_bytes`（含回收站）。另有 `share_count,trash_count,api_token_count,webdav_account_count,recent_events[]`。默认最近 20 条事件为 `id,action,level,occurred_at,target_type,target_id,error_code`。
 - `GET/POST /auth/tokens`、`DELETE /auth/tokens/{id}`。传 `{name,scope:"read"|"write",expires_at?}`；read 仅 GET/HEAD。元数据 `id,name,scope,token_prefix,expires_at,last_used_at,revoked_at,created_at`，仅创建时返回 `token`。`DELETE /auth/sessions` 下线其他设备。
 - `POST /auth/2fa/setup` 返回 `secret,otpauth_uri`，用于配对。`POST /auth/2fa/verify` 传 `{code:"012345"}`，`POST /auth/2fa/disable` 传 `{password}` 或 `{code}`，返回 `two_fa_enabled`。`POST /auth/login` 返回 401 `MFA_REQUIRED` 时保留登录表单，带六位字符串 `totp_code` 重新提交 `email,password,remember_me?`。动态码为 SHA-1、30 秒，容差前后各一周期。
 - `GET/POST /webdav/accounts`、`PATCH/DELETE /webdav/accounts/{id}`。创建 `{name,username?,password?,root_path?,read_only?,enabled?}`，缺省自动生成凭据，密码仅创建时返回。自定义密码至少 12 位且含三类字符。列表另有 `id,last_used_at,created_at`；修改名称、根目录、只读及启用状态。客户端连接站点根路径 `/dav/`，Basic 独立凭据；支持 OPTIONS、PROPFIND（Depth 0/1）、GET、HEAD、PUT、MKCOL、DELETE、MOVE、COPY、LOCK、UNLOCK。移动或复制使用同源 Destination，重名返回 412，删除进回收站。
@@ -62,7 +67,7 @@
 
 ## 浏览、写入与历史版本
 
-- `GET /browse` 按目录、搜索条件、排序和签名游标取页，支持定位单项。筛选条件变更后清空游标。`GET /files/{id}/policy` 读取策略来源，`PUT` 传 `{"policy_id":""}` 恢复继承。未手动指定策略时，写入依次尝试可用的最近目录首选、组内加权分配或组默认。
+- `GET /browse` 按目录、搜索条件和排序取页。传 `page` 跳页，`cursor` 续查，或 `locate_id` 定位单项，三者任选其一。筛选条件变更后清空游标。`GET /files/{id}/policy` 读取策略来源，`PUT` 传 `{"policy_id":""}` 恢复继承。未手动指定策略时，写入依次尝试可用的最近目录首选、组内加权分配或组默认。
 - `POST /uploads` 创建会话，普通失败后用 `GET /uploads/{id}` 找出待补分片。S3 直传先请求 `/uploads/{id}/parts/{part_no}/sign`，上传成功后调用 `confirm`。直传失败可在原会话使用代理。`DELETE /uploads/{id}` 放弃上传并释放预留。
 - `POST /policy-batches` 预演迁移或导入，`POST /policy-batches/{id}/run` 执行。`MEOWPAN_IMPORT_ROOTS` 指定挂载目录，按操作系统路径列表分隔符分隔，以目录末级名称选择。迁移旧对象保留 24 小时后进入回收流程。
 - `GET /auth/me/version-usage` 分列历史用量与其中的回收站历史。`GET/PUT /files/{id}/version-policy` 控制单文件历史保留数量，默认 10，可设 0 至 100。版本下载和还原分别使用 `GET /files/{id}/versions/{version_id}/download`、`POST /files/{id}/versions/{version_id}/restore`。
@@ -70,6 +75,7 @@
 
 ## 分享、通知与举报
 
+- `POST /shares` 可传 `expires_at` 指定带时区的 RFC 3339 到期时间，或传 `expires_in_days` 指定天数（0 表示永久有效）。两项都省略时默认 7 天。
 - `GET/PUT /shares/{id}/access` 读取或更新 `auth_version,public_read,price_cents,rules`。`GET /shares/incoming` 返回授权项目和组默认分享；`/share-submissions` 供所有者检查及处理匿名投稿。目录直链以 `/d/{token}/` 为前缀，按路径段编码，默认 7 天有效。
 - 登录后读取 `GET /announcement`，确认后 `POST /announcement/read` 传回该次 `revision`。收件箱及订阅、邮件验证和 Webhook 配置使用 `/notifications` 下的接口。
 - `POST /public/reports` 传 `share_id,target,reason,description`，凭返回的单号查询 `GET /public/reports/{id}`。网页查询地址为 `/reports/{id}`，可在原分享撤销后查看状态和时间。管理员在 `/admin/reports` 处理。

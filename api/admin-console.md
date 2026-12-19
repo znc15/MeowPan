@@ -78,7 +78,7 @@ Group 可写字段：`name, default_policy_id, policy_ids, balance_weights, bala
 
 - 登录服务：`GET /settings/oauth-login`，`PATCH /settings/oauth-login/{provider_key}`。`GET/PUT /settings/registration-domains` 配置注册域名和发件服务。前台按 `oauth_providers[].enabled` 展示入口。
 - 下载节点：`GET/POST /offline-nodes`，`PUT/DELETE /offline-nodes/{id}`，`POST /offline-nodes/{id}/probe`。
-- 会员与支付：`/billing` 下管理商品、订单、兑换码及对账。[配置与调用示例](v2-upgrade.md) 给出了支付回调、人工复核与转存流程。
+- 会员与支付：`/billing` 下管理商品、订单、兑换码及对账。订单支持按用户名、用户 ID、订单号、商品名搜索。点用户名查看用户 ID 和交易号。[配置与调用示例](v2-upgrade.md) 给出了支付回调、线下到账与转存流程。
 
 ## 主题与启动数据
 

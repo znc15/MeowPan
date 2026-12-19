@@ -312,6 +312,10 @@ paths:
           in: path
           required: true
           schema: { type: string }
+        - name: page
+          in: query
+          description: 省略时返回最近 100 条 activities。指定页码时每页 10 条，data 包含 page、pages 和 total，越界返回末页。
+          schema: { type: integer, minimum: 1 }
       responses:
         '200':
           description: 文件详情
@@ -471,7 +475,31 @@ paths:
       operationId: createShare
       tags: [Shares]
       summary: 创建只读分享链接（提取码仅创建时返回一次）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [node_id]
+              not: { required: [expires_in_days, expires_at] }
+              properties:
+                node_id: { type: string }
+                password: { type: string, writeOnly: true }
+                auto_password: { type: boolean }
+                allow_preview: { type: boolean, default: true }
+                allow_download: { type: boolean, default: true }
+                expires_in_days:
+                  type: integer
+                  minimum: 0
+                  description: 0 表示永久有效。两个到期字段都省略时为 7 天。
+                expires_at:
+                  type: string
+                  format: date-time
+                  description: 晚于当前时间的 RFC 3339 时间，须含时区，与 expires_in_days 互斥。
       responses:
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
         '201':
           description: 新创建的分享记录
         '403':
@@ -870,7 +898,26 @@ paths:
       operationId: listJobs
       tags: [Jobs]
       summary: 列出当前用户的异步任务状态
+      description: 传 page、limit 或 filter 时，data 为包含 items、page、limit、total、total_pages 和各筛选项全量 counts 的对象。三者都省略时，data 为最近 200 个任务的数组。
+      parameters:
+        - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+        - {
+            in: query,
+            name: limit,
+            schema: { type: integer, minimum: 1, maximum: 100, default: 10 },
+          }
+        - {
+            in: query,
+            name: filter,
+            schema: { type: string, enum: [all, active, completed, failed] },
+          }
+        - name: all
+          in: query
+          description: 管理员和操作员传 true 可查看所有用户的任务。
+          schema: { type: boolean }
       responses:
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
         '200':
           description: 任务列表
   /jobs/stream:
@@ -2627,6 +2674,7 @@ paths:
       operationId: adminListOrders
       tags: [Admin]
       summary: 分页筛选订单
+      description: q 可搜索用户名、用户 ID、订单号或商品名。访客的 user_id 为空，已删除用户的历史订单保留原 user_id。
       security:
         - sessionCookie: []
         - bearerAuth: []
@@ -2658,6 +2706,7 @@ paths:
       operationId: adminChangeOrder
       tags: [Admin]
       summary: 确认到账、取消或退款
+      description: 管理员一次确认即可完成线下入账、登记线下退款或退回积分。原路退款以渠道结果为准，异步处理期间 refund_request 为 processing。
       security:
         - sessionCookie: []
           csrfToken: []
@@ -2749,10 +2798,15 @@ paths:
     get:
       operationId: myStats
       tags: [Auth]
-      summary: 查询用量、账号和最近二十条事件
+      summary: 查询用量、账号和活动记录
       security:
         - sessionCookie: []
         - bearerAuth: []
+      parameters:
+        - name: page
+          in: query
+          description: 省略时返回最近 20 条 recent_events。指定页码时每页 10 条，data 包含 page、pages 和 total，越界返回末页。
+          schema: { type: integer, minimum: 1 }
       responses:
         '200':
           description: 已完成
@@ -3316,11 +3370,16 @@ paths:
     get:
       operationId: billingPointWallet
       tags: [Billing]
-      summary: 可用积分、冻结收益和最近 50 笔明细
+      summary: 可用积分、冻结收益和积分明细
       description: 100 积分抵 1 元。充值订单 type=points、cycle=once、product_id 为十进制积分数字符串。分享收益按下单时的 MEOWPAN_SHARE_BPS 比例计入积分（默认 8000 基点），冻结 7 天。退款冲正已消费收益时可用积分可能为负。
       security:
         - sessionCookie: []
         - bearerAuth: []
+      parameters:
+        - name: page
+          in: query
+          description: 省略时返回最近 50 条 entries。指定页码时每页 10 条，data 包含 page、pages 和 total，越界返回末页。
+          schema: { type: integer, minimum: 1 }
       responses:
         '200':
           description: 积分、渠道及分享分成比例（基点）
@@ -3345,6 +3404,9 @@ paths:
                                 type: string,
                                 enum: [points, manual, wechat, alipay, stripe, custom],
                               }
+                          page: { type: integer }
+                          pages: { type: integer }
+                          total: { type: integer }
                           entries:
                             type: array
                             maxItems: 50
@@ -3601,9 +3663,14 @@ paths:
       security:
         - sessionCookie: []
         - bearerAuth: []
+      parameters:
+        - name: page
+          in: query
+          description: 省略时返回最近 100 条 discrepancies。指定页码时每页 10 条，data 包含 page、pages 和 total，越界返回末页。
+          schema: { type: integer, minimum: 1 }
       responses:
         '200':
-          description: 管理员全量汇总，差异单最多返回最近 100 条
+          description: 管理员全量汇总及差异订单
           content:
             application/json:
               schema:
@@ -3632,6 +3699,9 @@ paths:
                             properties:
                               net_points: { type: integer }
                               frozen_points: { type: integer }
+                          page: { type: integer }
+                          pages: { type: integer }
+                          total: { type: integer }
                           discrepancies:
                             type: array
                             items:
@@ -3911,9 +3981,13 @@ paths:
         - name: cursor
           in: query
           schema: { type: string }
+        - name: page
+          in: query
+          description: 直接跳到指定页。超出范围时返回最后一页，与 cursor 和 locate_id 互斥。
+          schema: { type: integer, minimum: 1 }
         - name: locate_id
           in: query
-          description: 返回筛选结果中指定 ID 所在页，与 cursor 互斥。
+          description: 返回筛选结果中指定 ID 所在页，与 cursor 和 page 互斥。
           schema: { type: string }
       responses:
         '200':
@@ -5625,9 +5699,14 @@ paths:
     get:
       operationId: listStorageBatches
       tags: [Files]
-      summary: 查询当前操作者最近 50 个批次和管理员可导入目录
+      summary: 查询当前操作者的批次和管理员可导入目录
       security:
         - sessionCookie: []
+      parameters:
+        - name: page
+          in: query
+          description: 省略时返回最近 50 条 batches。指定页码时每页 10 条，data 包含 page、pages 和 total，越界返回末页。
+          schema: { type: integer, minimum: 1 }
       responses:
         '200':
           description: 成功
@@ -5644,6 +5723,9 @@ paths:
                         required: [roots, batches]
                         properties:
                           roots: { type: array, items: { type: string } }
+                          page: { type: integer }
+                          pages: { type: integer }
+                          total: { type: integer }
                           batches:
                             type: array
                             maxItems: 50
@@ -7318,11 +7400,13 @@ components:
     Order:
       type: object
       properties:
-        review_by: { type: string }
         transaction_id: { type: string }
         id: { type: string }
         order_no: { type: string }
         user_id: { type: string }
+        user_name:
+          type: [string, 'null']
+          description: 仅管理端订单列表返回。访客或用户已删除时为 null。
         type: { type: string, enum: [plan, pack, points, share] }
         product_id: { type: string }
         product_name: { type: string }
@@ -7350,7 +7434,7 @@ components:
       type: object
       required: [status]
       properties:
-        status: { type: string, enum: [paid, canceled, refunded, reject] }
+        status: { type: string, enum: [paid, canceled, refunded] }
         payment_method: { type: string }
     Redeem:
       type: object
@@ -7473,6 +7557,9 @@ components:
         trash_count: { type: integer }
         api_token_count: { type: integer }
         webdav_account_count: { type: integer }
+        page: { type: integer }
+        pages: { type: integer }
+        total: { type: integer }
         recent_events: { type: array, items: { $ref: '#/components/schemas/Activity' } }
     CreateDav:
       type: object
