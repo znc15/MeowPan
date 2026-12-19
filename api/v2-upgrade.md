@@ -69,6 +69,16 @@
 - `POST /files/archive` 传 `{node_ids,filename?}`，直接读取 ZIP 流。`PUT /files/{id}/content` 传 `{content}`，可带 `If-Match` 版本号或 ETag，返回新版 Node；JSON 请求体上限 2 MiB。
 - `GET/POST /files/{id}/direct-links`、`DELETE /direct-links/{id}`。可传 `{max_downloads?,expires_at?}`，0 为不限次数。返回 `id,node_id,url,downloads,max_downloads,expires_at,created_at`。公开根路径 `GET /d/{token}/{filename...}` 支持 Range（206），每次成功 GET 计一次，HEAD 不计，失效返回 404。
 
+## 批量整理文件
+
+`POST /files/batch` 接受 1 至 100 个互不重复的项目，`items` 每项传 `id` 和 `etag`（也接受十进制版本号字符串）。`preview: true` 只检查；执行时再次检查版本、锁、目录和名称。返回 `data.applied` 及与输入同序的 `data.items`，只有 `applied` 和该项 `changed` 同时为真才写入新版本和活动记录。
+
+- `operation: "rename"`：每项另传含扩展名的 `display_name`。允许同目录内交换名称。任一项失败，`applied` 为 false，整批保持原样。
+- `operation: "move"`：传 `target_parent_id`，根目录用 `root`。同名默认返回逐项 `NAME_CONFLICT`，`auto_rename: true` 自动保留两者。已在目标目录的项目保持不变。
+- `operation: "star"`：传布尔值 `starred`。移动和星标仅处理通过检查的项目。根据 `items[].error` 处理失败项，版本冲突时先刷新。
+
+复制按源项目调用 `POST /files/{id}/copies`，可带 `If-Match` 和 `target_parent_id`。省略名称时同名副本如 `报告 (副本).pdf`；显式传 `display_name` 遇重名返回 409。每次目录复制包含所选目录下的在用子树。
+
 ## 分类与个人偏好
 
 - `GET /categories` 返回分类 ID、名称和可见项目数量。`POST /categories`、`PATCH /categories/{id}` 使用 `{name}`；`DELETE /categories/{id}` 只删除分类及其关联。

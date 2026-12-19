@@ -302,6 +302,38 @@ paths:
           description: 文档已创建
         '409':
           $ref: '#/components/responses/ErrorResponse'
+  /files/batch:
+    post:
+      operationId: batchFiles
+      tags: [Files]
+      summary: 预览或提交批量改名、移动和星标变更
+      description: |
+        每项提供独立版本，结果按请求顺序返回。预览不写入，执行时重新检查。
+        改名在所有项目通过校验后一起提交，允许同目录名称互换。
+        移动和星标跳过出错项，调用方可仅重试失败项。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FileBatchRequest'
+      responses:
+        '200':
+          description: 已检查或处理，逐项错误见 data.items[].error
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [request_id, data]
+                properties:
+                  request_id: { type: string }
+                  data: { $ref: '#/components/schemas/FileBatchResult' }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ErrorResponse'
+        '412':
+          $ref: '#/components/responses/ErrorResponse'
   /files/{id}:
     get:
       operationId: getFile
@@ -357,9 +389,25 @@ paths:
           in: path
           required: true
           schema: { type: string }
+        - name: If-Match
+          in: header
+          description: 源项目的 ETag 或版本号
+          schema: { type: string }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                target_parent_id: { type: string, description: 默认复制到原目录 }
+                parent_id: { type: string, description: 未指定 target_parent_id 时的目标目录 }
+                display_name:
+                  { type: string, description: 指定非空名称遇重名会报错，省略则自动保留两者 }
       responses:
         '201':
           description: 复制完成
+        '412':
+          $ref: '#/components/responses/ErrorResponse'
         '409':
           $ref: '#/components/responses/ErrorResponse'
   /files/{id}/download:
@@ -7973,6 +8021,59 @@ components:
       required: [content]
       properties:
         content: { type: string }
+    FileBatchRequest:
+      type: object
+      required: [operation, items]
+      properties:
+        operation: { type: string, enum: [rename, move, star] }
+        preview: { type: boolean, default: false }
+        target_parent_id: { type: string, minLength: 1, description: 目标目录 ID，根目录为 root }
+        auto_rename: { type: boolean, default: false, description: 移动时遇重名自动保留两者 }
+        starred: { type: boolean }
+        items:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            type: object
+            required: [id, etag]
+            properties:
+              id: { type: string, minLength: 1, description: 在同一批操作中唯一 }
+              etag: { type: string, minLength: 1, description: 当前 ETag 或十进制版本号 }
+              display_name:
+                { type: string, description: 改名后的完整名称，NFC 规范化后最多 255 字节 }
+      oneOf:
+        - properties:
+            operation: { const: rename }
+            items:
+              items:
+                required: [display_name]
+        - required: [target_parent_id]
+          properties:
+            operation: { const: move }
+        - required: [starred]
+          properties:
+            operation: { const: star }
+    FileBatchResult:
+      type: object
+      required: [applied, items]
+      properties:
+        applied:
+          { type: boolean, description: 预览及整批改名被拒时为 false，移动与星标需另查各项错误 }
+        items:
+          type: array
+          items:
+            type: object
+            required: [id, changed]
+            properties:
+              id: { type: string }
+              display_name: { type: string, description: 目标名称 }
+              changed:
+                {
+                  type: boolean,
+                  description: 本项与当前值不同且通过检查，实际写入需同时满足 applied,
+                }
+              error: { $ref: '#/components/schemas/ErrorEnvelope/properties/error' }
     Node:
       type: object
       properties:
