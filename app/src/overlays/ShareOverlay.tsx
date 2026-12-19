@@ -5,17 +5,21 @@ import ReportButton from '../features/ReportButton';
 import ThemeButton from '../components/ui/ThemeButton';
 import Pagination, { usePagination } from '../components/ui/Pagination';
 import Spinner from '../components/ui/Spinner';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Icon } from '../components/ui/Icon';
 import {
   ApiError,
   api,
-  formatApiErrorMessage,
   requestData,
+  type AdminPage,
   type PublicShareDTO as BasePublicShare,
 } from '../lib/api';
 import { formatBytes, getFileMeta } from '../lib/format';
+import type { Locale } from '../lib/i18n';
+import { LanguageButton } from '../lib/i18n/AppearanceButtons';
+import { formatError } from '../lib/i18n/errors';
 import { useApp } from '../lib/store';
+import ShareDocument from './ShareDocument';
 
 type PublicShareDTO = BasePublicShare & {
   payment_required?: boolean;
@@ -36,25 +40,18 @@ function focusedPath(token: string, action = '') {
 interface PreviewTarget {
   id?: string;
   name: string;
-  fileType: string;
+  fileType: PublicShareDTO['file_type'];
   mimeType?: string;
   mediaKind?: string;
 }
 
 type FolderCrumb = SharedNode;
 
-interface ChildrenResult {
-  key: string;
-  attempt: number;
-  items: SharedNode[];
-  error: string | null;
-}
-
 interface LoadState {
   token: string;
   status: 'loading' | 'ready' | 'error';
   data: PublicShareDTO | null;
-  error: string | null;
+  error: unknown;
 }
 
 function extractShareToken(url?: string): string {
@@ -77,23 +74,64 @@ function isExpired(iso?: string | null): boolean {
   return !Number.isNaN(time) && time <= Date.now();
 }
 
-function describeShareError(err: unknown): string {
+function describeShareError(err: unknown, locale: Locale): string {
+  const en = locale === 'en-US';
   if (err instanceof ApiError) {
     if (err.status === 404 || err.code === 'RESOURCE_NOT_FOUND')
-      return '分享不存在、已过期或已被撤销';
-    if (err.status === 403 || err.code === 'PERMISSION_DENIED') return '该分享已失效或无权访问';
-    if (err.status === 410) return '该分享已过期或已被撤销';
-    if (err.status === 429 || err.code === 'RATE_LIMITED') return formatApiErrorMessage(err);
+      return en ? 'This link is unavailable or has expired.' : '分享不存在、已过期或已被撤销';
+    if (err.status === 403 || err.code === 'PERMISSION_DENIED')
+      return en ? 'You no longer have access to this share.' : '该分享已失效或无权访问';
+    if (err.status === 410)
+      return en ? 'This link expired or was revoked.' : '该分享已过期或已被撤销';
   }
-  return formatApiErrorMessage(err);
+  return formatError(locale, err);
 }
 
-function previewKind(
-  fileType: string,
-  mimeType?: string,
-  mediaKind?: string,
-): 'image' | 'audio' | 'video' | 'pdf' | 'text' | 'none' {
-  const mime = (mimeType ?? '').toLowerCase();
+function fileSize(bytes?: string) {
+  return bytes === '0' ? '0 B' : formatBytes(Number(bytes));
+}
+
+function typeLabel(type: PublicShareDTO['file_type'], en: boolean) {
+  if (!en) return getFileMeta(type).label;
+  return {
+    folder: 'Folder',
+    image: 'Image',
+    pdf: 'PDF',
+    doc: 'Document',
+    code: 'Code / config',
+    video: 'Media',
+    archive: 'Archive',
+  }[type];
+}
+
+function itemCount(count: number, en: boolean) {
+  if (!en) return `${count} 项`;
+  return count === 1 ? '1 item' : `${count} items`;
+}
+
+function CollectionLabel({ count }: { count?: number }) {
+  const en = useApp().state.locale === 'en-US';
+  return (
+    <span
+      id="share-collection-label"
+      className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--md-primary)]"
+    >
+      <Icon name="layers" className="h-4 w-4" />
+      {en ? 'Shared collection' : '分享合集'}
+      {count !== undefined && (
+        <span
+          id="share-collection-count"
+          className="md-container rounded-full px-2 py-0.5 tabular-nums md-text"
+        >
+          {itemCount(count, en)}
+        </span>
+      )}
+    </span>
+  );
+}
+
+function previewKind({ fileType, mimeType, mediaKind, name }: PreviewTarget) {
+  const mime = mimeType?.split(';')[0].trim().toLowerCase() ?? '';
   if (fileType === 'image' || mime.startsWith('image/')) return 'image';
   if (mediaKind === 'audio' || mime.startsWith('audio/')) return 'audio';
   if (fileType === 'video' || mime.startsWith('video/')) return 'video';
@@ -101,6 +139,7 @@ function previewKind(
   if (
     mime.startsWith('text/') ||
     fileType === 'code' ||
+    /\.(txt|md|markdown|csv|log|json|ini|rst|conf)$/i.test(name) ||
     mime === 'application/json' ||
     mime === 'application/xml' ||
     mime === 'application/yaml'
@@ -120,6 +159,7 @@ function ShareErrorCard({
   showRetry?: boolean;
 }) {
   const { state, set, openOverlay, closeOverlay } = useApp();
+  const en = state.locale === 'en-US';
 
   const goLogin = () => {
     const target = location.pathname + location.search;
@@ -137,7 +177,9 @@ function ShareErrorCard({
         >
           <Icon name="alert-circle" className="h-8 w-8" />
         </div>
-        <h1 className="text-[20px] font-bold md-text">无法访问此分享</h1>
+        <h1 className="text-[20px] font-bold md-text">
+          {en ? 'Share unavailable' : '无法访问此分享'}
+        </h1>
         <div
           role="alert"
           className="mp-status-error mt-4 flex items-start gap-2 rounded-[12px] px-3.5 py-3 text-left text-[12px] font-medium"
@@ -152,7 +194,7 @@ function ShareErrorCard({
               className="md-btn-tonal md-ripple h-10 rounded-[10px] px-4 text-[12px] font-semibold"
               onClick={onRetry}
             >
-              重新加载
+              {en ? 'Reload' : '重新加载'}
             </button>
           ) : null}
           {state.authenticated ? (
@@ -161,7 +203,7 @@ function ShareErrorCard({
               className="md-btn-filled md-ripple h-10 rounded-[10px] px-4 text-[12px] font-semibold"
               onClick={closeOverlay}
             >
-              返回网盘工作台
+              {en ? 'Back to drive' : '返回网盘工作台'}
             </button>
           ) : (
             <>
@@ -170,14 +212,14 @@ function ShareErrorCard({
                 className="md-btn-filled md-ripple h-10 rounded-[10px] px-4 text-[12px] font-semibold"
                 onClick={goLogin}
               >
-                登录 MeowPan
+                {en ? 'Sign in to MeowPan' : '登录 MeowPan'}
               </button>
               <button
                 type="button"
                 className="md-btn-text md-ripple h-10 rounded-[10px] px-4 text-[12px] font-semibold"
                 onClick={() => openOverlay('home')}
               >
-                返回首页
+                {en ? 'Home' : '返回首页'}
               </button>
             </>
           )}
@@ -196,7 +238,8 @@ function UnlockCard({
   data: PublicShareDTO;
   onUnlocked: (unlocked: PublicShareDTO) => void;
 }) {
-  const en = useApp().state.locale === 'en-US';
+  const { locale } = useApp().state;
+  const en = locale === 'en-US';
   const [code, setCode] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [unlockError, setUnlockError] = useState<string | null>(null);
@@ -244,19 +287,18 @@ function UnlockCard({
       }
       onUnlocked(unlocked);
     } catch (err) {
-      if (err instanceof ApiError) {
-        if (err.status === 429 || err.code === 'RATE_LIMITED') {
-          const seconds =
-            err.retryAfterSeconds && err.retryAfterSeconds > 0 ? err.retryAfterSeconds : 30;
-          setCooldown(seconds);
-          setUnlockError(en ? 'Too many attempts. Try again later.' : '请求过于频繁，请稍后重试');
-        } else if (err.status === 403 || err.code === 'PERMISSION_DENIED') {
-          setUnlockError(en ? 'Incorrect code. Try again.' : '提取码不正确，请重试');
-        } else {
-          setUnlockError(formatApiErrorMessage(err));
-        }
+      if (err instanceof ApiError && (err.status === 429 || err.code === 'RATE_LIMITED')) {
+        setCooldown(
+          err.retryAfterSeconds && err.retryAfterSeconds > 0 ? err.retryAfterSeconds : 30,
+        );
+        setUnlockError(en ? 'Too many attempts. Try again later.' : '请求过于频繁，请稍后重试');
+      } else if (
+        err instanceof ApiError &&
+        (err.status === 403 || err.code === 'PERMISSION_DENIED')
+      ) {
+        setUnlockError(en ? 'Incorrect code. Try again.' : '提取码不正确，请重试');
       } else {
-        setUnlockError(formatApiErrorMessage(err));
+        setUnlockError(describeShareError(err, locale));
       }
       inputRef.current?.focus();
     } finally {
@@ -276,19 +318,22 @@ function UnlockCard({
         >
           <Icon name="lock" className="h-8 w-8" />
         </div>
+        {data.is_collection && <CollectionLabel />}
         <h1 id="share-title" className="break-words text-[20px] font-bold leading-snug md-text">
           {data.node_name || (en ? 'Protected link' : '受保护的分享')}
         </h1>
-        <p className="mt-2 text-[12px] md-text-variant">
-          {en ? 'Shared by ' : '由 '}
-          <span className="font-semibold md-text">
-            {data.owner_name || (en ? 'MeowPan user' : 'MeowPan 用户')}
-          </span>
-          {!en && ' 分享'}
-        </p>
-        <p className="mt-1 text-[12px] md-text-variant">
-          <ShareExpiry at={data.expires_at} />
-        </p>
+        {data.owner_name && (
+          <p className="mt-2 break-words text-[12px] md-text-variant">
+            {en ? 'Shared by ' : '由 '}
+            <span className="font-semibold md-text">{data.owner_name}</span>
+            {!en && ' 分享'}
+          </p>
+        )}
+        {data.expires_at !== undefined && (
+          <p className="mt-1 text-[12px] md-text-variant">
+            <ShareExpiry at={data.expires_at} />
+          </p>
+        )}
         <form id="share-unlock-form" className="mt-6 space-y-3 text-left" onSubmit={submitUnlock}>
           <div>
             <label
@@ -311,7 +356,7 @@ function UnlockCard({
               }}
               aria-invalid={message ? true : undefined}
               aria-describedby={message ? 'share-unlock-error' : undefined}
-              className="md-container md-text h-12 w-full rounded-[12px] px-4 text-center text-[15px]"
+              className="md-container md-text h-12 w-full rounded-[12px] px-4 text-center text-[14px]"
               style={message ? { boxShadow: 'inset 0 0 0 0.5px var(--rx-red-8)' } : undefined}
             />
           </div>
@@ -329,15 +374,22 @@ function UnlockCard({
             type="submit"
             disabled={submitting || cooldown > 0}
             aria-busy={submitting}
-            className="md-btn-filled md-ripple flex h-12 w-full items-center justify-center gap-2 rounded-[10px] text-[15px] font-semibold disabled:cursor-not-allowed disabled:opacity-60"
+            className="md-btn-filled md-ripple flex h-12 w-full items-center justify-center gap-2 rounded-[10px] text-[14px] font-semibold disabled:cursor-not-allowed disabled:opacity-60"
           >
             {submitting ? (
-              <span
-                className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent motion-reduce:animate-none"
-                aria-hidden="true"
-              />
+              <Icon name="refresh-cw" className="h-4 w-4 motion-safe:animate-spin" />
             ) : null}
-            <span>{submitting ? (en ? 'Verifying…' : '验证中…') : en ? 'Unlock' : '提取文件'}</span>
+            <span>
+              {submitting
+                ? en
+                  ? 'Verifying…'
+                  : '验证中…'
+                : en
+                  ? 'Unlock'
+                  : data.is_collection
+                    ? '查看合集'
+                    : '提取文件'}
+            </span>
           </button>
         </form>
       </div>
@@ -345,9 +397,32 @@ function UnlockCard({
   );
 }
 
-function PreviewPanel({ token, target }: { token: string; target: PreviewTarget }) {
-  const kind = previewKind(target.fileType, target.mimeType, target.mediaKind);
+function PreviewPanel({
+  token,
+  target,
+  canDownload,
+}: {
+  token: string;
+  target: PreviewTarget;
+  canDownload: boolean;
+}) {
+  const en = useApp().state.locale === 'en-US';
+  const kind = previewKind(target);
   const url = api.shares.publicPreviewUrl(token, target.id);
+  const [failed, setFailed] = useState(false);
+  const fail = useCallback(() => setFailed(true), []);
+
+  if (failed) {
+    return (
+      <div className="md-container flex min-h-40 flex-col items-center justify-center gap-3 rounded-[12px] p-4 text-[14px] md-text">
+        <p role="alert">{en ? 'Could not load preview' : '预览加载失败'}</p>
+        <button type="button" className="mp-tonal" onClick={() => setFailed(false)}>
+          <Icon name="refresh-cw" className="h-4 w-4" />
+          {en ? 'Retry' : '重试'}
+        </button>
+      </div>
+    );
+  }
 
   if (kind === 'image') {
     return (
@@ -355,6 +430,7 @@ function PreviewPanel({ token, target }: { token: string; target: PreviewTarget 
         <img
           src={url}
           alt={target.name}
+          onError={fail}
           className="max-h-[396px] w-full rounded-[14px] object-contain"
         />
       </div>
@@ -366,27 +442,44 @@ function PreviewPanel({ token, target }: { token: string; target: PreviewTarget 
         <div className="flex h-16 w-16 items-center justify-center rounded-2xl mp-status-info">
           <Icon name="music" className="h-8 w-8" />
         </div>
-        <audio controls src={url} className="w-full max-w-md" />
+        <audio
+          controls
+          controlsList={canDownload ? undefined : 'nodownload'}
+          preload="metadata"
+          aria-label={target.name}
+          src={url}
+          onError={fail}
+          className="w-full max-w-md"
+        />
       </div>
     );
   }
   if (kind === 'video') {
     return (
       <div className="flex min-h-[220px] max-h-[420px] items-center justify-center overflow-hidden rounded-[20px] md-container">
-        <video controls src={url} className="max-h-[420px] w-full rounded-[20px]" />
+        <video
+          controls
+          controlsList={canDownload ? undefined : 'nodownload'}
+          preload="metadata"
+          playsInline
+          aria-label={target.name}
+          src={url}
+          onError={fail}
+          className="max-h-[420px] w-full rounded-[20px]"
+        />
       </div>
     );
   }
   if (kind === 'pdf' || kind === 'text') {
     return (
-      <div className="md-container overflow-hidden rounded-[20px] p-1.5">
-        <iframe
-          src={url}
-          sandbox=""
-          title={`${target.name} 预览`}
-          className="h-[420px] w-full rounded-[16px] border-0 md-sheet"
-        />
-      </div>
+      <ShareDocument
+        key={url}
+        url={url}
+        name={target.name}
+        pdf={kind === 'pdf'}
+        canDownload={canDownload}
+        onError={fail}
+      />
     );
   }
   const meta = getFileMeta(target.fileType);
@@ -397,100 +490,267 @@ function PreviewPanel({ token, target }: { token: string; target: PreviewTarget 
       >
         <Icon name={meta.icon} className="h-8 w-8" />
       </div>
-      <p className="text-[12px] md-text-variant">{meta.label}</p>
+      <p className="text-[12px] md-text-variant">{typeLabel(target.fileType, en)}</p>
     </div>
   );
 }
 
-function NoPreviewCard({ name }: { name: string }) {
+function NoPreviewCard() {
+  const en = useApp().state.locale === 'en-US';
   return (
     <div className="md-container flex h-64 flex-col items-center justify-center gap-3 rounded-[20px] p-6 text-center">
       <div className="flex h-16 w-16 items-center justify-center rounded-2xl md-container-high md-text-variant">
         <Icon name="file" className="h-8 w-8" />
       </div>
-      <p className="break-all text-[15px] font-semibold md-text">{name}</p>
-      <p className="text-[12px] md-text-variant">此分享未提供在线预览</p>
+      <p className="text-[12px] md-text-variant">
+        {en ? 'Preview is disabled for this file.' : '此文件未开放预览'}
+      </p>
     </div>
   );
 }
 
+function useFolderPage(
+  token: string,
+  data: PublicShareDTO,
+  folderId: string | undefined,
+  revision: number,
+) {
+  const [filter, setFilter] = useState('');
+  const [page, setPage] = useState(1);
+  const paged = data.is_collection && folderId !== data.share_id;
+  const embedded = !paged && folderId === data.node?.id && revision === 0;
+  const query = filter.trim();
+  const q = paged ? query : '';
+  const request = useMemo(() => ({ folderId, page, q, revision }), [folderId, page, q, revision]);
+  const [result, setResult] = useState<{
+    request: typeof request;
+    items?: SharedNode[];
+    page?: AdminPage<SharedNode>;
+    error?: unknown;
+  }>();
+
+  useEffect(() => {
+    if (embedded || !request.folderId) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const { folderId: parent, page, q } = request;
+    const timer = window.setTimeout(
+      async () => {
+        try {
+          if (paged) {
+            const response = await api.shares.collectionPage(token, parent, page, q, signal);
+            if (!signal.aborted) setResult({ request, page: response });
+          } else {
+            const items = await api.shares.listPublicChildren(token, parent);
+            if (!signal.aborted) setResult({ request, items });
+          }
+        } catch (error) {
+          if (!signal.aborted) setResult({ request, error });
+        }
+      },
+      q && page === 1 ? 240 : 0,
+    );
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [token, request, paged, embedded]);
+
+  const current = result?.request === request ? result : null;
+  const items = embedded ? data.children : current?.items;
+  const filtered = useMemo(() => {
+    if (!query || !items) return items ?? [];
+    const keyword = query.toLowerCase();
+    return items.filter((item) => item.display_name.toLowerCase().includes(keyword));
+  }, [items, query]);
+  const local = usePagination(filtered, 10, query);
+  const remote = current?.page;
+  return {
+    filter,
+    changeFilter: (value: string) => {
+      setFilter(value);
+      setPage(1);
+    },
+    loading: Boolean(folderId && !embedded && !current),
+    error: current?.error,
+    list: remote
+      ? {
+          items: remote.items,
+          page: remote.page,
+          pages: remote.total_pages,
+          total: remote.total,
+          setPage,
+        }
+      : local,
+  };
+}
+
 function FolderBrowser({
   token,
+  data,
+  downloadsEnabled,
   rootName,
   trail,
-  items,
-  loading,
-  error,
+  revision,
   selectedFile,
-  canList,
   onOpenFolder,
   onGoCrumb,
   onSelectFile,
   onRetry,
 }: {
   token: string;
+  data: PublicShareDTO;
+  downloadsEnabled: boolean;
   rootName: string;
   trail: FolderCrumb[];
-  items: SharedNode[];
-  loading: boolean;
-  error: string | null;
+  revision: number;
   selectedFile: SharedNode | null;
-  canList: boolean;
   onOpenFolder: (node: SharedNode) => void;
   onGoCrumb: (index: number) => void;
   onSelectFile: (node: SharedNode | null) => void;
   onRetry: () => void;
 }) {
-  const list = usePagination(items, 10, trail.at(-1)?.id);
+  const { locale } = useApp().state;
+  const en = locale === 'en-US';
+  const folder = trail.at(-1) ?? data.node;
+  const canList = can(folder, 'list');
+  const {
+    filter,
+    changeFilter,
+    loading,
+    error: loadError,
+    list,
+  } = useFolderPage(token, data, canList ? folder?.id : undefined, revision);
+  const error = loadError ? formatError(locale, loadError) : null;
+  const query = filter.trim();
   const top = useRef<HTMLDivElement>(null);
+  const crumbs = useRef<HTMLDivElement>(null);
+  const search = useRef<HTMLInputElement>(null);
+  const atRoot = trail.length === 0;
+  const showList = canList && !selectedFile && !loading && !error;
+  const filterLabel = en ? 'Filter this folder by name' : '按文件名筛选当前目录';
+  const rootLabel = en ? 'All files' : '全部文件';
+  const canPreview = (item: SharedNode) =>
+    can(item, 'read') && (!data.is_collection || data.allow_preview === true);
+  const canDownload = (item: SharedNode) =>
+    downloadsEnabled &&
+    can(item, 'download') &&
+    (!data.is_collection || data.allow_download === true);
+
+  useEffect(() => {
+    if (crumbs.current) crumbs.current.scrollLeft = crumbs.current.scrollWidth;
+  }, [trail, list.total]);
+
+  function openItem(item: SharedNode) {
+    top.current?.scrollIntoView({ block: 'start' });
+    if (item.kind === 'folder') onOpenFolder(item);
+    else onSelectFile(item);
+  }
+
   return (
-    <div className="flex min-w-0 scroll-mt-20 flex-col gap-3" ref={top}>
-      <nav aria-label="共享目录面包屑" className="mp-chip-strip min-w-0">
-        <button
-          type="button"
-          onClick={() => onGoCrumb(-1)}
-          className={`max-w-[180px] truncate rounded-full px-3 py-1.5 text-[12px] font-semibold ${
-            trail.length === 0 ? 'md-container md-text' : 'md-btn-text'
-          }`}
-          title={rootName}
+    <div className="flex min-w-0 scroll-mt-20 flex-col gap-2" ref={top}>
+      <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <nav
+          id="share-path"
+          aria-label={en ? 'Folder path' : '共享目录面包屑'}
+          className="flex min-w-0 items-center gap-1 text-[14px] font-semibold"
         >
-          {rootName}
-        </button>
-        {trail.map((crumb, index) => (
-          <span key={crumb.id} className="flex items-center gap-1">
-            <Icon name="chevron-right" className="h-3.5 w-3.5 md-text-variant" />
-            <button
-              type="button"
-              onClick={() => onGoCrumb(index)}
-              className={`max-w-[160px] truncate rounded-full px-3 py-1.5 text-[12px] font-semibold ${
-                index === trail.length - 1 ? 'md-container md-text' : 'md-btn-text'
-              }`}
-              title={crumb.display_name}
+          <button
+            id="share-root-btn"
+            type="button"
+            onClick={() => {
+              if (atRoot && !selectedFile && !data.is_collection) {
+                changeFilter('');
+                list.setPage(1);
+              } else onGoCrumb(-1);
+            }}
+            aria-current={atRoot ? 'location' : undefined}
+            title={rootName}
+            className="md-btn-text flex h-10 shrink-0 items-center gap-1.5 rounded-[10px] px-2"
+          >
+            <Icon name={atRoot ? 'folder-open' : 'arrow-left'} className="h-4 w-4" />
+            {rootLabel}
+          </button>
+          {!atRoot && (
+            <div className="mp-chip-strip min-w-0" ref={crumbs}>
+              {trail.map((crumb, index) => (
+                <span key={crumb.id} className="flex items-center gap-1">
+                  <Icon name="chevron-right" className="h-3.5 w-3.5 md-text-variant" />
+                  <button
+                    type="button"
+                    data-share-crumb={crumb.id}
+                    onClick={() => onGoCrumb(index)}
+                    aria-current={index === trail.length - 1 ? 'location' : undefined}
+                    className="md-btn-text h-10 max-w-[38vw] truncate rounded-[10px] px-2 aria-[current=location]:text-[var(--md-on-surface)] sm:max-w-[160px]"
+                    title={crumb.display_name}
+                  >
+                    {crumb.display_name}
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+          {showList && list.total > 0 && (query || !atRoot || !data.is_collection) && (
+            <span
+              role="status"
+              className="shrink-0 text-[12px] font-normal tabular-nums md-text-variant"
             >
-              {crumb.display_name}
-            </button>
-          </span>
-        ))}
-      </nav>
+              {itemCount(list.total, en)}
+            </span>
+          )}
+        </nav>
+        {canList && !selectedFile && (
+          <div className="md-container flex h-10 min-w-0 shrink-0 items-center gap-2 rounded-[12px] pl-3 md-text-variant sm:w-64">
+            <Icon name="search" className="h-4 w-4 shrink-0" />
+            <input
+              aria-busy={loading}
+              id="share-filter"
+              ref={search}
+              type="search"
+              aria-label={filterLabel}
+              placeholder={filterLabel}
+              autoComplete="off"
+              className="h-full min-w-0 flex-1 bg-transparent pr-2 text-[14px] md-text [&::-webkit-search-cancel-button]:hidden"
+              value={filter}
+              onChange={(event) => changeFilter(event.target.value)}
+            />
+            {filter && (
+              <button
+                type="button"
+                aria-label={en ? 'Clear filter' : '清除筛选'}
+                className="md-btn-text grid h-10 w-10 shrink-0 place-items-center rounded-[10px]"
+                onClick={() => {
+                  changeFilter('');
+                  search.current?.focus();
+                }}
+              >
+                <Icon name="x" className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+        )}
+      </div>
 
       {selectedFile ? (
-        <div className="min-w-0 space-y-3">
+        <div id="share-preview" className="min-w-0 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <button
+              id="share-preview-back"
               type="button"
               onClick={() => onSelectFile(null)}
-              className="md-btn-text md-ripple inline-flex h-9 items-center gap-1.5 rounded-full px-3 text-[12px] font-semibold"
+              className="md-btn-text inline-flex h-10 items-center gap-1.5 rounded-[10px] px-2 text-[14px] font-semibold"
             >
               <Icon name="arrow-left" className="h-4 w-4" />
-              返回文件列表
+              {en ? 'Back to files' : '返回文件列表'}
             </button>
-            <span className="min-w-0 break-all text-[15px] font-semibold md-text">
+            <h2 className="min-w-0 select-text break-words text-[14px] font-semibold md-text">
               {selectedFile.display_name}
-            </span>
+            </h2>
           </div>
-          {can(selectedFile, 'read') ? (
+          {canPreview(selectedFile) ? (
             <PreviewPanel
               token={token}
+              canDownload={canDownload(selectedFile)}
               target={{
                 id: selectedFile.id,
                 name: selectedFile.display_name,
@@ -500,20 +760,21 @@ function FolderBrowser({
               }}
             />
           ) : (
-            <NoPreviewCard name={selectedFile.display_name} />
+            <NoPreviewCard />
           )}
-          <div className="flex flex-wrap items-center gap-2">
-            {can(selectedFile, 'download') ? (
+          <div className="flex flex-wrap items-center gap-3">
+            {canDownload(selectedFile) && (
               <a
+                data-share-download={selectedFile.id}
                 href={api.shares.publicDownloadUrl(token, selectedFile.id)}
-                className="md-btn-filled md-ripple inline-flex h-10 items-center justify-center gap-2 rounded-[10px] px-4 text-[15px] font-semibold"
+                className="md-btn-filled md-ripple inline-flex h-11 items-center justify-center gap-2 px-4 text-[14px] font-semibold"
               >
                 <Icon name="download" className="h-4 w-4" />
-                下载文件
+                {en ? 'Download file' : '下载文件'}
               </a>
-            ) : null}
-            <span className="text-[12px] md-text-variant">
-              {formatBytes(Number(selectedFile.size_bytes) || 0)}
+            )}
+            <span className="text-[12px] tabular-nums md-text-variant">
+              {fileSize(selectedFile.size_bytes)}
             </span>
           </div>
         </div>
@@ -531,84 +792,97 @@ function FolderBrowser({
           <button
             type="button"
             onClick={onRetry}
-            className="md-btn-tonal md-ripple h-9 rounded-[10px] px-3 text-[12px] font-semibold"
+            className="md-btn-tonal h-10 rounded-[10px] px-3 text-[14px] font-semibold"
           >
-            重新加载
+            {en ? 'Reload' : '重新加载'}
           </button>
         </div>
-      ) : !canList ? null : items.length === 0 ? (
-        <div className="md-container flex h-40 flex-col items-center justify-center rounded-[16px] text-center text-[15px] md-text-variant">
-          此文件夹为空
+      ) : !canList ? (
+        <p className="px-2 text-[12px] md-text-variant">{en ? 'Collaboration only' : '仅协作'}</p>
+      ) : list.total === 0 ? (
+        <div
+          role="status"
+          className="grid h-36 place-items-center text-center text-[14px] md-text-variant"
+        >
+          {query
+            ? en
+              ? 'No matching files or folders'
+              : '没有匹配的文件或文件夹'
+            : data.is_collection && folder?.id === data.share_id
+              ? en
+                ? 'This collection is empty'
+                : '此合集为空'
+              : en
+                ? 'This folder is empty'
+                : '此文件夹为空'}
         </div>
       ) : (
-        <ul className="space-y-2">
+        <ul id="share-items" className="min-w-0">
           {list.items.map((item) => {
-            const itemIsFolder = item.kind === 'folder';
+            const folder = item.kind === 'folder';
             const meta = getFileMeta(item.file_type);
+            const downloadLabel = (en ? 'Download ' : '下载 ') + item.display_name;
+            const action = folder
+              ? en
+                ? 'Open'
+                : '打开'
+              : canPreview(item)
+                ? en
+                  ? 'Preview'
+                  : '预览'
+                : en
+                  ? 'View'
+                  : '查看';
             return (
               <li
                 key={item.id}
-                className="md-container flex min-w-0 items-center gap-2 rounded-[14px] p-2.5"
+                data-share-item={item.id}
+                className="flex min-w-0 items-center gap-2 border-b-[0.5px] md-border-subtle last:border-0"
               >
-                {itemIsFolder ? (
-                  <button
-                    type="button"
-                    onClick={() => onOpenFolder(item)}
-                    className="flex min-w-0 flex-1 items-center gap-3 rounded-[10px] px-1.5 py-1.5 text-left"
+                <button
+                  type="button"
+                  disabled={!folder && !item.actions?.length}
+                  onClick={() => openItem(item)}
+                  className="flex min-w-0 flex-1 items-center gap-3 rounded-[10px] px-2 py-2.5 text-left enabled:hover:bg-[var(--md-surface-container)] disabled:cursor-default"
+                  title={item.display_name}
+                  aria-label={action + ' ' + item.display_name}
+                >
+                  <span
+                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] ${meta.bg} ${meta.text}`}
                   >
-                    <span
-                      className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${meta.bg} ${meta.text}`}
-                    >
-                      <Icon name={meta.icon} className="h-5 w-5" />
+                    <Icon name={meta.icon} className="h-5 w-5" />
+                  </span>
+                  <span className="min-w-0 flex-1 sm:flex sm:items-center sm:gap-3">
+                    <span className="block min-w-0 flex-1 truncate text-[14px] font-semibold md-text">
+                      {item.display_name}
                     </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-[15px] font-semibold md-text">
-                        {item.display_name}
-                      </span>
-                      <span className="mt-0.5 block text-[12px] md-text-variant">文件夹</span>
+                    <span className="block shrink-0 text-[12px] tabular-nums md-text-variant">
+                      {folder ? typeLabel('folder', en) : fileSize(item.size_bytes)}
                     </span>
-                    <Icon name="chevron-right" className="h-4 w-4 shrink-0 md-text-variant" />
-                  </button>
-                ) : (
-                  <>
-                    <button
-                      type="button"
-                      disabled={!item.actions?.length}
-                      onClick={() => onSelectFile(item)}
-                      className="flex min-w-0 flex-1 items-center gap-3 rounded-[10px] px-1.5 py-1.5 text-left"
-                      aria-label={(can(item, 'read') ? '预览 ' : '查看 ') + item.display_name}
-                    >
-                      <span
-                        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${meta.bg} ${meta.text}`}
-                      >
-                        <Icon name={meta.icon} className="h-5 w-5" />
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-[15px] font-semibold md-text">
-                          {item.display_name}
-                        </span>
-                        <span className="mt-0.5 block text-[12px] md-text-variant">
-                          {formatBytes(Number(item.size_bytes) || 0)}
-                        </span>
-                      </span>
-                    </button>
-                    {can(item, 'download') ? (
-                      <a
-                        href={api.shares.publicDownloadUrl(token, item.id)}
-                        className="md-btn-tonal md-ripple flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px]"
-                        aria-label={`下载 ${item.display_name}`}
-                      >
-                        <Icon name="download" className="h-4 w-4" />
-                      </a>
-                    ) : null}
-                  </>
+                  </span>
+                  {folder && (
+                    <span className="-mr-2 ml-1 grid h-10 w-10 shrink-0 place-items-center md-text-variant">
+                      <Icon name="chevron-right" className="h-4 w-4" />
+                    </span>
+                  )}
+                </button>
+                {!folder && canDownload(item) && (
+                  <a
+                    data-share-download={item.id}
+                    href={api.shares.publicDownloadUrl(token, item.id)}
+                    className="md-btn-text grid h-10 w-10 shrink-0 place-items-center rounded-[10px]"
+                    aria-label={downloadLabel}
+                    title={downloadLabel}
+                  >
+                    <Icon name="download" className="h-[18px] w-[18px]" />
+                  </a>
                 )}
               </li>
             );
           })}
         </ul>
       )}
-      {canList && !selectedFile && !loading && !error && (
+      {showList && (
         <Pagination
           page={list.page}
           pages={list.pages}
@@ -622,6 +896,28 @@ function FolderBrowser({
   );
 }
 
+function CopyShareLink({ token }: { token: string }) {
+  const { state, toast } = useApp();
+  const en = state.locale === 'en-US';
+  const copy = async () => {
+    const url = new URL('/s/' + encodeURIComponent(token), window.location.origin);
+    const focus = new URLSearchParams(window.location.search).get('node_id');
+    if (focus) url.searchParams.set('node_id', focus);
+    try {
+      await navigator.clipboard.writeText(url.href);
+      toast(en ? 'Link copied' : '已复制分享链接');
+    } catch {
+      toast(en ? 'Copy failed. Copy the link manually.' : '复制失败，请手动复制', 'error');
+    }
+  };
+  return (
+    <button id="share-copy-self-btn" type="button" className="mp-text" onClick={copy}>
+      <Icon name="copy" className="h-4 w-4" />
+      {en ? 'Copy link' : '复制分享链接'}
+    </button>
+  );
+}
+
 function UnlockedView({
   token,
   data,
@@ -631,228 +927,159 @@ function UnlockedView({
   data: PublicShareDTO;
   reload: () => void;
 }) {
-  const { toast } = useApp();
+  const { state } = useApp();
+  const en = state.locale === 'en-US';
+  const downloadsEnabled = !state.authReady || state.features.download_enabled !== false;
+  const allowDownload = downloadsEnabled && data.allow_download === true;
   const rootNode = data.node;
-  const nodeKind = rootNode?.kind || data.node_kind || 'file';
   const fileType = rootNode?.file_type || data.file_type || 'doc';
-  const isFolder = nodeKind === 'folder';
-  const allowPreview = data.allow_preview === true;
-  const allowDownload = data.allow_download === true;
-  const rootName = rootNode?.display_name || data.node_name || '分享内容';
-  const rootSize = Number(rootNode?.size_bytes ?? 0) || 0;
-
+  const isFolder = (rootNode?.kind || data.node_kind) === 'folder';
+  const rootName = rootNode?.display_name || data.node_name || (en ? 'Shared files' : '分享内容');
+  const focusedMember = data.is_collection && rootNode && rootNode.id !== data.share_id;
   const [trail, setTrail] = useState<FolderCrumb[]>([]);
   const [selectedFile, setSelectedFile] = useState<SharedNode | null>(null);
-  const [childrenResult, setChildrenResult] = useState<ChildrenResult | null>(null);
-  const [childrenAttempt, setChildrenAttempt] = useState(0);
-
+  const [revision, setRevision] = useState(0);
   const currentFolder = trail.at(-1) ?? rootNode;
-  const currentFolderId = currentFolder?.id;
   const current = selectedFile ?? currentFolder;
-  const canList = can(currentFolder, 'list');
-  const atRoot = trail.length === 0 && childrenAttempt === 0;
-  const folderKey = currentFolderId ?? 'root';
 
-  useEffect(() => {
-    if (!isFolder || !canList || atRoot) return;
-    let cancelled = false;
-    api.shares
-      .listPublicChildren(token, currentFolderId)
-      .then((items) => {
-        if (cancelled) return;
-        setChildrenResult({ key: folderKey, attempt: childrenAttempt, items, error: null });
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        setChildrenResult({
-          key: folderKey,
-          attempt: childrenAttempt,
-          items: [],
-          error: describeShareError(err),
-        });
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [isFolder, token, currentFolderId, folderKey, childrenAttempt, canList, atRoot]);
-
-  const result = !atRoot && childrenResult?.key === folderKey ? childrenResult : null;
-  const childrenLoading = isFolder && canList && !atRoot && result?.attempt !== childrenAttempt;
-  const childrenItems = result?.items ?? (trail.length === 0 ? (data.children ?? []) : []);
-  const childrenError = result?.error ?? null;
-
-  const openFolder = (node: SharedNode) => {
-    setTrail((prev) => [...prev, node]);
-    setSelectedFile(null);
-  };
-
+  const refreshFolder = () => setRevision((value) => value + 1);
   const goCrumb = (index: number) => {
-    setTrail((prev) => (index < 0 ? [] : prev.slice(0, index + 1)));
-    setSelectedFile(null);
-  };
-
-  const retryChildren = () => {
-    setChildrenAttempt((value) => value + 1);
-  };
-
-  const copyShareLink = () => {
-    const focus = new URLSearchParams(window.location.search).get('node_id');
-    const url =
-      typeof window !== 'undefined'
-        ? `${window.location.origin}/s/${encodeURIComponent(token)}${focus ? '?node_id=' + encodeURIComponent(focus) : ''}`
-        : '';
-    const clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : undefined;
-    if (!clipboard || !url) {
-      toast('复制失败，请手动复制', 'error');
+    if (index < 0 && data.is_collection) {
+      // The owner may have changed the collection, including its access settings.
+      reload();
       return;
     }
-    void clipboard
-      .writeText(url)
-      .then(() => toast('已复制分享链接'))
-      .catch(() => toast('复制失败，请手动复制', 'error'));
-  };
-
-  const rootTarget: PreviewTarget = {
-    id: rootNode?.id,
-    name: rootName,
-    fileType,
-    mimeType: rootNode?.mime_type,
-    mediaKind: rootNode?.media_kind,
+    setTrail((prev) => prev.slice(0, index + 1));
+    setSelectedFile(null);
   };
 
   return (
-    <div className="w-full min-w-0">
-      <div className="md-sheet animate-dialog grid w-full min-w-0 grid-cols-1 gap-6 p-5 shadow-lg sm:p-6 lg:grid-cols-5">
-        <div className="min-w-0 lg:col-span-3">
-          {current && data.auth_version && (
-            <div className="mb-3">
-              <ShareActions
-                key={current.id}
-                token={token}
-                node={current}
-                version={data.auth_version}
-                changed={(action) => {
-                  if (action === 'upload') {
-                    retryChildren();
-                    return;
-                  }
-                  if (current.id === rootNode?.id) {
-                    reload();
-                    return;
-                  }
-                  if (!selectedFile) setTrail((prev) => prev.slice(0, -1));
-                  setSelectedFile(null);
-                  retryChildren();
-                }}
-              />
-            </div>
-          )}
-          {isFolder ? (
-            <FolderBrowser
-              token={token}
-              rootName={rootName}
-              trail={trail}
-              items={childrenItems}
-              loading={childrenLoading}
-              error={childrenError}
-              selectedFile={selectedFile}
-              canList={canList}
-              onOpenFolder={openFolder}
-              onGoCrumb={goCrumb}
-              onSelectFile={setSelectedFile}
-              onRetry={retryChildren}
-            />
-          ) : allowPreview ? (
-            <PreviewPanel token={token} target={rootTarget} />
-          ) : (
-            <NoPreviewCard name={rootName} />
-          )}
-        </div>
-
-        <div className="flex min-w-0 flex-col justify-between gap-5 lg:col-span-2">
-          <div className="min-w-0">
-            <div className="mb-3 flex items-center gap-2.5">
-              <div
-                className="md-avatar-organic flex h-9 w-9 shrink-0 items-center justify-center text-[12px] font-bold text-[var(--md-on-primary)]"
-                style={{ backgroundColor: 'var(--md-primary)' }}
-              >
-                {(data.owner_name || 'M').slice(0, 2).toUpperCase()}
-              </div>
-              <div className="min-w-0">
-                <div className="truncate text-[15px] font-semibold md-text">
-                  {data.owner_name || 'MeowPan 用户'}
-                </div>
-                <div className="text-[12px] md-text-variant">
-                  <ShareExpiry at={data.expires_at} />
-                </div>
-              </div>
-            </div>
-            <h1 className="break-all text-[20px] font-bold leading-snug md-text">{rootName}</h1>
-            <div className="md-container mt-4 space-y-2 rounded-[16px] p-4 text-[12px]">
-              <div className="flex items-center justify-between gap-3">
-                <span className="md-text-variant">类型</span>
-                <span className="font-semibold md-text">{getFileMeta(fileType).label}</span>
-              </div>
-              {!isFolder ? (
-                <div className="flex items-center justify-between gap-3">
-                  <span className="md-text-variant">大小</span>
-                  <span className="tabular-nums font-semibold md-text">
-                    {formatBytes(rootSize)}
-                  </span>
-                </div>
-              ) : (
-                <div className="flex items-center justify-between gap-3">
-                  <span className="md-text-variant">内容</span>
-                  <span className="font-semibold md-text">
-                    {!canList
-                      ? '仅协作'
-                      : childrenLoading
-                        ? '加载中...'
-                        : childrenError
-                          ? '—'
-                          : `${childrenItems.length} 项`}
-                  </span>
-                </div>
-              )}
-            </div>
-          </div>
-
-          <div className="space-y-2.5">
-            {!isFolder ? (
-              allowDownload ? (
-                <a
-                  id="share-dl-btn"
-                  href={api.shares.publicDownloadUrl(token, rootNode?.id)}
-                  className="md-btn-filled md-ripple flex h-11 w-full items-center justify-center gap-2 rounded-[10px] text-[15px] font-semibold"
-                >
-                  <Icon name="download" className="h-4 w-4" />
-                  下载文件
-                </a>
-              ) : (
-                <div className="mp-status-info rounded-[12px] px-3.5 py-3 text-center text-[12px] font-medium">
-                  此分享未开放下载
-                </div>
-              )
-            ) : null}
-            <div className="flex items-center justify-center pt-1 text-[12px]">
-              <button
-                id="share-copy-self-btn"
-                type="button"
-                className="font-medium hover:underline"
-                style={{ color: 'var(--md-primary)' }}
-                onClick={copyShareLink}
-              >
-                复制分享链接
-              </button>
-            </div>
+    <div className="md-sheet flex min-w-0 flex-col gap-4 p-4 sm:gap-5 sm:p-6">
+      <div className="flex min-w-0 flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0">
+          {data.is_collection ? (
+            focusedMember ? (
+              <a className="mp-text" href={'/s/' + encodeURIComponent(token)}>
+                <Icon name="arrow-left" className="h-4 w-4" />
+                {en ? 'View collection' : '查看整个合集'}
+              </a>
+            ) : (
+              <CollectionLabel count={data.item_count ?? data.children?.length} />
+            )
+          ) : null}
+          <h1
+            id="share-title"
+            className="select-text break-words text-[20px] font-bold leading-snug md-text"
+          >
+            {rootName}
+          </h1>
+          <div className="mt-2 flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-[12px] md-text-variant">
+            {(!data.is_collection || focusedMember) && (
+              <span className="inline-flex items-center gap-2">
+                {typeLabel(fileType, en)}
+                {!isFolder && (
+                  <span className="tabular-nums">{fileSize(rootNode?.size_bytes)}</span>
+                )}
+              </span>
+            )}
+            <span className="inline-flex min-w-0 items-center gap-1.5">
+              <Icon name="user-round" className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">
+                {data.owner_name || (en ? 'MeowPan user' : 'MeowPan 用户')}
+              </span>
+            </span>
+            <ShareExpiry at={data.expires_at} />
           </div>
         </div>
+        {allowDownload && (data.is_collection || !isFolder) && (
+          <div className="flex shrink-0 flex-col gap-2">
+            {data.is_collection && (
+              <a
+                id="share-archive-btn"
+                href={api.shares.publicArchiveUrl(token)}
+                download
+                className="md-btn-filled md-ripple inline-flex min-h-11 items-center justify-center gap-2 px-4 text-center text-[14px] font-semibold"
+              >
+                <Icon name="download" className="h-4 w-4 shrink-0" />
+                {en ? 'Download entire collection (ZIP)' : '下载整个合集（ZIP）'}
+              </a>
+            )}
+            {!isFolder && (
+              <a
+                id="share-dl-btn"
+                href={api.shares.publicDownloadUrl(token, rootNode?.id)}
+                className="md-btn-filled md-ripple inline-flex h-11 items-center justify-center gap-2 px-4 text-[14px] font-semibold"
+              >
+                <Icon name="download" className="h-4 w-4" />
+                {en ? 'Download file' : '下载文件'}
+              </a>
+            )}
+          </div>
+        )}
+        {!isFolder && !allowDownload && (
+          <div className="mp-status-info shrink-0 rounded-[12px] px-3.5 py-3 text-center text-[12px] font-medium">
+            {en ? 'Downloads are disabled' : '此分享未开放下载'}
+          </div>
+        )}
       </div>
+      {!data.is_collection && current && data.auth_version ? (
+        <ShareActions
+          key={`actions:${current.id}`}
+          token={token}
+          node={current}
+          version={data.auth_version}
+          changed={(action) => {
+            if (action === 'upload') {
+              refreshFolder();
+              return;
+            }
+            if (current.id === rootNode?.id) {
+              reload();
+              return;
+            }
+            if (!selectedFile) setTrail((prev) => prev.slice(0, -1));
+            setSelectedFile(null);
+            refreshFolder();
+          }}
+        />
+      ) : null}
+      {isFolder ? (
+        <FolderBrowser
+          key={`folder:${currentFolder?.id}`}
+          token={token}
+          data={data}
+          downloadsEnabled={downloadsEnabled}
+          rootName={rootName}
+          trail={trail}
+          revision={revision}
+          selectedFile={selectedFile}
+          onOpenFolder={(node) => setTrail((prev) => [...prev, node])}
+          onGoCrumb={goCrumb}
+          onSelectFile={setSelectedFile}
+          onRetry={refreshFolder}
+        />
+      ) : data.allow_preview ? (
+        <PreviewPanel
+          token={token}
+          canDownload={allowDownload}
+          target={{
+            id: rootNode?.id,
+            name: rootName,
+            fileType,
+            mimeType: rootNode?.mime_type,
+            mediaKind: rootNode?.media_kind,
+          }}
+        />
+      ) : (
+        <NoPreviewCard />
+      )}
     </div>
   );
 }
 
 function ShareBody({ token }: { token: string }) {
+  const { locale } = useApp().state;
+  const en = locale === 'en-US';
   const [load, setLoad] = useState<LoadState>({
     token: '',
     status: 'loading',
@@ -862,35 +1089,37 @@ function ShareBody({ token }: { token: string }) {
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    let cancelled = false;
-    requestData<PublicShareDTO>(focusedPath(token))
+    const controller = new AbortController();
+    const { signal } = controller;
+    requestData<PublicShareDTO>(focusedPath(token), { signal })
       .then((res) => {
-        if (cancelled) return;
-        if (isExpired(res.expires_at)) {
-          setLoad({ token, status: 'error', data: null, error: '该分享已过期' });
-          return;
-        }
+        if (signal.aborted) return;
         setLoad({ token, status: 'ready', data: res, error: null });
       })
       .catch((err) => {
-        if (cancelled) return;
-        setLoad({ token, status: 'error', data: null, error: describeShareError(err) });
+        if (signal.aborted) return;
+        setLoad({ token, status: 'error', data: null, error: err });
       });
-    return () => {
-      cancelled = true;
-    };
+    return () => controller.abort();
   }, [token, attempt]);
 
   const loading = load.token !== token || load.status === 'loading';
 
-  if (loading) {
+  if (loading && !load.data) {
     return <Spinner className="my-auto" />;
   }
 
-  if (load.status === 'error' || !load.data) {
+  const expired = isExpired(load.data?.expires_at);
+  if (load.status === 'error' || !load.data || expired) {
     return (
       <ShareErrorCard
-        message={load.error ?? '无法读取分享信息'}
+        message={
+          expired
+            ? en
+              ? 'This share has expired.'
+              : '该分享已过期'
+            : describeShareError(load.error, locale)
+        }
         onRetry={() => {
           setLoad({ token: '', status: 'loading', data: null, error: null });
           setAttempt((value) => value + 1);
@@ -902,15 +1131,18 @@ function ShareBody({ token }: { token: string }) {
   const data = load.data;
 
   const reload = () => {
-    setLoad({ token, status: 'loading', data: null, error: null });
+    setLoad({ token, status: 'loading', data, error: null });
     setAttempt((v) => v + 1);
   };
   return (
     <>
-      <div className="mb-2 flex justify-end">
+      <div className="mb-2 flex flex-wrap justify-end gap-2">
+        {!loading && !data.locked && !data.payment_required && <CopyShareLink token={token} />}
         <ReportButton shareId={data.share_id} />
       </div>
-      {data.locked ? (
+      {loading ? (
+        <Spinner />
+      ) : data.locked ? (
         <UnlockCard
           token={token}
           data={data}
@@ -935,6 +1167,7 @@ function ShareBody({ token }: { token: string }) {
 
 export default function ShareOverlay() {
   const { state, set, openOverlay, closeOverlay, shareList } = useApp();
+  const en = state.locale === 'en-US';
   const overlayRef = useRef<HTMLDivElement>(null);
   const guestToken = state.guestShareToken?.trim() ?? '';
   const ownerShare = state.activeShareOverlayId
@@ -1024,9 +1257,9 @@ export default function ShareOverlay() {
       id="share-page-overlay"
       role="dialog"
       aria-modal="true"
-      aria-label="MeowPan 外链分享"
+      aria-label={en ? 'MeowPan shared link' : 'MeowPan 外链分享'}
       tabIndex={-1}
-      className="md-shell cv-overlay-enter fixed inset-0 z-50 flex flex-col overflow-x-hidden overflow-y-auto"
+      className="md-shell fixed inset-0 z-50 flex flex-col overflow-x-hidden overflow-y-auto"
       style={{ outline: 'none' }}
     >
       <header
@@ -1041,7 +1274,7 @@ export default function ShareOverlay() {
             >
               <Icon name="cloud" className="h-5 w-5" />
             </div>
-            <span className="min-w-0 truncate text-[15px] font-semibold md-text">MeowPan</span>
+            <span className="min-w-0 truncate text-[14px] font-semibold md-text">MeowPan</span>
             <span
               className="hidden shrink-0 rounded-full px-2.5 py-0.5 text-[12px] font-semibold sm:inline-flex"
               style={{
@@ -1049,10 +1282,15 @@ export default function ShareOverlay() {
                 color: 'var(--md-on-primary-container)',
               }}
             >
-              外链分享
+              {en ? 'Shared link' : '外链分享'}
             </span>
           </div>
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+            <LanguageButton
+              locale={state.locale}
+              onChange={(locale) => set('locale', locale)}
+              className="md-btn-text md-ripple flex h-9 w-9 items-center justify-center rounded-[10px] sm:h-10 sm:w-10"
+            />
             <ThemeButton
               id="share-page-theme-btn"
               className="md-container-high md-text md-ripple flex h-9 w-9 items-center justify-center rounded-[10px] sm:h-10 sm:w-10"
@@ -1063,11 +1301,11 @@ export default function ShareOverlay() {
                 type="button"
                 className="md-btn-tonal md-ripple flex h-9 shrink-0 items-center gap-1.5 rounded-[10px] px-3 text-[12px] font-semibold sm:h-10 sm:px-4"
                 onClick={closeOverlay}
-                aria-label="返回网盘工作台"
+                aria-label={en ? 'Back to drive' : '返回网盘工作台'}
               >
                 <Icon name="arrow-left" className="h-4 w-4" />
-                <span className="sm:hidden">返回</span>
-                <span className="hidden sm:inline">返回网盘工作台</span>
+                <span className="sm:hidden">{en ? 'Back' : '返回'}</span>
+                <span className="hidden sm:inline">{en ? 'Back to drive' : '返回网盘工作台'}</span>
               </button>
             ) : (
               <button
@@ -1075,11 +1313,13 @@ export default function ShareOverlay() {
                 type="button"
                 className="md-btn-tonal md-ripple flex h-9 shrink-0 items-center gap-1.5 rounded-[10px] px-3 text-[12px] font-semibold sm:h-10 sm:px-4"
                 onClick={goLogin}
-                aria-label="登录 MeowPan"
+                aria-label={en ? 'Sign in to MeowPan' : '登录 MeowPan'}
               >
                 <Icon name="log-in" className="h-4 w-4" />
-                <span className="sm:hidden">登录</span>
-                <span className="hidden sm:inline">登录 MeowPan</span>
+                <span className="sm:hidden">{en ? 'Sign in' : '登录'}</span>
+                <span className="hidden sm:inline">
+                  {en ? 'Sign in to MeowPan' : '登录 MeowPan'}
+                </span>
               </button>
             )}
           </div>
@@ -1087,12 +1327,15 @@ export default function ShareOverlay() {
       </header>
       <div
         id="share-page-body"
-        className="mx-auto flex w-full max-w-5xl min-w-0 flex-1 flex-col px-4 py-6 sm:px-6"
+        className="mx-auto flex w-full max-w-5xl min-w-0 flex-1 flex-col px-3 pb-6 pt-2 sm:px-6 sm:pt-4"
       >
         {token ? (
           <ShareBody key={token + window.location.search} token={token} />
         ) : (
-          <ShareErrorCard message="分享链接无效或缺少访问令牌" showRetry={false} />
+          <ShareErrorCard
+            message={en ? 'Invalid share link.' : '分享链接无效或缺少访问令牌'}
+            showRetry={false}
+          />
         )}
       </div>
     </div>
