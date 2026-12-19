@@ -2,19 +2,22 @@ package files
 
 import (
 	"archive/zip"
+	"context"
 	"crypto/rand"
 	"encoding/base64"
-	"github.com/meowpan/server/internal/config"
-	"github.com/meowpan/server/internal/db"
-	"github.com/meowpan/server/internal/domain"
-	"github.com/meowpan/server/internal/httpwrap"
 	"io"
 	"mime"
 	"net/http"
 	"net/url"
 	"path"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/meowpan/server/internal/config"
+	"github.com/meowpan/server/internal/db"
+	"github.com/meowpan/server/internal/domain"
+	"github.com/meowpan/server/internal/httpwrap"
 )
 
 func (s *Service) registerExtras(mux *http.ServeMux) {
@@ -136,7 +139,7 @@ func (s *Service) archive(w http.ResponseWriter, r *http.Request) {
 	uid := domain.PrincipalFromContext(ctx).UserID
 	var req struct {
 		IDs      []string `json:"node_ids"`
-		Filename string
+		Filename string   `json:"filename"`
 	}
 	if ae := httpwrap.DecodeJSON(r, &req); ae != nil {
 		httpwrap.WriteError(w, r, ae)
@@ -146,54 +149,10 @@ func (s *Service) archive(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, errInvalid("请选择 1 至 1000 项"))
 		return
 	}
-	type entry struct {
-		id, name string
-		folder   bool
-	}
-	entries := []entry{}
-	seen := map[string]bool{}
-	paths := map[string]bool{}
-	var walk func(string, string) *domain.APIError
-	walk = func(id, prefix string) *domain.APIError {
-		if seen[id] {
-			return nil
-		}
-		seen[id] = true
-		n, _, ae := s.loadOwnedNode(ctx, uid, id, false)
-		if ae != nil {
-			return ae
-		}
-		if !safeName(n.DisplayName) {
-			return errInvalid("压缩路径无效")
-		}
-		name := prefix + n.DisplayName
-		if paths[name] {
-			return errConflict("存在重复的压缩路径")
-		}
-		paths[name] = true
-		folder := n.Kind == "folder"
-		if folder {
-			name += "/"
-		}
-		entries = append(entries, entry{id, name, folder})
-		if folder {
-			rows, e := db.Project(ctx, s.database, "SELECT id FROM nodes WHERE parent_id=? AND owner_id=? AND deleted_at IS NULL ORDER BY display_name", id, uid)
-			if e != nil {
-				return errNotFound()
-			}
-			for _, v := range rows {
-				if ae := walk(v["id"].(string), name); ae != nil {
-					return ae
-				}
-			}
-		}
-		return nil
-	}
-	for _, id := range req.IDs {
-		if ae := walk(id, ""); ae != nil {
-			httpwrap.WriteError(w, r, ae)
-			return
-		}
+	entries, err := s.archiveDownloadEntries(ctx, uid, req.IDs)
+	if err != nil {
+		httpwrap.WriteError(w, r, asAPIError(err, 500, domain.CodeInternalError, "查询压缩项目失败"))
+		return
 	}
 	if req.Filename == "" {
 		req.Filename = "MeowPan.zip"
@@ -201,34 +160,181 @@ func (s *Service) archive(w http.ResponseWriter, r *http.Request) {
 	if !strings.EqualFold(path.Ext(req.Filename), ".zip") {
 		req.Filename += ".zip"
 	}
-	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": sanitizeFilename(req.Filename)}))
-	z := zip.NewWriter(httpwrap.ThrottleDownload(r, s.database, uid, w))
-	for _, v := range entries {
-		dst, e := z.Create(v.name)
-		if e != nil {
-			return
+	out := &archiveResponse{w: w, filename: sanitizeFilename(req.Filename)}
+	if err := s.writeArchive(ctx, httpwrap.ThrottleDownload(r, s.database, uid, out), entries); err != nil {
+		if out.started {
+			// A normal return would terminate the truncated HTTP body successfully.
+			panic(http.ErrAbortHandler)
 		}
-		if v.folder {
+		httpwrap.WriteError(w, r, asAPIError(err, 500, domain.CodeInternalError, "生成压缩包失败"))
+	}
+}
+
+// ZIP buffers headers and compressed data. Only the first HTTP write commits the download.
+type archiveResponse struct {
+	w        http.ResponseWriter
+	filename string
+	started  bool
+}
+
+func (a *archiveResponse) Write(p []byte) (int, error) {
+	if !a.started {
+		a.w.Header().Set("Content-Type", "application/zip")
+		a.w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": a.filename}))
+		a.started = true
+	}
+	return a.w.Write(p)
+}
+
+type archiveDownloadEntry struct {
+	name, policy, key string
+	folder            bool
+	size              int64
+}
+
+func (s *Service) archiveDownloadEntries(ctx context.Context, uid string, ids []string) ([]archiveDownloadEntry, error) {
+	args := []any{uid}
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	// UNION visits overlapping subtrees once, even when a descendant is selected first.
+	rows, err := s.database.Query(ctx, `WITH RECURSIVE tree(id, kind) AS (
+		SELECT id, kind FROM nodes WHERE owner_id=? AND deleted_at IS NULL AND id IN (`+placeholders(len(ids))+`)
+		UNION
+		SELECT n.id, n.kind FROM nodes n JOIN tree t ON n.parent_id=t.id
+		WHERE t.kind='folder' AND n.owner_id=? AND n.deleted_at IS NULL
+	)
+	SELECT n.id, n.parent_id, n.display_name, n.kind='folder', COALESCE(o.policy_id,''),
+		COALESCE(o.storage_key,''), COALESCE(NULLIF(o.size_bytes,0),n.size_bytes)
+	FROM tree t JOIN nodes n ON n.id=t.id LEFT JOIN objects o ON o.id=n.object_id
+	ORDER BY n.parent_id, n.display_name`, append(args, uid)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	type node struct {
+		id, parent string
+		archiveDownloadEntry
+	}
+	nodes := map[string]*node{}
+	children := map[string][]*node{}
+	for rows.Next() {
+		var n node
+		if err := rows.Scan(&n.id, &n.parent, &n.name, &n.folder, &n.policy, &n.key, &n.size); err != nil {
+			return nil, err
+		}
+		if !safeName(n.name) {
+			return nil, errInvalid("压缩路径无效")
+		}
+		if !n.folder && n.policy == "" {
+			return nil, errNotFound()
+		}
+		nodes[n.id] = &n
+		children[n.parent] = append(children[n.parent], &n)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	// Only roots share a new directory. Reserve their original names before adding suffixes.
+	var roots []*node
+	seen := map[string]bool{}
+	names := map[string]int{}
+	for _, id := range ids {
+		n := nodes[id]
+		if n == nil {
+			return nil, errNotFound()
+		}
+		if seen[id] || nodes[n.parent] != nil {
 			continue
 		}
-		_, policy, key, size, _, ae := s.loadObjectForNode(ctx, uid, v.id)
-		if ae != nil {
-			return
+		seen[id] = true
+		roots = append(roots, n)
+		names[strings.ToLower(n.name)] = 0
+	}
+	entries := make([]archiveDownloadEntry, 0, len(nodes))
+	var walk func(*node, string)
+	walk = func(n *node, prefix string) {
+		n.name = prefix + n.name
+		if n.folder {
+			n.name += "/"
 		}
-		d, _, ae := s.storageReg.DriverForPolicy(ctx, policy)
-		if ae != nil {
-			return
-		}
-		rc, _, e := d.OpenRange(ctx, key, 0, size)
-		if e != nil {
-			return
-		}
-		_, e = io.CopyN(dst, rc, size)
-		rc.Close()
-		if e != nil {
-			return
+		entries = append(entries, n.archiveDownloadEntry)
+		for _, child := range children[n.id] {
+			walk(child, n.name)
 		}
 	}
-	_ = z.Close()
+	for _, n := range roots {
+		n.name = archiveRootName(n.name, n.folder, names)
+		walk(n, "")
+	}
+	return entries, nil
+}
+
+func archiveRootName(name string, folder bool, names map[string]int) string {
+	key := strings.ToLower(name)
+	names[key]++
+	if names[key] == 1 {
+		return name
+	}
+	ext := path.Ext(name)
+	if folder || ext == name {
+		ext = ""
+	}
+	for {
+		suffix := " (" + strconv.Itoa(names[key]) + ")"
+		if len(ext)+len(suffix) >= 255 {
+			ext = ""
+		}
+		base := strings.TrimSuffix(name, ext)
+		if limit := 255 - len(ext) - len(suffix); len(base) > limit {
+			base = strings.ToValidUTF8(base[:limit], "")
+		}
+		candidate := base + suffix + ext
+		k := strings.ToLower(candidate)
+		if _, reserved := names[k]; !reserved {
+			names[k] = 1
+			return candidate
+		}
+		names[key]++
+	}
+}
+
+func (s *Service) writeArchive(ctx context.Context, out io.Writer, entries []archiveDownloadEntry) error {
+	drivers := map[string]domain.StorageDriver{}
+	for _, e := range entries {
+		if e.folder || drivers[e.policy] != nil {
+			continue
+		}
+		d, _, ae := s.storageReg.DriverForPolicy(ctx, e.policy)
+		if ae != nil {
+			return ae
+		}
+		drivers[e.policy] = d
+	}
+	z := zip.NewWriter(out)
+	buf := make([]byte, 32<<10)
+	for _, e := range entries {
+		dst, err := z.Create(e.name)
+		if err != nil {
+			return err
+		}
+		if e.folder {
+			continue
+		}
+		rc, total, err := drivers[e.policy].OpenRange(ctx, e.key, 0, e.size)
+		if err != nil || rc == nil {
+			return errStorageUnavailable("读取存储对象失败")
+		}
+		if total >= 0 && total != e.size {
+			rc.Close()
+			return errStorageUnavailable("存储对象大小已变化")
+		}
+		n, err := io.CopyBuffer(dst, io.LimitReader(rc, e.size), buf)
+		closeErr := rc.Close()
+		if err != nil || n != e.size || closeErr != nil {
+			return errStorageUnavailable("读取文件不完整")
+		}
+	}
+	return z.Close()
 }

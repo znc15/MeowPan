@@ -3107,6 +3107,7 @@ paths:
       operationId: downloadArchive
       tags: [Files]
       summary: 递归打包文件与目录，返回 ZIP
+      description: 父目录与其子项同时选中时保留完整目录结构，顶层重名项自动编号。下载开始前的错误返回 JSON；流式传输中断时丢弃未完成的数据，可重新发起请求。
       security:
         - sessionCookie: []
           csrfToken: []
@@ -3118,7 +3119,7 @@ paths:
             schema: { $ref: '#/components/schemas/Archive' }
       responses:
         '200':
-          description: 已完成
+          description: ZIP 文件流
           content:
             application/zip:
               schema: { type: string, format: binary }
