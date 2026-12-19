@@ -28,8 +28,14 @@ export function Tabs<T extends string>({
     </div>
   );
 }
-export function CopyButton({ text, label = '复制' }: { text: string; label?: string }) {
-  const [result, setResult] = useState('');
+export function CopyButton({ text, label }: { text: string; label?: string }) {
+  const en = document.documentElement.lang === 'en-US';
+  const [result, setResult] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const labels = {
+    idle: label ?? (en ? 'Copy' : '复制'),
+    copied: en ? 'Copied' : '已复制',
+    failed: en ? 'Copy manually' : '请手动复制',
+  };
   return (
     <button
       type="button"
@@ -38,15 +44,15 @@ export function CopyButton({ text, label = '复制' }: { text: string; label?: s
       onClick={async () => {
         try {
           await navigator.clipboard.writeText(text);
-          setResult('已复制');
+          setResult('copied');
         } catch {
-          setResult('请手动复制');
+          setResult('failed');
         }
-        window.setTimeout(() => setResult(''), 2000);
+        window.setTimeout(() => setResult('idle'), 2000);
       }}
     >
-      {result === '已复制' ? <Check size={16} /> : <Copy size={16} />}
-      {result || label}
+      {result === 'copied' ? <Check size={16} /> : <Copy size={16} />}
+      {labels[result]}
     </button>
   );
 }
@@ -160,7 +166,7 @@ export function Readout<T>({
       <div>
         <Notice error={source.error} />
         <button className="mp-text" onClick={source.reload}>
-          重新加载
+          {document.documentElement.lang === 'en-US' ? 'Reload' : '重新加载'}
         </button>
       </div>
     );
