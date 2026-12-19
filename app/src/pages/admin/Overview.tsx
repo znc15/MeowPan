@@ -6,12 +6,16 @@ import {
   Activity,
   Gauge,
   AlertTriangle,
+  Flag,
+  MessagesSquare,
+  Megaphone,
 } from 'lucide-react';
 import type { AdminMetricsDTO } from '../../lib/api';
 import { useApp } from '../../lib/store';
 import { admin, bytes, useResource, when } from './data';
 import { modules, route, jobLabels, type Section } from './adminTheme';
 import { Reload, Resource } from './ui';
+import './overview.css';
 
 const load = () => Promise.all([admin.overview(), admin.getMetrics()]);
 const jobKeys = Object.keys(jobLabels) as (keyof typeof jobLabels)[];
@@ -103,6 +107,28 @@ export default function Overview() {
                 sub="查看全部分享"
               />
             </div>
+            <nav className="adm-panel adm-worklist" aria-label="站点运营">
+              <button type="button" onClick={() => goAdmin('/admin/reports?status=pending')}>
+                <Flag size={17} />
+                <span>待处理举报</span>
+                <strong data-pending={o.pending_reports > 0}>{count(o.pending_reports)}</strong>
+                <ArrowUpRight size={15} />
+              </button>
+              <button type="button" onClick={() => goAdmin('/admin/reports?appeal_status=pending')}>
+                <MessagesSquare size={17} />
+                <span>待处理申诉</span>
+                <strong data-pending={o.pending_appeals > 0}>{count(o.pending_appeals)}</strong>
+                <ArrowUpRight size={15} />
+              </button>
+              <button type="button" onClick={() => goAdmin('/admin/announcements')}>
+                <Megaphone size={17} />
+                <span>站点公告</span>
+                <span className="ml-auto text-[13px]">
+                  展示中 {count(o.active_announcements)} / 待发布 {count(o.scheduled_announcements)}
+                </span>
+                <ArrowUpRight size={15} />
+              </button>
+            </nav>
             <div className="adm-grid">
               <section className="adm-panel adm-box">
                 <div className="adm-row">

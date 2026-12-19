@@ -25,6 +25,7 @@ import Billing from './Billing';
 import Tasks from './Tasks';
 import Logs from './Logs';
 import Reports from './Reports';
+import Announcements from './Announcements';
 import './motion.css';
 
 const pages = {
@@ -40,6 +41,7 @@ const pages = {
   tasks: Tasks,
   logs: Logs,
   reports: Reports,
+  announcements: Announcements,
 };
 function Navigation({
   current,
@@ -132,7 +134,7 @@ export default function AdminShell() {
   const { state, logout, goNav } = useApp();
   const [rail, setRail] = useState(false);
   const drawer = useRef<HTMLDialogElement>(null);
-  const path = state.adminPath.split('/')[2];
+  const path = state.adminPath.split('?')[0].split('/')[2];
   const section = Object.hasOwn(modules, path) ? (path as Section) : 'overview';
   const { name, icon: Icon } = modules[section];
   const Page = pages[section];
@@ -208,7 +210,7 @@ export default function AdminShell() {
               <Icon size={24} aria-hidden="true" />
               <h1>{name}</h1>
             </div>
-            <Page />
+            <Page key={state.adminPath} />
           </div>
         </main>
       </div>

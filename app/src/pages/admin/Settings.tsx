@@ -17,7 +17,7 @@ const tabs = {
 export default function Settings() {
   const [tab, choose] = useState<keyof typeof tabs>('site');
   const source = useResource(load);
-  const { refreshBootstrap, toast } = useApp();
+  const { refreshBootstrap, toast, goAdmin } = useApp();
   return (
     <>
       <Tabs items={tabs} current={tab} onChange={choose} />
@@ -72,7 +72,18 @@ export default function Settings() {
                 <>
                   <Input name="site_name" label="站点名称" defaultValue={s.site_name} required />
                   <Input name="site_subtitle" label="副标题" defaultValue={s.site_subtitle} />
-                  <Area name="site_announcement" label="站点公告" initial={s.site_announcement} />
+                  <Area
+                    name="site_announcement"
+                    label="全站登录提示"
+                    initial={s.site_announcement}
+                  />
+                  <button
+                    type="button"
+                    className="adm-link"
+                    onClick={() => goAdmin('/admin/announcements')}
+                  >
+                    管理定时和分组公告
+                  </button>
                   <Input
                     name="trash_retention_days"
                     label="回收站默认保留天数"

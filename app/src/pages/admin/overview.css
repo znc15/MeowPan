@@ -1,0 +1,58 @@
+.adm-worklist {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1.5fr;
+  padding: 6px;
+}
+.adm-worklist button {
+  display: flex;
+  align-items: center;
+  min-height: 46px;
+  padding: 8px 14px;
+  gap: 10px;
+  color: var(--md-on-surface);
+  font-size: 14px;
+  font-weight: 550;
+  border-radius: var(--md-radius-inner);
+}
+.adm-worklist button:hover {
+  background: var(--md-surface-container);
+}
+.adm-worklist button > svg {
+  flex-shrink: 0;
+  color: var(--md-on-surface-variant);
+}
+.adm-worklist button > strong {
+  margin-left: auto;
+  min-width: 24px;
+  line-height: 24px;
+  border-radius: 12px;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.adm-worklist strong[data-pending='true'] {
+  background: var(--rx-amber-3);
+  color: var(--rx-amber-11);
+  padding-inline: 6px;
+}
+.adm-worklist button:last-child .ml-auto {
+  color: var(--md-on-surface-variant);
+  font-weight: 400;
+}
+@media (max-width: 1100px) {
+  .adm-worklist {
+    grid-template-columns: 1fr 1fr;
+  }
+  .adm-worklist button:last-child {
+    grid-column: 1/-1;
+  }
+}
+@media (max-width: 590px) {
+  .adm-worklist {
+    grid-template-columns: 1fr;
+  }
+  .adm-worklist button {
+    padding-inline: 10px;
+    gap: 6px;
+    font-size: 13px;
+  }
+}
