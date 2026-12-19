@@ -22,7 +22,7 @@ export function useFileListing(
   }, [state]);
 
   const load = useCallback(
-    async (change: Change, cursor?: string | null) => {
+    async (change: Change, position?: number | string | null) => {
       const snapshot = current.current;
       const params = fileQuery(snapshot);
       if (!params) return;
@@ -33,7 +33,8 @@ export function useFileListing(
       const { signal } = controller;
       const search = new URLSearchParams(params);
       if (requested) search.set('locate_id', requested.id);
-      else if (cursor) search.set('cursor', cursor);
+      else if (typeof position === 'number') search.set('page', String(position));
+      else if (position) search.set('cursor', position);
       if (change !== 'query')
         setState((prev) => ({ ...prev, loadingFiles: true, filesError: null }));
       try {
@@ -126,6 +127,6 @@ export function useFileListing(
   useLayoutEffect(() => () => pending.current?.abort(), [query, owner, target]);
 
   const refreshFiles = useCallback(() => load('refresh', current.current.filePage?.cursor), [load]);
-  const turnFilePage = useCallback((cursor: string) => load('page', cursor), [load]);
+  const turnFilePage = useCallback((page: number) => load('page', page), [load]);
   return { refreshFiles, turnFilePage };
 }

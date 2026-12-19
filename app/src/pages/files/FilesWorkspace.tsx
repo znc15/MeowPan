@@ -1,3 +1,4 @@
+import Spinner from '../../components/ui/Spinner';
 import { selectionClass } from '../../lib/select';
 import type { CSSProperties, MouseEvent as ReactMouseEvent } from 'react';
 import { useApp } from '../../lib/store';
@@ -21,23 +22,6 @@ import {
 import { triggerFilePicker } from '../../features/upload';
 
 type CustomStyle = CSSProperties & { '--i'?: number };
-
-function FilesSkeleton() {
-  return (
-    <div aria-busy="true" aria-label="正在加载文件" className="space-y-5">
-      <div className="md-folders-grid">
-        {[0, 1, 2].map((i) => (
-          <div key={i} className="md-container h-[74px] animate-pulse rounded-[16px]" />
-        ))}
-      </div>
-      <div className="md-files-grid">
-        {[0, 1, 2, 3, 4, 5].map((i) => (
-          <div key={i} className="md-container h-[180px] animate-pulse rounded-[16px]" />
-        ))}
-      </div>
-    </div>
-  );
-}
 
 export default function FilesWorkspace() {
   const { state, set, patch, openModal, refreshFiles } = useApp();
@@ -114,7 +98,7 @@ export default function FilesWorkspace() {
   };
 
   if (state.loadingFiles && state.files.length === 0) {
-    return <FilesSkeleton />;
+    return <Spinner />;
   }
 
   if (state.filesError && state.files.length === 0) {
@@ -531,7 +515,7 @@ export default function FilesWorkspace() {
         className="overflow-x-auto md-container-low"
         style={{ borderRadius: 'var(--md-radius-card)' }}
       >
-        <table className="w-full min-w-[640px] border-collapse text-left text-[13px]">
+        <table className="mp-file-list w-full min-w-[640px] border-collapse text-left text-[13px]">
           <thead>
             <tr className="mp-hairline-b text-[12px] font-semibold md-text-variant">
               <th className="w-12 py-3.5 pl-4 pr-1 align-middle">
@@ -539,6 +523,11 @@ export default function FilesWorkspace() {
                   type="checkbox"
                   id="select-all-cb"
                   checked={allSelected}
+                  ref={(el) => {
+                    if (el)
+                      el.indeterminate =
+                        !allSelected && files.some((file) => state.selectedIds.has(file.id));
+                  }}
                   aria-label="全选本页"
                   title="全选本页"
                   className="md-checkbox"
@@ -595,7 +584,7 @@ export default function FilesWorkspace() {
                       data-select-id={f.id}
                       checked={isSelected}
                       aria-label={`选择 ${f.name}`}
-                      className={selectionClass(isSelected, state.selectedIds.size)}
+                      className="md-checkbox"
                       onClick={(e) => e.stopPropagation()}
                       onChange={(e) =>
                         selection.toggle(
@@ -615,7 +604,7 @@ export default function FilesWorkspace() {
                       </div>
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2">
-                          <span className="min-w-0 max-w-[22rem] font-semibold md-text">
+                          <span className="min-w-0 max-w-[22rem] font-medium md-text">
                             <BrowseName file={f} />
                           </span>
                           {f.starred ? (

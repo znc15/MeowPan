@@ -413,6 +413,46 @@
 [data-file-id]:is(:hover, :focus-within, .selected) [data-action='more'] {
   opacity: 1;
 }
+#content-scroll:has(#main-content > div > .mp-spinner:only-child) {
+  padding-bottom: 0;
+  display: flex;
+  flex-direction: column;
+}
+#main-content:has(> div > .mp-spinner:only-child),
+#main-content > div:has(> .mp-spinner:only-child) {
+  flex: 1;
+  display: grid;
+}
+#file-pager .mp-pagination {
+  padding-block: 9px;
+}
+#content-scroll:has(+ #file-pager) {
+  padding-bottom: 64px;
+}
+#file-pager ~ #selection-bar {
+  bottom: 74px;
+}
+@media (width < 1024px) {
+  #file-pager {
+    padding-bottom: calc(80px + env(safe-area-inset-bottom));
+  }
+  #app:has(#file-pager) ~ #toast-container,
+  #file-pager ~ #selection-bar {
+    bottom: calc(138px + env(safe-area-inset-bottom));
+  }
+}
+.mp-file-list .md-checkbox {
+  display: grid;
+  border-width: 0.5px;
+}
+.mp-file-list .md-checkbox:indeterminate {
+  background: var(--md-primary);
+  border-color: var(--md-primary);
+}
+.mp-file-list .md-checkbox:indeterminate::after {
+  border-left: none;
+  transform: translateY(-1px);
+}
 [data-file-id] .mp-select-item {
   flex: none;
 }

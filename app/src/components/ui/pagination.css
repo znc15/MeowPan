@@ -1,0 +1,69 @@
+.mp-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  width: 100%;
+  gap: 12px;
+  padding-block: 12px;
+  font-size: 13px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--md-on-surface-variant);
+  container-type: inline-size;
+}
+.mp-page-count {
+  font-size: 12px;
+}
+.mp-page-buttons {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+}
+.mp-page-buttons button {
+  display: grid;
+  place-content: center;
+  min-width: 34px;
+  height: 34px;
+  padding: 0 7px;
+  border-radius: 10px;
+  color: inherit;
+  background: transparent;
+  transition: background-color 200ms ease-out;
+}
+.mp-page-buttons button:enabled:hover {
+  color: var(--md-on-surface);
+  background: var(--md-surface-container-high);
+}
+.mp-page-buttons button[aria-current='page'] {
+  color: var(--md-on-secondary-container);
+  background: var(--md-secondary-container);
+  font-weight: 600;
+  cursor: default;
+}
+.mp-page-buttons button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.mp-page-gap {
+  font-size: 12px;
+}
+@container (width < 430px) {
+  .mp-page-count {
+    display: none;
+  }
+  .mp-page-buttons {
+    gap: 2px;
+  }
+  .mp-page-buttons button {
+    min-width: 30px;
+    padding-inline: 4px;
+  }
+}
+@container (width < 306px) {
+  .mp-page-gap,
+  .mp-page-buttons button[data-distant] {
+    display: none;
+  }
+}

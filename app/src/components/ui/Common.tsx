@@ -1,3 +1,4 @@
+import Spinner from './Spinner';
 import { useState, type ReactNode } from 'react';
 import { Check, Copy, X } from 'lucide-react';
 import { useApp } from '../../lib/store';
@@ -137,11 +138,5 @@ export function Readout<T>({
         </button>
       </div>
     );
-  return source.data === undefined ? (
-    <div className="mp-empty" role="status">
-      加载中…
-    </div>
-  ) : (
-    children(source.data)
-  );
+  return source.data === undefined ? <Spinner /> : children(source.data);
 }

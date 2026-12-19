@@ -1,3 +1,5 @@
+import Pagination from './components/ui/Pagination';
+import Spinner from './components/ui/Spinner';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { AppProvider, useApp } from './lib/store';
 import { installShotHook } from './lib/shot';
@@ -62,7 +64,11 @@ function PageBody() {
 }
 
 function Shell() {
-  const { state, patch, set, openModal } = useApp();
+  const { state, patch, set, openModal, turnFilePage } = useApp();
+  const {
+    filePage,
+    workspacePrefs: { page_size: pageSize },
+  } = state;
   const { startUploads } = useUploadQueue();
   const filesNav = state.nav === 'files';
   const selectable = filesNav || ['images', 'docs', 'media'].includes(state.nav);
@@ -192,18 +198,23 @@ function Shell() {
                       key={`${state.nav}:${state.currentFolderId}:${state.viewMode}`}
                       className={state.animateEntrance ? 'md-view-enter md-stagger' : ''}
                     >
-                      <Suspense
-                        fallback={
-                          <div role="status" className="mp-empty">
-                            加载中…
-                          </div>
-                        }
-                      >
+                      <Suspense fallback={<Spinner />}>
                         <PageBody />
                       </Suspense>
                     </div>
                   </div>
                 </div>
+
+                {selectable && filePage && filePage.total > pageSize && (
+                  <div id="file-pager" className="mp-hairline-t shrink-0">
+                    <Pagination
+                      page={Math.floor(filePage.offset / pageSize) + 1}
+                      pages={Math.ceil(filePage.total / pageSize)}
+                      onChange={turnFilePage}
+                      disabled={state.loadingFiles}
+                    />
+                  </div>
+                )}
 
                 <div
                   id="drag-overlay"
@@ -249,7 +260,7 @@ function Shell() {
                     id="inspector-content"
                     className="flex w-[clamp(344px,24vw,420px)] shrink-0 flex-1 flex-col p-5"
                   >
-                    <Suspense fallback={null}>
+                    <Suspense fallback={<Spinner className="flex-1" />}>
                       <InspectorPanel />
                     </Suspense>
                   </div>
@@ -264,7 +275,7 @@ function Shell() {
         </>
       ) : null}
 
-      <Suspense fallback={<div aria-busy="true" className="md-shell fixed inset-0 z-50" />}>
+      <Suspense fallback={<Spinner className="md-shell fixed inset-0 z-50" />}>
         {state.overlay === 'home' ? <HomeOverlay /> : null}
         {state.overlay === 'share' ? <ShareOverlay /> : null}
         {state.overlay === 'auth' ? <AuthOverlay /> : null}

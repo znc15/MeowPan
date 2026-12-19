@@ -90,14 +90,17 @@ export async function browseFiles(query: URLSearchParams, signal?: AbortSignal) 
   }
 }
 
-export function listChildFolders(parentId: string, cursor?: string | null, signal?: AbortSignal) {
+export const folderPageSize = 10;
+
+export function listChildFolders(parentId: string, page: number, signal?: AbortSignal) {
   const query = new URLSearchParams({
     parent_id: parentId,
+    page: String(page),
+    limit: String(folderPageSize),
     type: 'folder',
     sort_by: 'name',
     sort_dir: 'asc',
   });
-  if (cursor) query.set('cursor', cursor);
   return browseFiles(query, signal);
 }
 

@@ -1,3 +1,4 @@
+import Spinner from '../../components/ui/Spinner';
 import { selectionClass } from '../../lib/select';
 import type { CSSProperties, MouseEvent as ReactMouseEvent } from 'react';
 import { Icon } from '../../components/ui/Icon';
@@ -33,19 +34,7 @@ export default function DocLibraryPage() {
     openFileMenu(file, rect.right, rect.bottom + 4);
   };
 
-  if (state.loadingFiles && state.files.length === 0) {
-    return (
-      <div
-        className="grid grid-cols-1 gap-4 md:grid-cols-2"
-        aria-busy="true"
-        aria-label="正在加载文档"
-      >
-        {[0, 1, 2, 3].map((i) => (
-          <div key={i} className="md-container h-40 animate-pulse rounded-[16px]" />
-        ))}
-      </div>
-    );
-  }
+  if (state.loadingFiles && state.files.length === 0) return <Spinner />;
 
   if (state.filesError && state.files.length === 0) {
     return (

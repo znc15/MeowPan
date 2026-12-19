@@ -33,6 +33,8 @@ import {
   type FeatureFlags,
   type IdentityDTO,
   type JobDTO,
+  type JobFilter,
+  type JobPage,
   type NodeDTO,
   type OAuthProviderDTO,
   type PolicyDTO,
@@ -68,6 +70,7 @@ export interface AppState extends Appearance {
   policies: StoragePolicy[];
   identities: IdentityDTO[];
   backendJobs: JobDTO[];
+  jobCounts: JobPage['counts'];
   guestShareToken: string | null;
   loadingFiles: boolean;
   filesError: string | null;
@@ -107,7 +110,7 @@ export interface AppState extends Appearance {
   docFilter: 'all' | 'pdf' | 'doc' | 'code';
   mediaFilter: 'all' | 'video' | 'audio';
   shareFilter: 'all' | 'private' | 'public';
-  taskFilter: 'all' | 'active' | 'completed' | 'failed';
+  taskFilter: JobFilter;
   profileTab: 'overview' | 'security' | 'tokens' | 'dav' | 'events';
   settingsTab: 'files' | 'sharing' | 'account' | 'notifications' | 'policies' | 'appearance';
   authMode: 'login' | 'register';
@@ -380,6 +383,7 @@ const initialState: AppState = {
   policies: [],
   identities: [],
   backendJobs: [],
+  jobCounts: { all: 0, active: 0, completed: 0, failed: 0 },
   guestShareToken: initLoc.guestShareToken,
   quotaLimitBytes: 50 * 1e9,
   quotaUsedBytes: 0,
@@ -516,7 +520,7 @@ interface AppContextValue {
   goNav: (key: NavKey) => void;
   navigatePath: (path: string) => void;
   refreshFiles: () => Promise<void>;
-  turnFilePage: (cursor: string) => Promise<void>;
+  turnFilePage: (page: number) => Promise<void>;
   refreshShares: () => Promise<void>;
   refreshTrash: () => Promise<void>;
   refreshJobs: () => Promise<void>;
@@ -839,9 +843,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const refreshJobs = useCallback(async () => {
+    const session = sessionVersion.current;
     try {
-      const list = await api.jobs.list(false);
-      setState((prev) => ({ ...prev, backendJobs: list }));
+      const { items, counts } = await api.jobs.page();
+      if (session !== sessionVersion.current) return;
+      setState((prev) => ({ ...prev, backendJobs: items, jobCounts: counts }));
     } catch {
       // Ignore if unauthenticated
     }
@@ -1092,6 +1098,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       profileTab: 'overview',
       identities: [],
       backendJobs: [],
+      jobCounts: initialState.jobCounts,
       overlay: 'auth',
       activePopover: null,
     }));

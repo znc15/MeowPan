@@ -1,3 +1,5 @@
+import Pagination from '../components/ui/Pagination';
+import Spinner from '../components/ui/Spinner';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Check, ChevronDown, Ellipsis, Layers, Plus, Tag } from 'lucide-react';
 import { useApp } from '../lib/store';
@@ -401,7 +403,8 @@ export function PickCategoryItems({ category }: { category: Category }) {
   const { state, categories, closeModal, refreshFiles } = useApp();
   const en = state.locale === 'en-US';
   const [ids, setIds] = useState<Set<string>>(new Set());
-  const [query, setQuery] = useState({ text: '', cursor: '' });
+  const pageSize = 25;
+  const [query, setQuery] = useState({ text: '', page: 1 });
   const [result, setResult] = useState<Awaited<ReturnType<typeof browseFiles>>>();
   const [error, setError] = useState('');
   const list = useRef<HTMLDivElement>(null);
@@ -415,8 +418,12 @@ export function PickCategoryItems({ category }: { category: Category }) {
     const controller = new AbortController();
     const timer = setTimeout(
       () => {
-        const params = new URLSearchParams({ scope: 'all', q: query.text.trim(), limit: '25' });
-        if (query.cursor) params.set('cursor', query.cursor);
+        const params = new URLSearchParams({
+          scope: 'all',
+          q: query.text.trim(),
+          limit: String(pageSize),
+          page: String(query.page),
+        });
         void browseFiles(params, controller.signal).then(
           (res) => {
             if (controller.signal.aborted) return;
@@ -428,7 +435,7 @@ export function PickCategoryItems({ category }: { category: Category }) {
           },
         );
       },
-      query.text && !query.cursor ? 180 : 0,
+      query.text && query.page === 1 ? 180 : 0,
     );
     return () => {
       clearTimeout(timer);
@@ -445,14 +452,14 @@ export function PickCategoryItems({ category }: { category: Category }) {
           placeholder={en ? 'Search all files' : '搜索网盘文件'}
           aria-label={en ? 'Search all files' : '搜索网盘文件'}
           value={query.text}
-          onChange={(e) => search({ text: e.target.value, cursor: '' })}
+          onChange={(e) => search({ text: e.target.value, page: 1 })}
         />
       </label>
       <div ref={list} className="mp-scroll max-h-[42dvh] min-h-24 overflow-y-auto">
         {error ? (
           <Notice error={error} />
         ) : !result ? (
-          <span role="status">{en ? 'Loading…' : '加载中…'}</span>
+          <Spinner />
         ) : result.data.length === 0 ? (
           <span>{en ? 'No files found' : '没有找到文件'}</span>
         ) : (
@@ -501,23 +508,14 @@ export function PickCategoryItems({ category }: { category: Category }) {
         )}
       </div>
       <Notice error={action.error} />
-      <div className="mp-split">
-        <div className="flex items-center gap-1">
-          {page &&
-            (page.prev_cursor || page.next_cursor) &&
-            (['prev_cursor', 'next_cursor'] as const).map((key, i) => (
-              <button
-                key={key}
-                type="button"
-                className="mp-text"
-                disabled={!page[key]}
-                aria-label={i ? (en ? 'Next' : '下一页') : en ? 'Previous' : '上一页'}
-                onClick={() => search({ ...query, cursor: page[key] ?? '' })}
-              >
-                <Icon name={i ? 'chevron-right' : 'chevron-left'} className="h-4 w-4" />
-              </button>
-            ))}
-        </div>
+      {page && (
+        <Pagination
+          page={Math.floor(page.offset / pageSize) + 1}
+          pages={Math.ceil(page.total / pageSize)}
+          onChange={(n) => search({ ...query, page: n })}
+        />
+      )}
+      <div className="mp-end">
         <button
           disabled={action.busy || !ids.size}
           type="button"

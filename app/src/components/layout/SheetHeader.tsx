@@ -18,7 +18,7 @@ const SETTINGS_TABS: Array<{ id: AppState['settingsTab']; icon: string }> = [
 ];
 
 export default function SheetHeader() {
-  const { state, set, patch, openModal, turnFilePage, refreshFiles } = useApp();
+  const { state, set, patch, openModal, refreshFiles } = useApp();
   const drop = useFolderDrop();
   const { locale } = state;
   const { sort, tabs, topbar, sidebar } = messages[locale];
@@ -55,7 +55,6 @@ export default function SheetHeader() {
       ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }, [state.nav, state.settingsTab, locale]);
   const path = getBreadcrumbPath(state);
-  const paged = page && (page.prev_cursor || page.next_cursor);
   const countLabel = showSort && !page ? '' : getCountLabel(state);
   const checkGlyph = state.sortDir === 'asc' ? '↑' : '↓';
 
@@ -97,19 +96,12 @@ export default function SheetHeader() {
     { id: 'public', label: en ? 'No access code' : '无提取码' },
   ];
 
-  const jobs = state.backendJobs;
-  const cntAll = jobs.length;
-  const cntAct = jobs.filter(
-    (j) => j.status === 'queued' || j.status === 'running' || j.status === 'paused',
-  ).length;
-  const cntDone = jobs.filter((j) => j.status === 'succeeded').length;
-  const cntFail = jobs.filter((j) => j.status === 'failed' || j.status === 'canceled').length;
-
+  const { jobCounts } = state;
   const taskTabs: Array<{ id: AppState['taskFilter']; label: string; count: number }> = [
-    { id: 'all', label: en ? 'All tasks' : '全部任务', count: cntAll },
-    { id: 'active', label: en ? 'In progress' : '未完成', count: cntAct },
-    { id: 'completed', label: en ? 'Completed' : '已完成', count: cntDone },
-    { id: 'failed', label: en ? 'Failed / Canceled' : '失败 / 已取消', count: cntFail },
+    { id: 'all', label: en ? 'All tasks' : '全部任务', count: jobCounts.all },
+    { id: 'active', label: en ? 'In progress' : '未完成', count: jobCounts.active },
+    { id: 'completed', label: en ? 'Completed' : '已完成', count: jobCounts.completed },
+    { id: 'failed', label: en ? 'Failed / Canceled' : '失败 / 已取消', count: jobCounts.failed },
   ];
 
   const handleSortPick = (field: AppState['sortBy']) => {
@@ -199,18 +191,6 @@ export default function SheetHeader() {
               {en ? 'Add items' : '添加到分类'}
             </button>
           )}
-          {paged && (
-            <button
-              type="button"
-              aria-label={en ? 'Previous page' : '上一页'}
-              title={en ? 'Previous page' : '上一页'}
-              disabled={state.loadingFiles || !page.prev_cursor}
-              className="md-btn-text grid h-8 w-8 place-items-center rounded-lg disabled:opacity-40"
-              onClick={() => page.prev_cursor && void turnFilePage(page.prev_cursor)}
-            >
-              <Icon name="chevron-left" className="h-4 w-4" />
-            </button>
-          )}
           <span
             id="item-count-label"
             aria-live="polite"
@@ -218,18 +198,6 @@ export default function SheetHeader() {
           >
             {countLabel}
           </span>
-          {paged && (
-            <button
-              type="button"
-              aria-label={en ? 'Next page' : '下一页'}
-              title={en ? 'Next page' : '下一页'}
-              disabled={state.loadingFiles || !page.next_cursor}
-              className="md-btn-text grid h-8 w-8 place-items-center rounded-lg disabled:opacity-40"
-              onClick={() => page.next_cursor && void turnFilePage(page.next_cursor)}
-            >
-              <Icon name="chevron-right" className="h-4 w-4" />
-            </button>
-          )}
           {isFiles ? (
             <button
               id="mobile-view-toggle-btn"

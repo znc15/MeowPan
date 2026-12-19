@@ -328,6 +328,20 @@ export interface NodeDTO {
   updated_at: string;
 }
 
+export interface FileDetailDTO extends RecordPage {
+  node: NodeDTO;
+  versions: Array<{
+    id: string;
+    version_no: number;
+    size_bytes: string;
+    sha256: string;
+    author_id: string;
+    note: string;
+    created_at: string;
+  }>;
+  activities: AuditEventDTO[];
+}
+
 export interface ShareDTO {
   id: string;
   node_id: string;
@@ -410,6 +424,11 @@ export interface JobDTO {
   request_id?: string;
   created_at: string;
   updated_at: string;
+}
+
+export type JobFilter = 'all' | 'active' | 'completed' | 'failed';
+export interface JobPage extends AdminPage<JobDTO> {
+  counts: Record<JobFilter, number>;
 }
 
 export interface AuditEventDTO {
@@ -587,7 +606,12 @@ export interface OAuthLogin extends AdminProvider {
   tenant_id?: string;
   secret_configured: boolean;
 }
-export interface UserStats {
+export interface RecordPage {
+  page?: number;
+  pages?: number;
+  total?: number;
+}
+export interface UserStats extends RecordPage {
   file_types: Record<string, { count: number; size_bytes: string }>;
   policies: { policy_id: string; size_bytes: string }[];
   share_count: number;
@@ -663,6 +687,7 @@ export interface Catalog {
 }
 export interface BillingOrder {
   id: string;
+  user_name?: string | null;
   order_no: string;
   user_id: string;
   type: 'plan' | 'pack' | 'points' | 'share';
@@ -676,7 +701,6 @@ export interface BillingOrder {
   checkout_until?: string | null;
   product_version?: number;
   refunded_cents?: number;
-  review_by?: string;
   transaction_id?: string;
   refund_request?: string;
   created_at: string;
@@ -828,7 +852,8 @@ export const api = {
     },
     changePassword: (body: { current_password: string; new_password: string }) =>
       post<UserDTO>('/api/v1/auth/change-password', body),
-    stats: () => requestData<UserStats>('/api/v1/auth/me/stats'),
+    stats: (params?: { page?: number }) =>
+      requestData<UserStats>('/api/v1/auth/me/stats' + query(params)),
     revokeOtherSessions: () => remove('/api/v1/auth/sessions'),
     twoFA: {
       setup: () => post<{ secret: string; otpauth_uri: string }>('/api/v1/auth/2fa/setup'),
@@ -916,20 +941,10 @@ export const api = {
         signal,
       });
     },
-    get(id: string) {
-      return requestData<{
-        node: NodeDTO;
-        versions: Array<{
-          id: string;
-          version_no: number;
-          size_bytes: string;
-          sha256: string;
-          author_id: string;
-          note: string;
-          created_at: string;
-        }>;
-        activities: AuditEventDTO[];
-      }>(`/api/v1/files/${encodeURIComponent(id)}`);
+    get(id: string, page?: number) {
+      return requestData<FileDetailDTO>(
+        `/api/v1/files/${encodeURIComponent(id)}` + query({ page }),
+      );
     },
     createFolder(
       body: { parent_id: string; display_name: string; policy_id?: string },
@@ -1185,6 +1200,7 @@ export const api = {
       password?: string;
       auto_password?: boolean;
       expires_in_days?: number;
+      expires_at?: string;
       allow_preview?: boolean;
       allow_download?: boolean;
     }) {
@@ -1293,6 +1309,9 @@ export const api = {
     }) => post<JobDTO>('/api/v1/jobs/offline', body),
     list(all = false) {
       return requestData<JobDTO[]>(`/api/v1/jobs${all ? '?all=true' : ''}`);
+    },
+    page(page = 1, filter: JobFilter = 'all', signal?: AbortSignal) {
+      return requestData<JobPage>('/api/v1/jobs' + query({ page, limit: 10, filter }), { signal });
     },
     retry(id: string) {
       return requestData<JobDTO>(`/api/v1/jobs/${encodeURIComponent(id)}/retry`, {

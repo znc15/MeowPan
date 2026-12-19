@@ -147,7 +147,7 @@ export function getCountLabel(state: AppState): string {
     case 'shares':
       return count(getFilteredShares(state).length, '条分享', 'share');
     case 'tasks':
-      return count(state.backendJobs.length, '个任务', 'task');
+      return count(state.jobCounts.all, '个任务', 'task');
     case 'trash':
       return count(state.trash.length, '项', 'item');
     case 'settings':

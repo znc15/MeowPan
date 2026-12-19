@@ -1,6 +1,8 @@
+import Pagination from '../ui/Pagination';
+import Spinner from '../ui/Spinner';
 import { useEffect, useState } from 'react';
 import { formatApiErrorMessage } from '../../lib/api';
-import { folderPath, listChildFolders } from '../../lib/browse';
+import { folderPageSize, folderPath, listChildFolders } from '../../lib/browse';
 import { Icon } from '../ui/Icon';
 
 interface FolderPickerProps {
@@ -20,17 +22,17 @@ export default function FolderPicker({
   disabled,
   name,
 }: FolderPickerProps) {
-  const [request, setRequest] = useState({ parent: value, cursor: '' });
+  const [request, setRequest] = useState({ parent: value, page: 1 });
   const [result, setResult] = useState<{
     request: typeof request;
     data?: FolderResult;
     error?: string;
   }>();
-  if (request.parent !== value) setRequest({ parent: value, cursor: '' });
+  if (request.parent !== value) setRequest({ parent: value, page: 1 });
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    void listChildFolders(request.parent, request.cursor, signal).then(
+    void listChildFolders(request.parent, request.page, signal).then(
       (data) => {
         if (!signal.aborted) setResult({ request, data });
       },
@@ -46,8 +48,6 @@ export default function FolderPicker({
   const excluded = new Set(excludeIds);
   const blocked = path.some((p) => excluded.has(p.id));
   const options = current?.data?.data.filter((f) => !excluded.has(f.id)) ?? [];
-  const previous = page?.prev_cursor;
-  const next = page?.next_cursor;
   return (
     <fieldset
       aria-label="选择目录"
@@ -72,14 +72,12 @@ export default function FolderPicker({
         ))}
       </div>
       <div
-        key={value + request.cursor}
+        key={value + request.page}
         className="max-h-40 overflow-y-auto pt-1"
         aria-busy={!current}
       >
         {!current ? (
-          <div role="status" className="p-2 text-[12px] md-text-variant">
-            加载中…
-          </div>
+          <Spinner />
         ) : current.error ? (
           <div
             role="alert"
@@ -116,25 +114,12 @@ export default function FolderPicker({
           <p className="p-2 text-[12px] md-text-variant">没有可选的子目录</p>
         )}
       </div>
-      {(previous || next) && (
-        <div className="flex justify-between gap-2 pt-1 text-[12px]">
-          <button
-            type="button"
-            disabled={!previous}
-            className="md-btn-text rounded-lg px-2 py-1.5 disabled:opacity-50"
-            onClick={() => setRequest({ parent: value, cursor: previous ?? '' })}
-          >
-            上一页
-          </button>
-          <button
-            type="button"
-            disabled={!next}
-            className="md-btn-text rounded-lg px-2 py-1.5 disabled:opacity-50"
-            onClick={() => setRequest({ parent: value, cursor: next ?? '' })}
-          >
-            下一页
-          </button>
-        </div>
+      {page && (
+        <Pagination
+          page={Math.floor(page.offset / folderPageSize) + 1}
+          pages={Math.ceil(page.total / folderPageSize)}
+          onChange={(n) => setRequest({ parent: value, page: n })}
+        />
       )}
     </fieldset>
   );

@@ -113,10 +113,30 @@ try {
   await click('#sort-btn');
   await click('[data-sort="name"]');
   await page.waitForSelector(card('report-00001'));
-  await click('[aria-label="下一页"]');
+  await click('#file-pager [aria-label="第 201 页"]');
+  await count('10001–10001 / 10001');
+  assert.equal(queries.at(-1).searchParams.get('page'), '201');
+  assert(await page.$eval('#file-pager [aria-label="下一页"]', (btn) => btn.disabled));
+  await click('#file-pager [aria-label="第 1 页"]');
+  await count('1–50 / 10001');
+  await click('#file-pager [aria-label="下一页"]');
   await count('51–100 / 10001');
   assert.equal((await page.$$('#main-content [data-file-id]')).length, 50);
   await page.keyboard.press('v');
+  await page.mouse.move(0, 0);
+  assert(
+    await page.$eval('.mp-file-list [data-select-id]', (el) => {
+      const style = getComputedStyle(el);
+      return (
+        style.opacity === '1' &&
+        style.pointerEvents === 'auto' &&
+        el.getBoundingClientRect().left ===
+          document.querySelector('#select-all-cb').getBoundingClientRect().left
+      );
+    }),
+  );
+  await click('.mp-file-list [data-select-id]');
+  assert(await page.$eval('#select-all-cb', (el) => el.indeterminate));
   await click('#select-all-cb');
   assert.equal(await page.$$eval('[data-select-id]:checked', (els) => els.length), 50);
   await click('[aria-label="上一页"]');
@@ -216,6 +236,10 @@ try {
       (q) => q.pathname === '/api/v1/browse' && Number(q.searchParams.get('limit')) <= 50,
     ),
   );
+  await click('#file-pager [aria-label="第 200 页"]');
+  await count('9951–9999 / 9999');
+  await click('#file-pager [aria-label="第 1 页"]');
+  await count('1–50 / 9999');
   // A category is an account collection, not a move. Find an item outside the first page.
   await click('button[aria-label="分类"]');
   await click('#modal-box button[aria-label="新建分类"]');
