@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import EditShareExpiry from '../features/EditShareExpiry';
 import ShareAccess from '../features/ShareAccess';
 import ShareAppeals from '../features/ShareAppeals';
 import { EditShareCollection } from '../features/ShareCollection';
@@ -10,8 +11,9 @@ import Pagination from '../components/ui/Pagination';
 import CollectionSearch from '../components/ui/CollectionSearch';
 import Select from '../components/ui/Select';
 import Spinner from '../components/ui/Spinner';
-import { api, formatApiErrorMessage } from '../lib/api';
+import { api, ApiError, formatApiErrorMessage } from '../lib/api';
 import { formatBytes, getFileMeta } from '../lib/format';
+import { formatError } from '../lib/i18n/errors';
 import { mapShareDTO, useApp, type AppState } from '../lib/store';
 import type { MenuItem, Share } from '../lib/types';
 import './shares-page.css';
@@ -34,23 +36,50 @@ function copyFallback(text: string): boolean {
   return ok;
 }
 
+function codeAction(share: Share, en: boolean) {
+  return share.hasPassword ? (en ? 'Reset code' : '重置提取码') : en ? 'Add code' : '添加提取码';
+}
+
 function ResetCodeDialog({ share }: { share: Share }) {
   const { state, toast, closeModal, refreshShares } = useApp();
   const en = state.locale === 'en-US';
   const [phase, setPhase] = useState<'confirm' | 'loading' | 'result'>('confirm');
+  const [custom, setCustom] = useState('');
   const [code, setCode] = useState('');
   const [error, setError] = useState('');
 
   const confirmReset = async () => {
+    const password = custom.trim();
+    const length = Array.from(password).length;
+    if (custom && (length < 4 || length > 32)) {
+      setError(
+        en
+          ? 'Use 4 to 32 characters or leave the field empty.'
+          : '请输入 4 至 32 个字符，或留空自动生成',
+      );
+      return;
+    }
     setPhase('loading');
     setError('');
     try {
-      const res = await api.shares.resetCode(share.id);
+      const res = await api.shares.resetCode(share.id, password);
+      setCustom('');
       setCode(res.extract_code);
       setPhase('result');
       void refreshShares();
     } catch (err) {
-      setError(formatApiErrorMessage(err));
+      if (err instanceof ApiError && (err.status === 404 || err.code === 'VERSION_CONFLICT')) {
+        closeModal();
+        toast(
+          en
+            ? 'Link changed or expired. Check the latest status.'
+            : '分享已变更或过期，请查看最新状态',
+          'error',
+        );
+        void refreshShares();
+        return;
+      }
+      setError(formatError(state.locale, err));
       setPhase('confirm');
     }
   };
@@ -73,18 +102,13 @@ function ResetCodeDialog({ share }: { share: Share }) {
     <>
       <div className="flex items-center justify-between px-6 pt-5 pb-2">
         <h2 className="text-[15px] font-semibold md-text">
-          {phase === 'result'
-            ? en
-              ? 'New access code'
-              : '新提取码'
-            : en
-              ? 'Reset code'
-              : '重置提取码'}
+          {phase === 'result' ? (en ? 'New access code' : '新提取码') : codeAction(share, en)}
         </h2>
         <button
           type="button"
           aria-label={en ? 'Close' : '关闭'}
           onClick={closeModal}
+          disabled={phase === 'loading'}
           className="md-btn-text flex h-8 w-8 items-center justify-center rounded-[8px]"
         >
           <Icon name="x" className="h-5 w-5" />
@@ -132,11 +156,37 @@ function ResetCodeDialog({ share }: { share: Share }) {
           <div className="md-container rounded-[12px] px-3.5 py-3">
             <div className="truncate font-semibold md-text">{share.fileName}</div>
             <div className="mt-0.5 text-[12px] md-text-variant">
-              {en ? 'The previous code will expire immediately.' : '旧提取码将立即失效'}
+              {share.hasPassword
+                ? en
+                  ? 'The previous code will expire immediately.'
+                  : '旧提取码将立即失效'
+                : en
+                  ? 'Visitors will need the code to open this link.'
+                  : '访客需输入提取码才能打开此分享'}
             </div>
           </div>
+          <label className="mp-field">
+            {en ? 'Custom code (optional)' : '自定义提取码（可选）'}
+            <input
+              id="reset-code-input"
+              type="text"
+              autoComplete="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              disabled={phase === 'loading'}
+              placeholder={en ? 'Leave blank to generate a code' : '留空则自动生成'}
+              value={custom}
+              onChange={(e) => {
+                setCustom(e.target.value);
+                setError('');
+              }}
+            />
+          </label>
           {error ? (
-            <div className="mp-status-error flex items-start gap-2 rounded-[12px] px-3.5 py-2.5 text-[12px]">
+            <div
+              role="alert"
+              className="mp-status-error flex items-start gap-2 rounded-[12px] px-3.5 py-2.5 text-[12px]"
+            >
               <Icon name="alert-circle" className="mt-0.5 h-4 w-4 shrink-0" />
               <span>{error}</span>
             </div>
@@ -152,17 +202,20 @@ function ResetCodeDialog({ share }: { share: Share }) {
             </button>
             <button
               type="button"
+              id="reset-code-confirm"
               onClick={() => void confirmReset()}
               disabled={phase === 'loading'}
               className="md-btn-filled md-ripple rounded-[10px] px-4 py-2 text-[12px] font-semibold disabled:opacity-50"
             >
               {phase === 'loading'
                 ? en
-                  ? 'Resetting…'
-                  : '重置中…'
+                  ? 'Saving…'
+                  : '保存中…'
                 : en
-                  ? 'Reset code'
-                  : '确认重置'}
+                  ? codeAction(share, en)
+                  : share.hasPassword
+                    ? '确认重置'
+                    : '确认添加'}
             </button>
           </div>
         </div>
@@ -369,13 +422,18 @@ export default function SharesPage() {
             ),
         });
       }
-      if (share.hasPassword) {
-        items.push({
-          label: en ? 'Reset code' : '重置提取码',
-          icon: 'key-round',
-          onClick: () => openModal(<ResetCodeDialog share={share} />),
-        });
-      }
+    }
+    items.push({
+      label: expired ? (en ? 'Renew link' : '续期分享') : en ? 'Edit expiry' : '修改有效期',
+      icon: 'history',
+      onClick: () => openModal(<EditShareExpiry share={share} />),
+    });
+    if (!expired) {
+      items.push({
+        label: codeAction(share, en),
+        icon: 'key-round',
+        onClick: () => openModal(<ResetCodeDialog share={share} />),
+      });
     }
     items.push({
       label: en ? 'Revoke link' : '撤销分享',
