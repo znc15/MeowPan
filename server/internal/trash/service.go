@@ -65,21 +65,21 @@ type rowScanner interface {
 	Scan(dest ...any) error
 }
 
-func scanNode(sc rowScanner) (*domain.NodeDTO, string, error) {
+func scanNode(sc rowScanner, extra ...any) (*domain.NodeDTO, string, error) {
 	var n domain.NodeDTO
 	var tagsJSON, metaJSON string
 	var starred, locked int
 	var deletedAt, purgeAt sql.NullString
 	var originalParentID string
 	var size int64
-	err := sc.Scan(
+	columns := []any{
 		&n.ID, &n.ParentID, &n.DisplayName, &n.Kind, &n.FileType, &n.MediaKind,
 		&n.Version, &n.PolicyID, &n.PolicyName,
 		&size, &n.SHA256, &n.ETag, &n.MimeType, &tagsJSON, &metaJSON,
 		&starred, &locked, &n.FolderColor, &n.FolderEmoji, &originalParentID,
 		&deletedAt, &purgeAt, &n.CreatedAt, &n.UpdatedAt,
-	)
-	if err != nil {
+	}
+	if err := sc.Scan(append(columns, extra...)...); err != nil {
 		return nil, "", err
 	}
 	n.SizeBytes = domain.FormatBytesString(size)
@@ -194,6 +194,38 @@ func (s *Service) recordAudit(r *http.Request, p *domain.Principal, action, targ
 	})
 }
 
+// CountRoots counts the entries visible in the user's trash list.
+func (s *Service) CountRoots(ctx context.Context, uid string) (int, error) {
+	var count int
+	err := s.database.QueryRow(ctx, `SELECT COUNT(*) FROM nodes n WHERE `+db.TrashRootWhere, uid).Scan(&count)
+	return count, err
+}
+
+// CROSS JOIN keeps SQLite looking up children and versions by index from the subtree.
+// Aggregate history separately so versions don't multiply node counts or current bytes.
+const listTrashSQL = `
+	WITH RECURSIVE subtree(root_id, id, kind, size_bytes) AS (
+		SELECT n.id, n.id, n.kind, n.size_bytes FROM nodes n WHERE ` + db.TrashRootWhere + `
+		UNION ALL
+		SELECT s.root_id, n.id, n.kind, n.size_bytes
+		FROM subtree s CROSS JOIN nodes n
+		WHERE n.owner_id = ? AND n.parent_id = s.id AND n.deleted_at IS NOT NULL
+			AND (n.deleted_root_id = s.root_id OR n.deleted_root_id = '')
+	), totals AS (
+		SELECT root_id, COUNT(*) AS item_count,
+			SUM(CASE WHEN kind = 'file' THEN size_bytes ELSE 0 END) AS current_bytes
+		FROM subtree GROUP BY root_id
+	), history AS (
+		SELECT s.root_id, SUM(h.size_bytes) AS history_bytes
+		FROM subtree s CROSS JOIN file_history h
+		WHERE h.node_id = s.id
+		GROUP BY s.root_id
+	)
+	SELECT ` + nodeSelectColumns + `, t.item_count, CAST(t.current_bytes + COALESCE(h.history_bytes, 0) AS BIGINT)
+	FROM totals t JOIN nodes n ON n.id = t.root_id
+	LEFT JOIN history h ON h.root_id = t.root_id
+	ORDER BY n.deleted_at DESC, n.id DESC`
+
 func (s *Service) handleListTrash(w http.ResponseWriter, r *http.Request) {
 	p := domain.PrincipalFromContext(r.Context())
 	if p == nil {
@@ -201,63 +233,32 @@ func (s *Service) handleListTrash(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	retention := s.retentionDays(r.Context(), p.UserID)
-	rows, err := s.database.Query(r.Context(), `
-		SELECT `+nodeSelectColumns+`
-		FROM nodes n
-		WHERE n.owner_id = ? AND n.deleted_at IS NOT NULL
-			AND (n.deleted_root_id = n.id OR (n.deleted_root_id = '' AND NOT EXISTS (
-                    SELECT 1 FROM nodes p WHERE p.id = n.parent_id AND p.owner_id=n.owner_id AND p.deleted_at IS NOT NULL)))
-		ORDER BY n.deleted_at DESC, n.id DESC
-	`, p.UserID)
+	rows, err := s.database.Query(r.Context(), listTrashSQL, p.UserID, p.UserID)
 	if err != nil {
 		httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "查询回收站失败", true))
 		return
 	}
-	type rawItem struct {
-		node *domain.NodeDTO
-		orig string
-	}
-	var raws []rawItem
+	defer rows.Close()
+	items := make([]*TrashItemDTO, 0)
 	for rows.Next() {
-		node, orig, err := scanNode(rows)
+		var count int
+		var bytes int64
+		node, orig, err := scanNode(rows, &count, &bytes)
 		if err != nil {
-			rows.Close()
 			httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "解析回收站项失败", true))
 			return
 		}
-		raws = append(raws, rawItem{node: node, orig: orig})
-	}
-	rowsErr := rows.Err()
-	rows.Close()
-	if rowsErr != nil {
-		httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "读取回收站失败", true))
-		return
-	}
-	items := make([]TrashItemDTO, 0, len(raws))
-	for _, raw := range raws {
-		var count int64
-		var bytes int64
-		if err := s.database.QueryRow(r.Context(), `
-			WITH RECURSIVE sub(id, kind, size_bytes) AS (
-				SELECT id, kind, size_bytes FROM nodes WHERE id = ? AND owner_id = ?
-				UNION ALL
-				SELECT n.id, n.kind, n.size_bytes FROM nodes n JOIN sub ON n.parent_id = sub.id
-				WHERE n.owner_id = ? AND n.deleted_at IS NOT NULL AND (n.deleted_root_id = ? OR n.deleted_root_id = '')
-			)
-			SELECT COUNT(*), COALESCE(SUM(CASE WHEN kind = 'file' THEN size_bytes ELSE 0 END), 0) +
-                (SELECT COALESCE(SUM(size_bytes),0) FROM file_history WHERE node_id IN (SELECT id FROM sub))
-            FROM sub
-		`, raw.node.ID, p.UserID, p.UserID, raw.node.ID).Scan(&count, &bytes); err != nil {
-			httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "统计回收站项失败", true))
-			return
-		}
-		items = append(items, TrashItemDTO{
-			NodeDTO:          *raw.node,
-			SubtreeCount:     int(count),
+		items = append(items, &TrashItemDTO{
+			NodeDTO:          *node,
+			SubtreeCount:     count,
 			SubtreeBytes:     domain.FormatBytesString(bytes),
 			RetentionDays:    retention,
-			OriginalParentID: raw.orig,
+			OriginalParentID: orig,
 		})
+	}
+	if err := rows.Err(); err != nil {
+		httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "读取回收站失败", true))
+		return
 	}
 	total := int64(len(items))
 	httpwrap.WriteList(w, r, http.StatusOK, items, domain.PageMeta{Total: &total})

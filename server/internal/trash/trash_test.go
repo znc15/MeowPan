@@ -238,7 +238,7 @@ func (j *fakeJobs) list() []jobCall {
 }
 
 type trashHarness struct {
-	t       *testing.T
+	t       testing.TB
 	db      *db.DB
 	cfg     *config.Config
 	handler http.Handler
@@ -248,7 +248,7 @@ type trashHarness struct {
 	service *Service
 }
 
-func newTrashHarness(t *testing.T, withJobs bool) *trashHarness {
+func newTrashHarness(t testing.TB, withJobs bool) *trashHarness {
 	t.Helper()
 	tempDir := t.TempDir()
 	database, err := db.Open(filepath.Join(tempDir, "test.db"))
@@ -289,7 +289,7 @@ func newTrashHarness(t *testing.T, withJobs bool) *trashHarness {
 	return &trashHarness{t: t, db: database, cfg: cfg, handler: mux, auth: auth, driver: driver, jobs: jobs, service: svc}
 }
 
-func insertTestUser(t *testing.T, database *db.DB, id, email, name string) {
+func insertTestUser(t testing.TB, database *db.DB, id, email, name string) {
 	t.Helper()
 	now := domain.NowUTC()
 	_, err := database.Exec(context.Background(), `
@@ -402,6 +402,62 @@ func decodeError(t *testing.T, resp testResponse) domain.APIError {
 	return env.Error
 }
 
+func TestListTrashMixedRoots(t *testing.T) {
+	h := newTrashHarness(t, false)
+	ctx := t.Context()
+	h.insertFolder("parent", "usr-a", "root", "Parent", true, "root")
+	h.insertFolder("legacy", "usr-a", "parent", "Legacy", true, "parent")
+	h.insertFile("doc", "usr-a", "legacy", "doc.txt", "abc", true, "legacy")
+	h.insertFolder("nested", "usr-a", "legacy", "Nested", true, "legacy")
+	h.insertFile("earlier", "usr-a", "nested", "earlier.txt", "xy", true, "nested")
+	h.insertFolder("active", "usr-a", "root", "Active", false, "")
+	h.insertFile("old", "usr-a", "active", "old.txt", "z", true, "active")
+	h.insertFolder("other", "usr-b", "root", "Other", true, "root")
+
+	// A legacy branch can contain an independently deleted root and its own legacy descendants.
+	if _, err := h.db.Exec(ctx, `UPDATE nodes SET
+		deleted_root_id = CASE WHEN id IN ('parent', 'doc') THEN 'parent' WHEN id = 'nested' THEN id ELSE '' END,
+		deleted_at = CASE WHEN id = 'old' THEN '2026-01-02T00:00:00Z' ELSE '2026-01-01T00:00:00Z' END
+		WHERE owner_id = 'usr-a' AND deleted_at IS NOT NULL`); err != nil {
+		t.Fatal(err)
+	}
+	now := domain.NowUTC()
+	if _, err := h.db.Exec(ctx, `INSERT INTO node_versions
+		(id, node_id, version_no, size_bytes, author_id, created_at) VALUES
+		('v1', 'doc', 1, 4294967296, 'usr-a', ?), ('v2', 'doc', 2, 5, 'usr-a', ?),
+		('v3', 'doc', 3, 3, 'usr-a', ?)`, now, now, now); err != nil {
+		t.Fatal(err)
+	}
+
+	resp := h.do(http.MethodGet, "/api/v1/trash", "usr-a", "")
+	var result struct {
+		Data []TrashItemDTO
+		Page domain.PageMeta
+	}
+	if err := json.Unmarshal(resp.Body, &result); err != nil || resp.Status != http.StatusOK {
+		t.Fatalf("list status=%d err=%v body=%s", resp.Status, err, resp.Body)
+	}
+	want := []struct {
+		id    string
+		count int
+		bytes string
+	}{
+		{"old", 1, "1"},
+		{"parent", 3, "4294967304"},
+		{"nested", 2, "2"},
+	}
+	count, err := h.service.CountRoots(ctx, "usr-a")
+	if err != nil || count != len(want) || len(result.Data) != count || result.Page.Total == nil || *result.Page.Total != int64(count) {
+		t.Fatalf("roots=%d items=%d page=%+v err=%v", count, len(result.Data), result.Page, err)
+	}
+	for i, w := range want {
+		got := result.Data[i]
+		if got.ID != w.id || got.SubtreeCount != w.count || got.SubtreeBytes != w.bytes {
+			t.Fatalf("item %d: got %s (%d, %s bytes), want %+v", i, got.ID, got.SubtreeCount, got.SubtreeBytes, w)
+		}
+	}
+}
+
 func TestTrashListRestoreMissingParentAndSharesStayRevoked(t *testing.T) {
 	h := newTrashHarness(t, true)
 	// Trashed subtree: folder "Project" at root -> child "Sub" -> file "doc.txt" (7 bytes).
@@ -437,8 +493,11 @@ func TestTrashListRestoreMissingParentAndSharesStayRevoked(t *testing.T) {
 	// User B sees empty trash and cannot restore/purge A's item.
 	resp = h.do(http.MethodGet, "/api/v1/trash", "usr-b", "")
 	itemsB := decodeData[[]TrashItemDTO](t, resp)
-	if len(itemsB) != 0 {
+	if itemsB == nil || len(itemsB) != 0 {
 		t.Fatalf("user B saw A's trash: %+v", itemsB)
+	}
+	if count, err := h.service.CountRoots(t.Context(), "usr-b"); err != nil || count != 0 {
+		t.Fatalf("empty trash count=%d err=%v", count, err)
 	}
 	resp = h.do(http.MethodPost, "/api/v1/trash/dir-proj/restore", "usr-b", "")
 	if resp.Status != http.StatusNotFound {

@@ -10,6 +10,14 @@ import (
 	"github.com/meowpan/server/internal/domain"
 )
 
+// TrashRootWhere selects visible roots from nodes n for one owner.
+// Explicit roots remain independent even when an ancestor is trashed later.
+// Legacy rows without a root ID start a tree only if their parent isn't trashed.
+const TrashRootWhere = `n.owner_id = ? AND n.deleted_at IS NOT NULL
+	AND (n.deleted_root_id = n.id OR (n.deleted_root_id = '' AND NOT EXISTS (
+		SELECT 1 FROM nodes p WHERE p.id = n.parent_id AND p.owner_id = n.owner_id AND p.deleted_at IS NOT NULL
+	)))`
+
 // Project only explicit response columns. Normalize integer flags and byte counters across both drivers.
 func Project(ctx context.Context, q Reader, query string, args ...any) ([]map[string]any, error) {
 	rows, e := q.Query(ctx, query, args...)
