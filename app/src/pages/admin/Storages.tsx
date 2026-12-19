@@ -1,14 +1,5 @@
-import { useEffect, useState, type ReactNode } from 'react';
-import {
-  HardDrive,
-  Plus,
-  Globe,
-  Server,
-  Eye,
-  EyeOff,
-  Check as Tick,
-  FolderSync,
-} from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { HardDrive, Globe, Server, Eye, EyeOff, Check as Tick } from 'lucide-react';
 import {
   api,
   ApiError,
@@ -21,14 +12,13 @@ import {
   type ProbeResultDTO,
 } from '../../lib/api';
 import { useApp } from '../../lib/store';
-import { admin, when, useResource, value, useAction } from './data';
+import { admin, when, useResource, value, bytes } from './data';
 import { Field, Input, PagedFields, Size, normalizeBytes } from './forms';
-import Pagination, { usePagination } from '../../components/ui/Pagination';
+import StorageList from './StorageList';
 import Select from '../../components/ui/Select';
 import { CopyValue } from '../../components/ui/Common';
-import { bytes } from './data';
 import { storageCallback, draftKey, type StorageReturn } from '../../lib/storageCallback';
-import { Action, Badge, Empty, ErrorBar, Meter, Resource } from './ui';
+import { Badge, ErrorBar, Resource } from './ui';
 import PolicyBatches from './PolicyBatches';
 import alibaba from './brands/alibabacloud.svg';
 import backblaze from './brands/backblaze.svg';
@@ -51,7 +41,7 @@ export default function Storages() {
   const { refreshBootstrap } = useApp();
   const [callback, clear] = useState(storageCallback);
   const [editing, edit] = useState<AdminPolicy | null | undefined>(callback ? null : undefined);
-  const [batches, showBatches] = useState(false);
+  const [batches, showBatches] = useState<AdminPolicy[]>();
   useEffect(() => {
     storageCallback.clear();
   }, []);
@@ -65,117 +55,44 @@ export default function Storages() {
   };
   return (
     <Resource source={source} keepPrevious>
-      {([list, drivers, groups]) =>
-        batches ? (
-          <PolicyBatches
-            policies={list}
-            close={() => {
-              showBatches(false);
-              done();
-            }}
-          />
-        ) : editing !== undefined ? (
-          <Wizard
+      {([list, drivers, groups]) => (
+        <>
+          <StorageList
+            items={list}
             drivers={drivers}
-            groups={groups}
-            policy={editing ?? list.find((p) => p.id === callback?.policyId)}
-            callback={callback}
-            done={() => {
-              close();
-              done();
-            }}
-            close={close}
+            visible={!batches && editing === undefined}
+            edit={edit}
+            migrate={showBatches}
+            done={done}
+            DriverMark={DriverMark}
           />
-        ) : (
-          <>
-            <div className="adm-actions">
-              <button className="adm-primary" onClick={() => edit(null)}>
-                <Plus size={17} />
-                添加存储
-              </button>
-              <button className="adm-secondary" onClick={() => showBatches(true)}>
-                <FolderSync size={17} />
-                迁移与导入
-              </button>
-            </div>
-            <PolicyGrid items={list}>
-              {(p) => (
-                <article key={p.id} className="adm-panel adm-box">
-                  <div className="adm-row">
-                    <DriverMark driver={p.driver} />
-                    <h2>{p.label}</h2>
-                    {p.is_default && <Badge>默认</Badge>}
-                    <Badge tone={p.enabled ? 'success' : 'warn'}>
-                      {p.enabled ? '已启用' : '已停用'}
-                    </Badge>
-                  </div>
-                  <small>
-                    {p.name} / {drivers.find((d) => d.driver === p.driver)?.name || p.driver} /{' '}
-                    {p.file_count} 个文件
-                  </small>
-                  <Meter used={p.quota_used_bytes} total={p.quota_total_bytes} />
-                  <Probe id={p.id} />
-                  <div className="adm-row mp-hairline-t pt-2">
-                    <button className="adm-link" onClick={() => edit(p)}>
-                      编辑配置
-                    </button>
-                    {!p.is_default && (
-                      <>
-                        <Action
-                          label={p.enabled ? '禁用' : '启用'}
-                          confirm={
-                            p.enabled
-                              ? '禁用「' + p.label + '」后将停止向该策略上传文件。'
-                              : undefined
-                          }
-                          action={() => admin.updatePolicy(p.id, { enabled: !p.enabled })}
-                          done={done}
-                          message="已更新策略状态"
-                        />
-                        {p.enabled && (
-                          <Action
-                            label="设为默认"
-                            confirm={
-                              '切换到「' + p.label + '」？跟随原默认策略的内置用户组也将更新。'
-                            }
-                            action={() => admin.updatePolicy(p.id, { is_default: true })}
-                            done={done}
-                            message="默认存储已更新"
-                          />
-                        )}
-                        <Action
-                          label="删除"
-                          confirm={'删除存储策略「' + p.label + '」？'}
-                          action={() => admin.deletePolicy(p.id)}
-                          done={done}
-                          message="已删除存储策略"
-                        />
-                      </>
-                    )}
-                  </div>
-                </article>
-              )}
-            </PolicyGrid>
-            {!list.length && <Empty />}
-          </>
-        )
-      }
+          {batches ? (
+            <PolicyBatches
+              policies={batches}
+              close={() => {
+                showBatches(undefined);
+                done();
+              }}
+            />
+          ) : editing !== undefined ? (
+            <Wizard
+              drivers={drivers}
+              groups={groups}
+              policy={editing ?? list.find((p) => p.id === callback?.policyId)}
+              callback={callback}
+              done={() => {
+                close();
+                done();
+              }}
+              close={(probed) => {
+                close();
+                if (probed) source.reload();
+              }}
+            />
+          ) : null}
+        </>
+      )}
     </Resource>
-  );
-}
-function PolicyGrid({
-  items,
-  children,
-}: {
-  items: AdminPolicy[];
-  children: (item: AdminPolicy) => ReactNode;
-}) {
-  const list = usePagination(items);
-  return (
-    <>
-      <div className="adm-grid">{list.items.map(children)}</div>
-      <Pagination page={list.page} pages={list.pages} total={list.total} onChange={list.setPage} />
-    </>
   );
 }
 function ConnectionStatus({ result }: { result: ProbeResultDTO }) {
@@ -187,24 +104,6 @@ function ConnectionStatus({ result }: { result: ProbeResultDTO }) {
       </Badge>
       {result.message && result.message !== label && <small>{result.message}</small>}
     </span>
-  );
-}
-
-function Probe({ id }: { id: string }) {
-  const [result, setResult] = useState<ProbeResultDTO>();
-  const { busy, error, run } = useAction();
-  const test = () =>
-    void run(async () => {
-      setResult(await admin.probePolicy(id));
-    }, '');
-  return (
-    <div className="adm-row">
-      <button className="adm-secondary" onClick={test} disabled={busy}>
-        {busy ? '正在测试…' : '连接测试'}
-      </button>
-      {!busy && !error && result && <ConnectionStatus result={result} />}
-      <ErrorBar message={error} retry={test} />
-    </div>
   );
 }
 
@@ -393,7 +292,7 @@ function Wizard({
   policy?: AdminPolicy;
   callback?: StorageReturn;
   done: () => void;
-  close: () => void;
+  close: (probed: boolean) => void;
 }) {
   const { toast } = useApp();
   const [driver, setDriver] = useState(callback?.driver ?? policy?.driver ?? '');
@@ -421,6 +320,7 @@ function Wizard({
   const [busy, wait] = useState(false);
   const [error, fail] = useState(callback?.error ?? '');
   const [result, display] = useState<ProbeResultDTO>();
+  const [probed, setProbed] = useState(false);
   const [enabled, enable] = useState(settings.enabled);
   const [primary, makeDefault] = useState(settings.is_default);
   const editing = policy?.driver === driver;
@@ -588,7 +488,7 @@ function Wizard({
     return (
       <div>
         <ErrorBar message="原存储策略已不存在，请返回列表。" />
-        <button className="adm-secondary" onClick={close}>
+        <button className="adm-secondary" onClick={() => close(false)}>
           返回列表
         </button>
       </div>
@@ -597,7 +497,7 @@ function Wizard({
     <section className="adm-box adm-panel adm-wizard">
       <div className="mp-split">
         <h2>{policy ? '编辑存储 / ' + policy.label : '添加存储'}</h2>
-        <button type="button" className="adm-link" onClick={close} disabled={busy}>
+        <button type="button" className="adm-link" onClick={() => close(probed)} disabled={busy}>
           返回列表
         </button>
       </div>
@@ -706,7 +606,10 @@ function Wizard({
                     className="adm-link"
                     onClick={() => {
                       display(undefined);
-                      void run(async () => display(await admin.probePolicy(policy.id)));
+                      void run(async () => {
+                        display(await admin.probePolicy(policy.id));
+                        setProbed(true);
+                      });
                     }}
                   >
                     测试已保存配置

@@ -520,6 +520,10 @@ type GroupChange = Partial<
 >;
 export interface AdminPolicy extends PolicyDTO {
   file_count: number;
+  quota_reserved_bytes: string;
+  quota_available_bytes: string;
+  open_upload_count: number;
+  last_probe?: ProbeResultDTO;
   allowed_mime_types: string[];
 }
 interface Owner {
