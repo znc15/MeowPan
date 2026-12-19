@@ -16,10 +16,6 @@ interface UploadRuntime {
   refreshUser: () => Promise<void>;
 }
 
-export interface UploadTransfer extends Transfer {
-  cancelPending?: boolean;
-}
-
 interface UploadRecord {
   categoryId?: string;
   file: File;
@@ -29,16 +25,16 @@ interface UploadRecord {
   source: string;
   uploadId?: string;
   idemKey?: string;
-  queued?: boolean;
+  status: Transfer['status'];
   controller?: AbortController;
-  reconnect?: boolean;
+  retryOnReconnect?: boolean;
   cancel?: 'keep' | 'remove';
   releasing?: boolean;
 }
 
 let runtime: UploadRuntime | null = null;
 let owner = '';
-let running = 0;
+const running = new Set<UploadRecord>();
 const uploadRecords = new Map<string, UploadRecord>();
 
 // Only keep the session reference in this tab. A reload still requires the user
@@ -72,20 +68,32 @@ function forgetSession(record: UploadRecord) {
   saveSession(record);
 }
 
-function formatSpeed(bps: number): string {
-  if (!Number.isFinite(bps) || bps <= 0) return '';
-  const units = ['B/s', 'KB/s', 'MB/s', 'GB/s'];
-  let value = bps;
-  let idx = 0;
-  while (value >= 1000 && idx < units.length - 1) {
-    value /= 1000;
-    idx += 1;
-  }
-  return `${value >= 100 ? value.toFixed(0) : value.toFixed(1)} ${units[idx]}`;
+function patchTransfer(id: string, partial: Partial<Transfer>): void {
+  runtime?.set('transfers', (prev) => prev.map((t) => (t.id === id ? { ...t, ...partial } : t)));
 }
 
-function patchTransfer(id: string, partial: Partial<UploadTransfer>): void {
-  runtime?.set('transfers', (prev) => prev.map((t) => (t.id === id ? { ...t, ...partial } : t)));
+// Update the scheduler synchronously, then publish the whole batch in one store update.
+function transition(ids: string[], status: Transfer['status'], patch?: Partial<Transfer>) {
+  if (!ids.length) return;
+  const changed = new Set(ids);
+  for (const id of changed) {
+    const record = uploadRecords.get(id);
+    if (record) record.status = status;
+  }
+  runtime?.set('transfers', (prev) =>
+    prev.map((t) =>
+      changed.has(t.id)
+        ? {
+            ...t,
+            status,
+            rate: undefined,
+            errorMessage: undefined,
+            errorCode: undefined,
+            ...patch,
+          }
+        : t,
+    ),
+  );
 }
 
 function removeTransfer(id: string): void {
@@ -93,24 +101,14 @@ function removeTransfer(id: string): void {
   runtime?.set('transfers', (prev) => prev.filter((t) => t.id !== id));
 }
 
-function waitForNetwork(id: string, record: UploadRecord) {
-  record.reconnect = true;
-  record.queued = false;
-  patchTransfer(id, {
-    status: 'paused',
-    speed: '',
-    errorMessage: record.cancel ? '联网后取消上传' : '联网后自动续传',
-  });
-}
-
 async function release(id: string, record: UploadRecord) {
   if (record.releasing || record.controller) return;
   if ((record.uploadId || record.idemKey) && !navigator.onLine) {
-    waitForNetwork(id, record);
+    transition([id], 'waiting');
     return;
   }
   record.releasing = true;
-  record.reconnect = false;
+  record.retryOnReconnect = false;
   try {
     if (record.uploadId) await api.uploads.cancel(record.uploadId);
     else if (record.idemKey) await api.uploads.cancelPending(record.idemKey);
@@ -118,6 +116,7 @@ async function release(id: string, record: UploadRecord) {
     if (!uploadRecords.has(id)) return;
     if (record.uploadId && err instanceof ApiError && err.status === 400) {
       const session = await api.uploads.get(record.uploadId).catch(() => undefined);
+      if (!uploadRecords.has(id)) return;
       if (session?.status === 'completed') {
         finishTransfer(id, record);
         void runtime?.refreshFiles();
@@ -126,13 +125,13 @@ async function release(id: string, record: UploadRecord) {
       }
     }
     if (!navigator.onLine) {
-      waitForNetwork(id, record);
+      transition([id], 'waiting');
       return;
     }
     if (!(err instanceof ApiError && err.code === 'RESOURCE_NOT_FOUND')) {
-      record.reconnect = err instanceof TypeError;
-      patchTransfer(id, {
-        status: 'failed',
+      record.retryOnReconnect = err instanceof TypeError;
+      transition([id], 'failed', {
+        errorCode: err instanceof ApiError ? err.code : 'CANCEL_FAILED',
         errorMessage: err instanceof ApiError ? formatApiErrorMessage(err) : '取消失败，请重试',
       });
       runtime?.set('transferForceVisible', true);
@@ -147,31 +146,25 @@ async function release(id: string, record: UploadRecord) {
   if (record.cancel === 'remove') removeTransfer(id);
   else {
     record.cancel = undefined;
-    patchTransfer(id, {
-      status: 'canceled',
+    transition([id], 'canceled', {
       cancelPending: false,
       progress: 0,
       confirmedBytes: 0,
       uploadId: undefined,
-      speed: '',
-      errorMessage: undefined,
     });
   }
-  if (hadSession && !running) void runtime?.refreshUser();
+  if (hadSession && !running.size) void runtime?.refreshUser();
 }
 
 function finishTransfer(id: string, record: UploadRecord) {
-  forgetSession(record);
   if (!uploadRecords.has(id)) return;
+  forgetSession(record);
   if (record.cancel === 'remove') removeTransfer(id);
   else {
     uploadRecords.delete(id);
-    patchTransfer(id, {
-      status: 'done',
+    transition([id], 'done', {
       progress: 100,
       confirmedBytes: record.file.size,
-      speed: '',
-      errorMessage: undefined,
       uploadId: undefined,
       cancelPending: false,
     });
@@ -179,16 +172,12 @@ function finishTransfer(id: string, record: UploadRecord) {
 }
 
 async function runUpload(id: string, record: UploadRecord) {
-  record.queued = false;
-  record.reconnect = false;
+  record.retryOnReconnect = false;
   const controller = new AbortController();
   record.controller = controller;
   const { signal } = controller;
-  patchTransfer(id, {
-    status: 'uploading',
-    speed: record.uploadId ? '正在续传' : '连接中',
-    errorMessage: undefined,
-  });
+  let baseline: { bytes: number; at: number } | undefined;
+  transition([id], 'uploading');
   try {
     if (record.resolveParent) {
       record.parentId = await record.resolveParent(signal);
@@ -208,6 +197,7 @@ async function runUpload(id: string, record: UploadRecord) {
         patchTransfer(id, { uploadId: undefined, confirmedBytes: 0, progress: 0 });
       },
       onSessionCreated(uploadId) {
+        if (!uploadRecords.has(id)) return;
         record.uploadId = uploadId;
         record.idemKey = undefined;
         saveSession(record);
@@ -215,35 +205,42 @@ async function runUpload(id: string, record: UploadRecord) {
       },
       onProgress(confirmedBytes, totalBytes, speedBps) {
         if (signal.aborted) return;
+        // The first receipt describes the parts already present before this attempt.
+        baseline ??= { bytes: confirmedBytes, at: performance.now() };
         patchTransfer(id, {
           confirmedBytes,
           progress: totalBytes ? Math.min(99, Math.round((confirmedBytes / totalBytes) * 100)) : 0,
-          speed: formatSpeed(speedBps),
+          rate: { bytes: confirmedBytes - baseline.bytes, startedAt: baseline.at, speedBps },
         });
       },
       onCompleting() {
-        patchTransfer(id, { speed: '正在合并' });
+        transition([id], 'completing');
       },
     });
     if (record.categoryId && uploadRecords.has(id)) {
       try {
         await classify(record.categoryId, [node.id]);
       } catch (e) {
-        runtime?.toast('文件已上传，加入分类失败：' + formatApiErrorMessage(e), 'error');
+        if (uploadRecords.has(id))
+          runtime?.toast('文件已上传，加入分类失败：' + formatApiErrorMessage(e), 'error');
       }
     }
     finishTransfer(id, record);
   } catch (err) {
-    if (!uploadRecords.has(id) || record.cancel) return;
-    if (signal.aborted || !navigator.onLine) {
-      waitForNetwork(id, record);
-      if (navigator.onLine) enqueue(id, record);
+    // Pause, resume and offline events already chose the next state, even if
+    // the aborted request settles after the user has pressed Resume.
+    if (!uploadRecords.has(id) || record.cancel || signal.aborted) return;
+    if (!navigator.onLine) {
+      transition([id], 'waiting');
       return;
     }
     if (!record.uploadId && err instanceof ApiError && err.status < 500) forgetSession(record);
-    record.reconnect = err instanceof TypeError;
-    const message = record.reconnect ? '网络连接中断，请重试' : formatApiErrorMessage(err);
-    patchTransfer(id, { status: 'failed', speed: '', errorMessage: message });
+    record.retryOnReconnect = err instanceof TypeError;
+    transition([id], 'failed', {
+      errorCode:
+        err instanceof ApiError ? err.code : record.retryOnReconnect ? 'NETWORK' : undefined,
+      errorMessage: record.retryOnReconnect ? '网络连接中断，请重试' : formatApiErrorMessage(err),
+    });
     runtime?.set('transferForceVisible', true);
   } finally {
     record.controller = undefined;
@@ -255,13 +252,13 @@ async function runUpload(id: string, record: UploadRecord) {
 function pump() {
   if (!runtime || !navigator.onLine) return;
   for (const [id, record] of uploadRecords) {
-    if (running >= runtime.slots) break;
-    if (!record.queued || record.controller || record.cancel) continue;
-    running++;
+    if (running.size >= runtime.slots) break;
+    if (record.status !== 'queued' || record.controller || record.cancel) continue;
+    running.add(record);
     void runUpload(id, record).finally(() => {
-      running--;
+      if (!running.delete(record)) return;
       pump();
-      if (!running && runtime && navigator.onLine) {
+      if (!running.size && runtime && navigator.onLine) {
         void Promise.allSettled([
           runtime.refreshFiles(),
           runtime.refreshUser(),
@@ -272,35 +269,57 @@ function pump() {
   }
 }
 
-function enqueue(id: string, record: UploadRecord) {
-  if (!navigator.onLine) {
-    waitForNetwork(id, record);
-    return;
-  }
-  record.queued = true;
-  record.reconnect = false;
-  patchTransfer(id, { status: 'queued', speed: '', errorMessage: undefined });
+function enqueue(ids: string[]) {
+  transition(ids, navigator.onLine ? 'queued' : 'waiting');
+}
+
+function interrupt(ids: string[], status: 'paused' | 'waiting') {
+  const targets = ids.filter((id) => {
+    const record = uploadRecords.get(id);
+    return (
+      record &&
+      !record.cancel &&
+      (record.status === 'queued' ||
+        record.status === 'uploading' ||
+        (status === 'paused' && record.status === 'waiting'))
+    );
+  });
+  transition(targets, status);
+  for (const id of targets) uploadRecords.get(id)?.controller?.abort();
+}
+
+export function pauseUploads(ids: string[]) {
+  interrupt(ids, 'paused');
+}
+
+export function resumeUploads(ids: string[]) {
+  enqueue(ids.filter((id) => uploadRecords.get(id)?.status === 'paused'));
+  pump();
 }
 
 export function watchUploadConnection() {
   function offline() {
-    for (const [id, record] of uploadRecords) {
-      if (record.queued || record.controller) {
-        record.controller?.abort();
-        waitForNetwork(id, record);
-      }
-    }
+    interrupt([...uploadRecords.keys()], 'waiting');
   }
-  function online() {
+  function online(event?: Event) {
+    const ready: string[] = [];
     for (const [id, record] of uploadRecords) {
-      if (!record.reconnect || record.controller) continue;
-      if (record.cancel) void release(id, record);
-      else enqueue(id, record);
+      if (
+        record.status !== 'waiting' &&
+        !(event && record.status === 'failed' && record.retryOnReconnect)
+      )
+        continue;
+      if (record.cancel) cancelUpload(id, record.cancel === 'remove');
+      else ready.push(id);
     }
+    enqueue(ready);
     pump();
   }
   window.addEventListener('offline', offline);
   window.addEventListener('online', online);
+  // The workspace may have been closed when the connection changed.
+  if (navigator.onLine) online();
+  else offline();
   return () => {
     window.removeEventListener('offline', offline);
     window.removeEventListener('online', online);
@@ -314,9 +333,8 @@ export function cancelUpload(id: string, remove = false): void {
     return;
   }
   record.cancel = remove ? 'remove' : 'keep';
-  record.queued = false;
   record.controller?.abort();
-  patchTransfer(id, { status: 'paused', speed: '', errorMessage: '正在取消', cancelPending: true });
+  transition([id], 'canceling', { cancelPending: true });
   void release(id, record);
 }
 
@@ -330,17 +348,25 @@ export function cancelOrphanUploads(activeIds: Set<string>): void {
   }
 }
 
+export function retryUploads(ids: string[]) {
+  const ready: string[] = [];
+  for (const id of ids) {
+    const record = uploadRecords.get(id);
+    if (!record || (record.status !== 'failed' && record.status !== 'canceled')) continue;
+    if (record.cancel) cancelUpload(id, record.cancel === 'remove');
+    else ready.push(id);
+  }
+  enqueue(ready);
+  pump();
+}
+
 export function retryUpload(id: string): boolean {
-  const record = uploadRecords.get(id);
-  if (!record) {
+  if (!uploadRecords.has(id)) {
     runtime?.toast('请重新选择源文件', 'error');
     return false;
   }
-  if (record.cancel) cancelUpload(id, record.cancel === 'remove');
-  else if (!record.controller && !record.queued) {
-    enqueue(id, record);
-    pump();
-  }
+  if (uploadRecords.get(id)?.status === 'paused') resumeUploads([id]);
+  else retryUploads([id]);
   return true;
 }
 
@@ -368,6 +394,7 @@ export function useUploadQueue() {
     if (owner && owner !== state.user.id) {
       for (const record of uploadRecords.values()) record.controller?.abort();
       uploadRecords.clear();
+      running.clear();
       set('transfers', []);
       set('transferForceVisible', false);
     }
@@ -450,9 +477,14 @@ export function useUploadQueue() {
         const previous = existing.get(source);
         if (previous) {
           const record = uploadRecords.get(previous);
-          if (record && !record.controller && !record.queued && !record.cancel) {
+          if (
+            record &&
+            !record.controller &&
+            !record.cancel &&
+            (record.status === 'failed' || record.status === 'canceled')
+          ) {
             record.file = file;
-            enqueue(previous, record);
+            enqueue([previous]);
           }
           return;
         }
@@ -460,12 +492,12 @@ export function useUploadQueue() {
         const parts = file.webkitRelativePath?.split('/').slice(0, -1);
         const saved = readSession(source);
         existing.set(source, id);
+        const status = navigator.onLine ? 'queued' : 'waiting';
         uploadRecords.set(id, {
           categoryId: state.category?.id,
           file,
           source,
-          queued: navigator.onLine,
-          reconnect: !navigator.onLine,
+          status,
           parentId: saved?.parentId || targetFolderId,
           uploadId: saved?.uploadId,
           idemKey: saved?.idemKey,
@@ -479,9 +511,7 @@ export function useUploadQueue() {
           size: file.size,
           confirmedBytes: 0,
           progress: 0,
-          speed: '',
-          status: navigator.onLine ? 'queued' : 'paused',
-          errorMessage: navigator.onLine ? undefined : '联网后自动续传',
+          status,
         });
       });
 

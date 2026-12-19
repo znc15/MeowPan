@@ -146,9 +146,20 @@ export interface Transfer {
   size: number;
   confirmedBytes?: number;
   progress: number;
-  speed: string;
-  status: 'queued' | 'uploading' | 'paused' | 'done' | 'failed' | 'canceled';
+  rate?: { bytes: number; startedAt: number; speedBps: number };
+  status:
+    | 'queued'
+    | 'uploading'
+    | 'completing'
+    | 'paused'
+    | 'waiting'
+    | 'canceling'
+    | 'done'
+    | 'failed'
+    | 'canceled';
+  cancelPending?: boolean;
   errorMessage?: string;
+  errorCode?: string;
 }
 
 export interface MenuItem {

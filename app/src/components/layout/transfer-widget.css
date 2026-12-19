@@ -3,7 +3,7 @@
   --queue-bottom: calc(88px + env(safe-area-inset-bottom));
   bottom: var(--queue-bottom);
   right: 12px;
-  width: min(calc(100vw - 24px), clamp(368px, 31vw, 520px));
+  width: min(calc(100vw - 24px), clamp(404px, 32vw, 520px));
   max-height: min(54dvh, 680px, calc(100dvh - var(--queue-bottom) - 76px));
   display: flex;
   flex-direction: column;
@@ -24,30 +24,42 @@
   justify-content: space-between;
   gap: 8px;
   flex: none;
-  padding: 10px 10px 10px var(--queue-gap);
+  padding: 7px 10px 7px var(--queue-gap);
   color: var(--md-on-primary-container);
   background: var(--md-primary-container);
 }
 .mp-transfer-heading button,
+.mp-transfer-tools button,
 .mp-transfer-action {
   display: flex;
   align-items: center;
   justify-content: center;
   flex: none;
-  min-width: 34px;
-  height: 34px;
+  min-width: 36px;
+  height: 36px;
   border-radius: var(--md-radius-ctrl-sm);
   font-size: 12px;
   font-weight: 600;
 }
-.mp-transfer-heading button {
-  padding-inline: 6px;
+.mp-transfer-heading button,
+.mp-transfer-tools button {
+  padding-inline: 8px;
 }
-.mp-transfer-heading button:hover {
+.mp-transfer-heading button:hover,
+.mp-transfer-tools button:hover {
   background: var(--md-ripple);
 }
-.mp-transfer-heading .md-chevron {
-  transition: transform 200ms ease-out;
+.mp-transfer-tools:not(:empty) {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  padding: 3px calc(var(--queue-gap) - 8px);
+  color: var(--md-primary);
+  background: var(--md-surface-sheet);
+  border-bottom: 0.5px solid var(--md-outline-variant);
+}
+.mp-transfer-tools button:last-child:not(:first-child) {
+  margin-left: auto;
 }
 .mp-transfer-list {
   min-height: 0;
@@ -70,7 +82,7 @@
 }
 .mp-transfer-item {
   margin-inline: var(--queue-gap);
-  padding: 12px 0 16px;
+  padding: 7px 0 13px;
   font-size: 12px;
   overflow-wrap: anywhere;
 }
@@ -81,8 +93,13 @@
   min-height: 34px;
   margin-right: -8px;
 }
-.mp-transfer-item .mp-transfer-action + .mp-transfer-action {
-  margin-left: -6px;
+@media (pointer: coarse) {
+  .mp-transfer-action,
+  .mp-transfer-tools button,
+  .mp-transfer-heading button {
+    min-width: 40px;
+    height: 40px;
+  }
 }
 @media (min-width: 1024px) {
   .mp-transfer {
@@ -99,8 +116,10 @@
   }
 }
 @media (max-height: 480px) {
-  .mp-transfer {
-    max-height: min(54dvh, calc(100dvh - var(--queue-bottom) - 16px));
+  .mp-transfer,
+  .mp-transfer[data-selected='true'] {
+    --queue-bottom: calc(8px + env(safe-area-inset-bottom));
+    max-height: min(88dvh, calc(100dvh - var(--queue-bottom) - 8px));
   }
   .mp-transfer-heading {
     padding-block: 5px;

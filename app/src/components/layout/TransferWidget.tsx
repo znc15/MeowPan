@@ -1,4 +1,5 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { Pause, Play, RotateCcw, Trash2, X, type LucideIcon } from 'lucide-react';
 import { Icon } from '../ui/Icon';
 import Pagination, { usePagination } from '../ui/Pagination';
 import { useApp } from '../../lib/store';
@@ -9,9 +10,11 @@ import {
   cancelOrphanUploads,
   cancelUpload,
   dismissTransfer,
+  pauseUploads,
+  resumeUploads,
   retryUpload,
+  retryUploads,
   watchUploadConnection,
-  type UploadTransfer,
 } from '../../features/upload';
 import './transfer-widget.css';
 import './transfer-pagination.css';
@@ -19,8 +22,11 @@ import './transfer-pagination.css';
 const zh = {
   status: {
     queued: '排队中',
-    uploading: '进行中',
+    uploading: '上传中',
+    completing: '正在合并',
     paused: '已暂停',
+    waiting: '等待网络',
+    canceling: '正在取消',
     done: '完成',
     failed: '失败',
     canceled: '已取消',
@@ -33,8 +39,14 @@ const zh = {
   close: '关闭传输队列',
   cancelAll: '取消全部',
   empty: '暂无上传任务',
-  canceling: '待取消',
+  autoResume: '联网后自动续传',
+  autoCancel: '联网后取消上传',
   cancel: '取消上传',
+  pause: '暂停上传',
+  pauseAll: '全部暂停',
+  resumeAll: '全部继续',
+  retryFailed: '重试失败项',
+  clearDone: '清除已完成',
   retryCancel: '重试取消',
   retry: '重试上传',
   resume: '继续上传',
@@ -45,7 +57,10 @@ const en: typeof zh = {
   status: {
     queued: 'Queued',
     uploading: 'Uploading',
+    completing: 'Finalizing',
     paused: 'Paused',
+    waiting: 'Offline',
+    canceling: 'Canceling',
     done: 'Done',
     failed: 'Failed',
     canceled: 'Canceled',
@@ -58,8 +73,14 @@ const en: typeof zh = {
   close: 'Close transfer queue',
   cancelAll: 'Cancel all',
   empty: 'No uploads in the queue',
-  canceling: 'Canceling',
+  autoResume: 'Resumes when online',
+  autoCancel: 'Cancels when online',
   cancel: 'Cancel upload',
+  pause: 'Pause upload',
+  pauseAll: 'Pause all',
+  resumeAll: 'Resume all',
+  retryFailed: 'Retry failed',
+  clearDone: 'Clear completed',
   retryCancel: 'Retry cancellation',
   retry: 'Retry upload',
   resume: 'Resume upload',
@@ -70,6 +91,115 @@ const en: typeof zh = {
 function formatSize(bytes: number): string {
   if (!bytes || bytes <= 0) return '0 B';
   return formatBytes(bytes);
+}
+
+function remainingTime(bytes: number, speed: number, english: boolean) {
+  const seconds = Math.ceil(bytes / speed);
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  const duration = [
+    hours && hours + (english ? 'h' : '小时'),
+    minutes && minutes + (english ? 'm' : '分'),
+    !hours && seconds % 60 && (seconds % 60) + (english ? 's' : '秒'),
+  ]
+    .filter(Boolean)
+    .join(english ? ' ' : '');
+  return english ? duration + ' left' : '剩余 ' + duration;
+}
+
+function canPause(t: Transfer) {
+  return (
+    !t.cancelPending &&
+    (t.status === 'queued' || t.status === 'uploading' || t.status === 'waiting')
+  );
+}
+
+function queueSummary(transfers: Transfer[], labels: typeof zh, queue: string) {
+  const pausable: string[] = [];
+  const paused: string[] = [];
+  const failed: string[] = [];
+  let active = 0;
+  let done = 0;
+  let canceled = 0;
+  for (const t of transfers) {
+    if (canPause(t)) pausable.push(t.id);
+    if (t.status === 'paused') paused.push(t.id);
+    else if (t.status === 'failed') failed.push(t.id);
+    else if (t.status === 'done') done++;
+    else if (t.status === 'canceled') canceled++;
+    else if (t.status === 'queued' || t.status === 'uploading' || t.status === 'completing')
+      active++;
+  }
+  const total = transfers.length;
+  const pending = total - done - canceled;
+  let title = queue;
+  if (active) title = labels.active;
+  else if (pending) {
+    if (failed.length === pending) title = labels.status.failed;
+    else if (paused.length === pending) title = labels.status.paused;
+    else if (pausable.length === pending) title = labels.status.waiting;
+  } else if (done && done === total) title = labels.done;
+  const count = active || (title === queue ? total : pending || done);
+  return { pausable, paused, failed, hasDone: done > 0, pending: pending > 0, title, count };
+}
+
+function LiveRate({
+  rate,
+  remaining,
+  english,
+}: {
+  rate: NonNullable<Transfer['rate']>;
+  remaining: number;
+  english: boolean;
+}) {
+  // Between receipts the average falls as we wait. Only redraw the visible rate.
+  const [now, setNow] = useState(() => performance.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(performance.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const elapsed = Math.max(0.1, (now - rate.startedAt) / 1000);
+  const speed = Math.min(rate.speedBps, rate.bytes / elapsed);
+  return (
+    <span className="flex gap-3 whitespace-nowrap">
+      <span>{formatSize(speed)}/s</span>
+      <span>{remainingTime(remaining, speed, english)}</span>
+    </span>
+  );
+}
+
+const errors: Record<string, string> = {
+  NETWORK: 'Connection lost. Retry the upload.',
+  CANCEL_FAILED: 'Cancellation failed. Try again.',
+  QUOTA_EXCEEDED: 'Not enough storage space.',
+  NAME_CONFLICT: 'An item with this name already exists.',
+  SESSION_EXPIRED: 'Session expired. Sign in again.',
+  STORAGE_UNAVAILABLE: 'Storage unavailable. Try again later.',
+  RATE_LIMITED: 'Too many requests. Try again later.',
+};
+
+function Action({
+  label,
+  name,
+  icon: Glyph,
+  onClick,
+}: {
+  label: string;
+  name: string;
+  icon: LucideIcon;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      className="mp-transfer-action md-btn-text"
+      aria-label={label + ' ' + name}
+      title={label}
+      onClick={onClick}
+    >
+      <Glyph size={17} aria-hidden="true" />
+    </button>
+  );
 }
 
 export default function TransferWidget() {
@@ -85,23 +215,21 @@ export default function TransferWidget() {
     prevIdsRef.current = ids;
     if (hasNew) set('transferForceVisible', true);
     if (prev.size && !ids.size) set('transferForceVisible', false);
+    cancelOrphanUploads(ids);
   }, [state.transfers, set]);
-
-  useEffect(() => {
-    cancelOrphanUploads(new Set(state.transfers.map((t) => t.id)));
-  }, [state.transfers]);
 
   if (!state.transferForceVisible) return null;
 
   const isEmpty = state.transfers.length === 0;
-  const active = state.transfers.filter(
-    (t) => t.status === 'queued' || t.status === 'uploading',
-  ).length;
-  const allDone = !isEmpty && state.transfers.every((t) => t.status === 'done');
-  const pending = state.transfers.some((t) => !['done', 'canceled'].includes(t.status));
-  const labels = state.locale === 'en-US' ? en : zh;
+  const multiple = state.transfers.length > 1;
+  const english = state.locale === 'en-US';
+  const labels = english ? en : zh;
   const queue = messages[state.locale].topbar.transfers;
-  const title = active ? labels.active : allDone ? labels.done : queue;
+  const { pausable, paused, failed, hasDone, pending, title, count } = queueSummary(
+    state.transfers,
+    labels,
+    queue,
+  );
   const toggleLabel = state.transferMinimized ? labels.expand : labels.collapse;
   const closeLabel = pending ? labels.clear : labels.close;
   const selectionBarVisible =
@@ -121,7 +249,7 @@ export default function TransferWidget() {
           <Icon name="arrow-up-down" className="h-[18px] w-[18px]" />
           <span id="transfer-title" className="truncate">
             {title}
-            {!isEmpty && ' (' + (active || state.transfers.length) + ')'}
+            {!isEmpty && ' (' + count + ')'}
           </span>
         </div>
         <div className="flex shrink-0 items-center gap-1">
@@ -139,7 +267,7 @@ export default function TransferWidget() {
               className={`md-chevron h-4 w-4${state.transferMinimized ? ' rotated' : ''}`}
             />
           </button>
-          {(!pending || state.transfers.length > 1) && (
+          {(!pending || multiple) && (
             <button
               id="transfer-close-btn"
               type="button"
@@ -155,10 +283,36 @@ export default function TransferWidget() {
           )}
         </div>
       </div>
+      {!state.transferMinimized && multiple && (
+        <div className="mp-transfer-tools">
+          {pausable.length > 0 && (
+            <button type="button" onClick={() => pauseUploads(pausable)}>
+              {labels.pauseAll}
+            </button>
+          )}
+          {paused.length > 0 && (
+            <button type="button" onClick={() => resumeUploads(paused)}>
+              {labels.resumeAll}
+            </button>
+          )}
+          {failed.length > 0 && (
+            <button type="button" onClick={() => retryUploads(failed)}>
+              {labels.retryFailed}
+            </button>
+          )}
+          {hasDone && (
+            <button
+              type="button"
+              onClick={() => set('transfers', (prev) => prev.filter((t) => t.status !== 'done'))}
+            >
+              {labels.clearDone}
+            </button>
+          )}
+        </div>
+      )}
       <div
         key={queuePage.page}
         id="transfer-list"
-        aria-live="polite"
         hidden={state.transferMinimized}
         className="mp-transfer-list"
       >
@@ -168,12 +322,20 @@ export default function TransferWidget() {
             <span>{labels.empty}</span>
           </div>
         ) : (
-          queuePage.items.map((t: UploadTransfer) => {
-            const isActive =
-              t.status === 'queued' || t.status === 'uploading' || t.status === 'paused';
+          queuePage.items.map((t) => {
             const isFailed = t.status === 'failed' || t.status === 'canceled';
             const isDone = t.status === 'done';
-            const quotaError = Boolean(t.errorMessage?.includes('空间不足'));
+            const quotaError =
+              t.errorCode === 'QUOTA_EXCEEDED' || t.errorMessage?.includes('空间不足');
+            const waiting = t.status === 'waiting';
+            const message = waiting
+              ? t.cancelPending
+                ? labels.autoCancel
+                : labels.autoResume
+              : english && t.errorCode
+                ? (errors[t.errorCode] ?? t.errorMessage)
+                : t.errorMessage;
+            const remaining = t.size - (t.confirmedBytes ?? 0);
             return (
               <div key={t.id} className="mp-transfer-item">
                 <div className="flex items-center gap-2">
@@ -184,72 +346,62 @@ export default function TransferWidget() {
                     {t.name}
                   </span>
                   <span
+                    role="status"
                     className={`shrink-0 rounded-[6px] px-1.5 py-0.5 text-[12px] font-semibold${
                       isDone
                         ? ' mp-status-success'
                         : t.status === 'failed'
                           ? ' mp-status-error'
-                          : t.status === 'canceled' || t.status === 'paused'
+                          : t.status === 'canceled' || t.status === 'paused' || waiting
                             ? ' mp-status-warn'
                             : ' mp-status-info'
                     }`}
                   >
-                    {t.cancelPending && !isFailed ? labels.canceling : labels.status[t.status]}
+                    {labels.status[t.status]}
                   </span>
-                  {isActive ? (
-                    !t.cancelPending && (
-                      <button
-                        type="button"
-                        className="mp-transfer-action md-btn-text"
-                        aria-label={labels.cancel + ' ' + t.name}
-                        title={labels.cancel}
-                        onClick={() => cancelUpload(t.id)}
-                      >
-                        <Icon name="x" className="h-4 w-4" />
-                      </button>
-                    )
-                  ) : isFailed ? (
-                    <>
-                      <button
-                        type="button"
-                        className="mp-transfer-action md-btn-text"
-                        aria-label={
-                          (t.cancelPending ? labels.retryCancel : labels.retry) + ' ' + t.name
-                        }
-                        title={
-                          t.cancelPending
-                            ? labels.retryCancel
-                            : t.uploadId
-                              ? labels.resume
-                              : labels.retry
-                        }
+                  <div className="flex shrink-0">
+                    {canPause(t) && (
+                      <Action
+                        name={t.name}
+                        label={labels.pause}
+                        icon={Pause}
+                        onClick={() => pauseUploads([t.id])}
+                      />
+                    )}
+                    {t.status === 'paused' && (
+                      <Action
+                        name={t.name}
+                        label={labels.resume}
+                        icon={Play}
+                        onClick={() => resumeUploads([t.id])}
+                      />
+                    )}
+                    {isFailed && (
+                      <Action
+                        name={t.name}
+                        label={t.cancelPending ? labels.retryCancel : labels.retry}
+                        icon={RotateCcw}
                         onClick={() => retryUpload(t.id)}
-                      >
-                        <Icon name="rotate-ccw" className="h-4 w-4" />
-                      </button>
-                      {!t.cancelPending && (
-                        <button
-                          type="button"
-                          className="mp-transfer-action md-btn-text"
-                          aria-label={labels.remove + ' ' + t.name}
-                          title={labels.remove}
-                          onClick={() => dismissTransfer(t.id)}
-                        >
-                          <Icon name="trash-2" className="h-4 w-4" />
-                        </button>
-                      )}
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      className="mp-transfer-action md-btn-text"
-                      aria-label={labels.remove + ' ' + t.name}
-                      title={labels.remove}
-                      onClick={() => dismissTransfer(t.id)}
-                    >
-                      <Icon name="x" className="h-4 w-4" />
-                    </button>
-                  )}
+                      />
+                    )}
+                    {isDone || isFailed
+                      ? !t.cancelPending && (
+                          <Action
+                            name={t.name}
+                            label={labels.remove}
+                            icon={isDone ? X : Trash2}
+                            onClick={() => dismissTransfer(t.id)}
+                          />
+                        )
+                      : !t.cancelPending && (
+                          <Action
+                            name={t.name}
+                            label={labels.cancel}
+                            icon={X}
+                            onClick={() => cancelUpload(t.id)}
+                          />
+                        )}
+                  </div>
                 </div>
                 <div
                   className="md-container-high mt-2 h-1.5 w-full overflow-hidden rounded-full"
@@ -270,29 +422,31 @@ export default function TransferWidget() {
                   />
                 </div>
                 <div className="mt-1.5 flex items-center justify-between gap-2 text-[12px] md-text-variant">
-                  <span className="tabular-nums flex flex-wrap gap-x-3">
-                    <span>
+                  <span className="tabular-nums flex flex-wrap gap-x-3 gap-y-1">
+                    <span className="whitespace-nowrap">
                       {formatSize(t.confirmedBytes ?? 0)} / {formatSize(t.size)}
                     </span>
-                    {t.status === 'uploading' && t.speed && <span>{t.speed}</span>}
+                    {!state.transferMinimized && t.rate && t.rate.speedBps > 0 && remaining > 0 && (
+                      <LiveRate rate={t.rate} remaining={remaining} english={english} />
+                    )}
                   </span>
                   <span className="tabular-nums shrink-0 font-mono font-semibold">
                     {isDone ? '100%' : `${Math.round(t.progress)}%`}
                   </span>
                 </div>
-                {t.errorMessage ? (
+                {message ? (
                   <div className="mt-1.5 flex items-center justify-between gap-2">
                     <span
                       className="min-w-0 flex-1 break-words text-[12px]"
                       style={{
                         color: quotaError
                           ? 'var(--rx-amber-11)'
-                          : t.status === 'canceled' || t.status === 'paused'
+                          : waiting
                             ? 'var(--md-on-surface-variant)'
                             : 'var(--rx-red-11)',
                       }}
                     >
-                      {t.errorMessage}
+                      {message}
                     </span>
                     {quotaError ? (
                       <button
