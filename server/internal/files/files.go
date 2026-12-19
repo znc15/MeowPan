@@ -196,7 +196,14 @@ func (s *Service) handleListFiles(w http.ResponseWriter, r *http.Request) {
 		if sortBy == "recent" {
 			orderSQL = sortExpr + ", n.id " + dirSQL
 		}
-		if id := q.Get("locate_id"); id != "" {
+		if q.Has("page") {
+			page, err := strconv.Atoi(q.Get("page"))
+			if err != nil || page < 1 || q.Get("cursor") != "" || q.Get("locate_id") != "" {
+				httpwrap.WriteError(w, r, errInvalid("页码必须为正整数，并与游标、定位参数分开使用"))
+				return
+			}
+			offset = min(page-1, max(0, int(total)-1)/limit) * limit
+		} else if id := q.Get("locate_id"); id != "" {
 			if q.Get("cursor") != "" {
 				httpwrap.WriteError(w, r, errInvalid("定位和翻页请分开请求"))
 				return
@@ -530,34 +537,46 @@ func (s *Service) handleGetFile(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "读取文件版本失败", true))
 		return
 	}
+	page, err := httpwrap.History(r, s.database, 100, "SELECT COUNT(*) FROM audit_logs WHERE target_id=?", id)
+	if err != nil {
+		httpwrap.WriteError(w, r, asAPIError(err, 500, domain.CodeInternalError, "读取文件动态失败"))
+		return
+	}
 	activities := make([]domain.AuditEventDTO, 0)
 	arows, err := s.database.Query(r.Context(), `
 		SELECT id, occurred_at, level, service, storage_backend, action, actor_id, actor_role,
 			target_type, target_id, request_id, trace_id, error_code, duration_ms, details_json
-		FROM audit_logs WHERE target_id = ? ORDER BY occurred_at DESC, id DESC LIMIT 100
-	`, id)
-	if err == nil {
-		defer arows.Close()
-		for arows.Next() {
-			var ev domain.AuditEventDTO
-			var details string
-			if err := arows.Scan(&ev.ID, &ev.OccurredAt, &ev.Level, &ev.Service, &ev.StorageBackend, &ev.Action,
-				&ev.ActorID, &ev.ActorRole, &ev.TargetType, &ev.TargetID, &ev.RequestID, &ev.TraceID,
-				&ev.ErrorCode, &ev.DurationMs, &details); err != nil {
-				break
-			}
-			ev.Details = map[string]any{}
-			if strings.TrimSpace(details) != "" {
-				_ = json.Unmarshal([]byte(details), &ev.Details)
-			}
-			activities = append(activities, ev)
-		}
+		FROM audit_logs WHERE target_id = ? ORDER BY occurred_at DESC, id DESC LIMIT ? OFFSET ?
+	`, id, page.Limit, page.Offset)
+	if err != nil {
+		httpwrap.WriteError(w, r, asAPIError(err, 500, domain.CodeInternalError, "读取文件动态失败"))
+		return
 	}
-	httpwrap.WriteJSON(w, r, http.StatusOK, map[string]any{
+	defer arows.Close()
+	for arows.Next() {
+		var ev domain.AuditEventDTO
+		var details string
+		if err := arows.Scan(&ev.ID, &ev.OccurredAt, &ev.Level, &ev.Service, &ev.StorageBackend, &ev.Action,
+			&ev.ActorID, &ev.ActorRole, &ev.TargetType, &ev.TargetID, &ev.RequestID, &ev.TraceID,
+			&ev.ErrorCode, &ev.DurationMs, &details); err != nil {
+			httpwrap.WriteError(w, r, asAPIError(err, 500, domain.CodeInternalError, "读取文件动态失败"))
+			return
+		}
+		ev.Details = map[string]any{}
+		if strings.TrimSpace(details) != "" {
+			_ = json.Unmarshal([]byte(details), &ev.Details)
+		}
+		activities = append(activities, ev)
+	}
+	if err := arows.Err(); err != nil {
+		httpwrap.WriteError(w, r, asAPIError(err, 500, domain.CodeInternalError, "读取文件动态失败"))
+		return
+	}
+	httpwrap.WriteJSON(w, r, http.StatusOK, page.Result(map[string]any{
 		"node":       node,
 		"versions":   versions,
 		"activities": activities,
-	})
+	}))
 }
 
 func (s *Service) isDescendantOrSelf(ctx context.Context, ownerID, candidateParentID, ancestorID string) (bool, error) {

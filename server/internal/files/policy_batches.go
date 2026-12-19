@@ -110,7 +110,11 @@ func (s *Service) policyBatches(r *http.Request) (any, error) {
 		}
 		sort.Strings(roots)
 	}
-	rows, err := s.database.Query(ctx, batchQuery+" WHERE b.actor_id=? ORDER BY b.created_at DESC LIMIT 50", uid)
+	page, err := httpwrap.History(r, s.database, 50, "SELECT COUNT(*) FROM policy_batches WHERE actor_id=?", uid)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.database.Query(ctx, batchQuery+" WHERE b.actor_id=? ORDER BY b.created_at DESC, b.id DESC LIMIT ? OFFSET ?", uid, page.Limit, page.Offset)
 	if err != nil {
 		return nil, err
 	}
@@ -123,7 +127,7 @@ func (s *Service) policyBatches(r *http.Request) (any, error) {
 		}
 		list = append(list, b)
 	}
-	return map[string]any{"roots": roots, "batches": list}, rows.Err()
+	return page.Result(map[string]any{"roots": roots, "batches": list}), rows.Err()
 }
 
 func (s *Service) loadBatch(ctx context.Context, uid, id string) (policyBatch, error) {

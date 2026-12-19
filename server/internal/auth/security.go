@@ -209,11 +209,15 @@ func (s *Service) stats(r *http.Request) (any, error) {
 	if e != nil {
 		return nil, e
 	}
-	audit, e := db.Project(ctx, s.database, "SELECT id,action,level,occurred_at,target_type,target_id,error_code FROM audit_logs WHERE actor_id=? ORDER BY occurred_at DESC,id DESC LIMIT 20", uid)
+	page, e := httpwrap.History(r, s.database, 20, "SELECT COUNT(*) FROM audit_logs WHERE actor_id=?", uid)
+	if e != nil {
+		return nil, e
+	}
+	audit, e := db.Project(ctx, s.database, "SELECT id,action,level,occurred_at,target_type,target_id,error_code FROM audit_logs WHERE actor_id=? ORDER BY occurred_at DESC,id DESC LIMIT ? OFFSET ?", uid, page.Limit, page.Offset)
 	if e != nil {
 		return nil, e
 	}
 	var shares, trash, tokens, dav int
 	e = s.database.QueryRow(ctx, `SELECT (SELECT COUNT(*) FROM shares WHERE owner_id=? AND revoked_at IS NULL),(SELECT COUNT(*) FROM nodes WHERE owner_id=? AND deleted_at IS NOT NULL AND deleted_root_id=id),(SELECT COUNT(*) FROM api_tokens WHERE user_id=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?)),(SELECT COUNT(*) FROM webdav_accounts WHERE user_id=?)`, uid, uid, uid, domain.NowUTC(), uid).Scan(&shares, &trash, &tokens, &dav)
-	return map[string]any{"file_types": types, "policies": policies, "share_count": shares, "trash_count": trash, "api_token_count": tokens, "webdav_account_count": dav, "recent_events": audit}, e
+	return page.Result(map[string]any{"file_types": types, "policies": policies, "share_count": shares, "trash_count": trash, "api_token_count": tokens, "webdav_account_count": dav, "recent_events": audit}), e
 }

@@ -48,6 +48,15 @@ func TestBrowseLargeDirectory(t *testing.T) {
 	if len(second.Data) != 50 || second.Data[0].ID != "doc-00051" || second.Page.Offset != 50 {
 		t.Fatal(second.Page)
 	}
+	middle := browseAsOwner(t, h, query+"&page=100")
+	if middle.Page.Offset != 4950 || len(middle.Data) != 50 || middle.Data[0].ID != "doc-04951" || middle.Page.Previous == nil || middle.Page.NextCursor == nil {
+		t.Fatal(middle.Page)
+	}
+	for _, page := range []string{"", "0", "-2", "x", "2&cursor=" + *first.Page.NextCursor, "2&locate_id=doc-09999"} {
+		if r := h.do("GET", "/api/v1/browse?"+query+"&page="+page, "usr-a", ""); r.Status != http.StatusBadRequest {
+			t.Fatalf("page=%q: %d", page, r.Status)
+		}
+	}
 	last := browseAsOwner(t, h, query+"&locate_id=doc-09999")
 	if len(last.Data) != 50 || last.Data[48].ID != "doc-09999" || last.Page.HasMore || last.Page.Previous == nil || last.Page.Cursor == nil || last.Page.Offset != 9950 {
 		t.Fatal(last.Page)
@@ -65,9 +74,54 @@ func TestBrowseLargeDirectory(t *testing.T) {
 	if _, err := h.db.Exec(t.Context(), "DELETE FROM nodes WHERE parent_id = ? AND id > 'doc-09950'", folder.ID); err != nil {
 		t.Fatal(err)
 	}
+	clamped := browseAsOwner(t, h, query+"&page=200")
+	if clamped.Page.Offset != 9900 || clamped.Page.HasMore {
+		t.Fatal(clamped.Page)
+	}
 	back := browseAsOwner(t, h, query+"&cursor="+*last.Page.Cursor)
 	if len(back.Data) != 50 || back.Page.Offset != 9900 || back.Page.HasMore {
 		t.Fatal(back.Page)
+	}
+}
+
+func TestFileActivityPages(t *testing.T) {
+	h := newFilesHarness(t)
+	doc := h.createMarkdown("usr-a", "root", "notes.md", "text")
+	if _, err := h.db.Exec(t.Context(), `WITH RECURSIVE n(i) AS (
+		SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<105
+	) INSERT INTO audit_logs(id,occurred_at,action,target_id) SELECT printf('event-%03d',i),?,'file.update',? FROM n`, domain.NowUTC(), doc.ID); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v1/files/" + doc.ID
+	if r := h.do("GET", path+"?page=0", "usr-a", ""); r.Status != http.StatusBadRequest {
+		t.Fatalf("invalid page: %d", r.Status)
+	}
+	for _, q := range []string{"", "?page=1", "?page=99"} {
+		var body struct {
+			Data struct {
+				Page, Pages, Total int
+				Activities         []domain.AuditEventDTO
+			}
+		}
+		r := h.do("GET", path+q, "usr-a", "")
+		if r.Status != 200 || json.Unmarshal(r.Body, &body) != nil {
+			t.Fatalf("%s: %d", q, r.Status)
+		}
+		d := body.Data
+		switch q {
+		case "":
+			if len(d.Activities) != 100 || d.Page != 0 {
+				t.Fatal("default history limit")
+			}
+		case "?page=1":
+			if len(d.Activities) != 10 || d.Page != 1 || d.Total < 105 || d.Pages != 11 {
+				t.Fatal("first page")
+			}
+		default:
+			if d.Page != 11 || len(d.Activities) != d.Total-100 {
+				t.Fatal("last page")
+			}
+		}
 	}
 }
 
