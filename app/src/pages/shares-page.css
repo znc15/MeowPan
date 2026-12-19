@@ -19,3 +19,26 @@
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
   gap: 12px;
 }
+
+.mp-share-tabs {
+  container-type: inline-size;
+}
+@container (width < 516px) {
+  .mp-share-tabs .mp-tabs {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 2px;
+  }
+  .mp-share-tabs .mp-tabs button {
+    padding-inline: 2px;
+    font-size: 13px;
+  }
+  .mp-share-tabs:lang(en) .mp-tabs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container (width < 300px) {
+  .mp-share-tabs .mp-tabs button {
+    font-size: 12px;
+  }
+}

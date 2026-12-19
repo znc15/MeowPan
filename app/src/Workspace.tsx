@@ -11,7 +11,6 @@ import SelectionBar from './components/files/SelectionBar';
 import FilesWorkspace from './pages/files/FilesWorkspace';
 import CommandPalette from './components/CommandPalette';
 import { NewFolderDialog } from './features/FileCreateDialogs';
-import Announcement from './features/Announcement';
 import { Icon } from './components/ui/Icon';
 
 const InspectorPanel = lazy(() => import('./components/files/InspectorPanel'));
@@ -128,9 +127,6 @@ export default function Workspace({ startUploads }: { startUploads: (files: File
           >
             <SheetHeader />
             <div id="content-scroll" className="flex-1 overflow-y-auto px-4 pb-28 sm:px-5 lg:pb-24">
-              {state.siteAnnouncement && !state.overlay && (
-                <Announcement key={state.user.id + ':' + state.siteAnnouncement} />
-              )}
               <div id="main-content">
                 <div
                   key={`${state.nav}:${state.currentFolderId}:${state.viewMode}`}

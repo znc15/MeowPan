@@ -1,0 +1,23 @@
+.mp-notify-tabs {
+  min-width: 0;
+  gap: 2px;
+}
+.mp-notify-tabs button {
+  padding-inline: clamp(6px, 2.2vw, 12px);
+  gap: 4px;
+  font-size: 13px;
+}
+.mp-notify-count {
+  padding-inline: 5px;
+  border-radius: 10px;
+  background: var(--rx-red-3);
+  color: var(--rx-red-11);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 440px) {
+  .mp-notify-tabs:lang(en) button {
+    font-size: 12px;
+    padding-inline: 6px;
+  }
+}

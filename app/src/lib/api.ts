@@ -597,6 +597,10 @@ export interface AdminJob extends JobDTO {
   user_email: string;
 }
 export interface AdminOverview {
+  pending_reports: number;
+  pending_appeals: number;
+  active_announcements: number;
+  scheduled_announcements: number;
   total_users: number;
   active_users: number;
   disabled_users: number;

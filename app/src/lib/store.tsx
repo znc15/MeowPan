@@ -89,7 +89,8 @@ export interface AppState extends Appearance {
   fileTarget: { id: string; select: boolean } | null;
   shareCount: number | null;
   trashCount: number | null;
-  shareTab: 'mine' | 'incoming' | 'pending';
+  shareTab: 'mine' | 'incoming' | 'pending' | 'appeals';
+  appealReportId?: string;
   shareSearch: string;
   shareStatus: 'all' | 'active' | 'expired' | 'revoked';
   trashSearch: string;
@@ -346,6 +347,7 @@ const accountFiles = {
   shareCount: null,
   trashCount: null,
   shareTab: 'mine',
+  appealReportId: undefined,
   shareFilter: 'all',
   shareSearch: '',
   shareStatus: 'all',
@@ -386,7 +388,9 @@ const initialState: AppState = {
   brand: 'MeowPan',
   siteSubtitle: '',
   siteAnnouncement: '',
-  adminPath: location.pathname,
+  adminPath: location.pathname.startsWith('/admin/')
+    ? location.pathname + location.search
+    : location.pathname,
   authenticated: false,
   needsSetup: false,
   features: {
@@ -780,7 +784,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       ...prev,
       ...loc,
       category: null,
-      adminPath: path,
+      adminPath: loc.nav === 'admin' ? path + location.search : path,
       profileTab:
         location.hash === '#dav'
           ? 'dav'
@@ -1219,6 +1223,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setState((prev) => ({
         ...prev,
         nav: key,
+        appealReportId: undefined,
         category: null,
         transferForceVisible:
           prev.transferForceVisible &&

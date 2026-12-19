@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import ShareAccess from '../features/ShareAccess';
+import ShareAppeals from '../features/ShareAppeals';
 import ShareExpiry from '../features/ShareExpiry';
 import { SharedInbox, SubmissionInbox } from '../features/SharedInbox';
 import { CollectionError, Popup, Tabs } from '../components/ui/Common';
@@ -380,21 +381,31 @@ export default function SharesPage() {
 
   return (
     <>
-      <div className="mb-4">
+      <div className="mp-share-tabs mb-4">
         <Tabs
           items={
             en
-              ? { mine: 'Created by me', incoming: 'Shared with me', pending: 'Submissions' }
-              : { mine: '我创建的', incoming: '与我共享', pending: '投稿审核' }
+              ? {
+                  mine: 'Created by me',
+                  incoming: 'Shared with me',
+                  pending: 'Submissions',
+                  appeals: 'Decisions',
+                }
+              : { mine: '我创建的', incoming: '与我共享', pending: '投稿审核', appeals: '处理记录' }
           }
           current={tab}
-          onChange={(next) => set('shareTab', next)}
+          onChange={(next) => patch({ shareTab: next, appealReportId: undefined })}
         />
       </div>
       {tab === 'incoming' ? (
         <SharedInbox key={state.user.id} />
       ) : tab === 'pending' ? (
         <SubmissionInbox key={state.user.id} />
+      ) : tab === 'appeals' ? (
+        <ShareAppeals
+          key={state.user.id + ':' + (state.appealReportId ?? '')}
+          reportId={state.appealReportId}
+        />
       ) : (
         <>
           <div className="mp-share-tools mb-4">

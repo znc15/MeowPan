@@ -21,9 +21,18 @@ import { Notice } from '../components/ui/Common';
 import Pagination from '../components/ui/Pagination';
 import Spinner from '../components/ui/Spinner';
 import NotificationSubscriptions from './NotificationSubscriptions';
+import Announcement, { AnnouncementList, type AnnouncementSummary } from './Announcement';
+import { reportLabels } from '../lib/reports';
+import './notifications.css';
 
 const path = '/api/v1/notifications';
+interface Summary {
+  unread: number;
+  announcements?: AnnouncementSummary;
+  server_time?: string;
+}
 interface Item {
+  report_id?: string;
   id: string;
   type: string;
   title: string;
@@ -33,6 +42,8 @@ interface Item {
 }
 
 const titles: Record<string, string> = {
+  'report.reviewed': 'Report decision',
+  'appeal.reviewed': 'Appeal decision',
   'file.uploaded': 'Upload complete',
   'offline.succeeded': 'Remote download complete',
   'offline.failed': 'Remote download failed',
@@ -56,25 +67,25 @@ export default function Notifications() {
 
 function NotificationButton() {
   const {
-    state: { locale, transfers, backendJobs },
+    state: { locale, transfers, backendJobs, overlay, siteAnnouncement },
   } = useApp();
   const uploads = transfers.filter((t) => !t.archiveIds && t.status === 'done').length;
   const tasks = backendJobs.filter(
     (j) => j.kind === 'offline_download' && (j.status === 'succeeded' || j.status === 'failed'),
   ).length;
   const [open, setOpen] = useState(false);
-  const [count, setCount] = useState<number>();
+  const [summary, setSummary] = useState<Summary>();
   const pending = useRef<AbortController | null>(null);
   const refresh = useCallback(() => {
     pending.current?.abort();
     const controller = new AbortController();
     pending.current = controller;
-    void requestData<{ unread: number }>(path + '/unread', { signal: controller.signal })
-      .then(({ unread }) => {
-        if (!controller.signal.aborted) setCount(unread);
+    void requestData<Summary>(path + '/unread?announcements=1', { signal: controller.signal })
+      .then((data) => {
+        if (!controller.signal.aborted) setSummary(data);
       })
       .catch(() => {
-        if (!controller.signal.aborted) setCount(undefined);
+        if (!controller.signal.aborted) setSummary(undefined);
       });
   }, []);
   useEffect(() => {
@@ -90,6 +101,24 @@ function NotificationButton() {
       pending.current?.abort();
     };
   }, [refresh, uploads, tasks]);
+  // Wake once at a known publication or expiry, using the server's clock.
+  useEffect(() => {
+    const next = summary?.announcements?.next_change_at;
+    if (!next || !summary.server_time) return;
+    const delay = Date.parse(next) - Date.parse(summary.server_time);
+    if (!Number.isFinite(delay)) return;
+    const timer = window.setTimeout(
+      () => {
+        if (!document.hidden) refresh();
+      },
+      Math.min(2147483647, Math.max(250, delay + 50)),
+    );
+    return () => window.clearTimeout(timer);
+  }, [summary, refresh]);
+  const count =
+    summary?.unread === undefined
+      ? undefined
+      : summary.unread + (summary.announcements?.unread ?? 0);
   const label = locale === 'en-US' ? 'Notifications' : '通知';
   const badge = count ? (locale === 'en-US' ? `${count} unread` : `${count} 条未读`) : '';
   return (
@@ -113,6 +142,15 @@ function NotificationButton() {
           </span>
         ) : null}
       </button>
+      {createPortal(
+        <Announcement
+          key={siteAnnouncement}
+          popup={summary?.announcements?.popup}
+          refresh={refresh}
+          blocked={open || !!overlay}
+        />,
+        document.body,
+      )}
       {open &&
         createPortal(
           <Center
@@ -121,7 +159,7 @@ function NotificationButton() {
               refresh();
             }}
             refresh={refresh}
-            count={count}
+            summary={summary}
           />,
           document.body,
         )}
@@ -132,18 +170,26 @@ function NotificationButton() {
 function Center({
   close,
   refresh,
-  count,
+  summary,
 }: {
   close: () => void;
   refresh: () => void;
-  count?: number;
+  summary?: Summary;
 }) {
   const {
     state: { locale },
   } = useApp();
   const en = locale === 'en-US';
   const ref = useRef<HTMLDialogElement>(null);
-  const [settings, setSettings] = useState(false);
+  const notices = summary?.announcements?.unread ?? 0;
+  const [tab, select] = useState<'inbox' | 'notices' | 'settings'>(
+    notices && !summary?.unread ? 'notices' : 'inbox',
+  );
+  const tabs = [
+    ['inbox', en ? 'Inbox' : '收件箱', summary?.unread],
+    ['notices', en ? 'Notices' : '公告', notices],
+    ['settings', en ? 'Subscriptions' : '订阅设置', 0],
+  ] as const;
   const [locked, setLocked] = useState(false);
   useEffect(() => {
     const el = ref.current!;
@@ -165,23 +211,19 @@ function Center({
     >
       <div className="md-text flex max-h-[min(78dvh,660px)] flex-col text-[14px]">
         <header className="mp-hairline-b flex items-center justify-between gap-1 px-3 py-3 sm:px-5">
-          <div className="mp-tabs">
-            <button
-              type="button"
-              aria-pressed={!settings}
-              disabled={locked}
-              onClick={() => setSettings(false)}
-            >
-              {en ? 'Inbox' : '收件箱'}
-            </button>
-            <button
-              type="button"
-              aria-pressed={settings}
-              disabled={locked}
-              onClick={() => setSettings(true)}
-            >
-              {en ? 'Subscriptions' : '订阅设置'}
-            </button>
+          <div className="mp-tabs mp-notify-tabs">
+            {tabs.map(([id, label, n]) => (
+              <button
+                type="button"
+                key={id}
+                aria-pressed={tab === id}
+                disabled={locked}
+                onClick={() => select(id)}
+              >
+                {label}
+                {n ? <span className="mp-notify-count">{n > 99 ? '99+' : n}</span> : null}
+              </button>
+            ))}
           </div>
           <button
             type="button"
@@ -193,21 +235,35 @@ function Center({
             <X size={18} />
           </button>
         </header>
-        {settings ? (
+        {tab === 'settings' ? (
           <NotificationSubscriptions lock={setLocked} />
+        ) : tab === 'notices' ? (
+          <AnnouncementList refresh={refresh} stamp={summary?.server_time} />
         ) : (
-          <InboxList refresh={refresh} count={count} />
+          <InboxList refresh={refresh} count={summary?.unread} close={close} />
         )}
       </div>
     </dialog>
   );
 }
 
-function InboxList({ refresh, count }: { refresh: () => void; count?: number }) {
+function InboxList({
+  refresh,
+  count,
+  close,
+}: {
+  refresh: () => void;
+  count?: number;
+  close: () => void;
+}) {
   const {
     state: { locale },
+    goNav,
+    patch,
   } = useApp();
   const en = locale === 'en-US';
+  const labels = reportLabels(en);
+  const reportResults: Record<string, string> = { ...labels.statuses, ...labels.appeals };
   const [pages, setPages] = useState<Item[][]>([]);
   const [page, setPage] = useState(1);
   const items = pages[page - 1];
@@ -333,8 +389,9 @@ function InboxList({ refresh, count }: { refresh: () => void; count?: number }) 
                   ? Clock
                   : ShieldCheck;
           const title = en ? (titles[item.type] ?? item.title) : item.title;
-          const detail =
-            item.type === 'membership.expiring'
+          const detail = item.report_id
+            ? reportResults[item.detail]
+            : item.type === 'membership.expiring'
               ? formatDateTime(locale, item.detail)
               : en && failed && item.detail
                 ? item.detail.includes('已停用')
@@ -356,6 +413,21 @@ function InboxList({ refresh, count }: { refresh: () => void; count?: number }) 
                 <time className="mp-sub" dateTime={item.occurred_at}>
                   {formatDateTime(locale, item.occurred_at)}
                 </time>
+                {item.report_id && (
+                  <button
+                    type="button"
+                    className="mt-1 block py-1 font-semibold text-[var(--md-primary)]"
+                    disabled={busy}
+                    onClick={() => {
+                      if (!item.read_at) void read(item.id);
+                      close();
+                      goNav('shares');
+                      patch({ shareTab: 'appeals', appealReportId: item.report_id });
+                    }}
+                  >
+                    {en ? 'View decision' : '查看处理记录'}
+                  </button>
+                )}
               </div>
               {!item.read_at && (
                 <button

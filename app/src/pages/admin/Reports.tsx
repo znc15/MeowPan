@@ -1,69 +1,141 @@
 import { useState } from 'react';
 import { query, requestData, type AdminPage, type AdminQuery } from '../../lib/api';
-import { reasons, statuses, targets } from '../../lib/reports';
-import { useQuery, useResource, when, value } from './data';
+import { formatDateTime } from '../../lib/i18n';
+import { reportLabels, type Appeal, type OwnerReport, type reasons } from '../../lib/reports';
+import { useApp } from '../../lib/store';
+import { useQuery, useResource, value } from './data';
 import { Modal, Badge, Reload, Results, SearchBox, Select, Table } from './ui';
-import { Editor } from './forms';
+import { Editor, Field } from './forms';
 import Picker from '../../components/ui/Select';
+import './report-appeals.css';
 
-interface Report {
-  id: string;
-  target: string;
+interface Report extends Omit<OwnerReport, 'status' | 'appeal'> {
   share_id: string;
   owner_id: string;
   owner_name: string;
-  file_name: string;
-  reason: string;
+  reason: keyof typeof reasons;
   description: string;
-  status: string;
+  status: OwnerReport['status'] | 'pending' | 'dismissed';
   resolution: string;
   reviewer_id: string;
   created_at: string;
-  reviewed_at?: string;
+  appeal: (Appeal & { reviewer_id?: string }) | null;
 }
-const decisions = { resolved: '已处理', dismissed: '驳回举报', revoked: '撤销分享并结案' };
+
 const base = '/api/v1/admin/reports';
-const load = (params: AdminQuery) => requestData<AdminPage<Report>>(base + query(params));
+const load = ({ status, ...params }: AdminQuery) => {
+  const filter =
+    typeof status === 'string' && status.startsWith('appeal:')
+      ? { appeal_status: status.slice(7) }
+      : { status };
+  return requestData<AdminPage<Report>>(base + query({ ...params, ...filter }));
+};
 
 export default function Reports() {
-  const filters = useQuery();
+  const {
+    state: { locale },
+  } = useApp();
+  const en = locale === 'en-US';
+  const { statuses, appeals, targets, reasons, removed } = reportLabels(en);
+  const search = new URLSearchParams(location.search);
+  const filters = useQuery({
+    status:
+      search.get('appeal_status') === 'pending'
+        ? 'appeal:pending'
+        : search.get('status') === 'pending'
+          ? 'pending'
+          : '',
+  });
   const source = useResource(load, filters.params);
   const [current, select] = useState<Report>();
-  const [status, change] = useState('resolved');
+  const showAppealTime = filters.params.status.startsWith('appeal:');
   return (
-    <div className="adm-panel">
+    <div className="adm-panel adm-reports">
       <div className="adm-tools">
-        <SearchBox filters={filters} label="搜索单号、文件或分享者" />
-        <Select filters={filters} name="status" label="全部状态" items={statuses} />
-        <Select filters={filters} name="target" label="全部对象" items={targets} />
+        <SearchBox
+          filters={filters}
+          label={en ? 'Search by case, file or owner' : '搜索单号、文件或分享者'}
+        />
+        <Select
+          filters={filters}
+          name="status"
+          label={en ? 'All statuses' : '全部状态'}
+          items={{
+            pending: en ? 'Pending reports' : '待处理举报',
+            'appeal:pending': en ? 'Pending appeals' : '待处理申诉',
+            resolved: statuses.resolved,
+            dismissed: en ? 'Dismissed reports' : '已驳回举报',
+            revoked: statuses.revoked,
+            'appeal:accepted': appeals.accepted,
+            'appeal:rejected': appeals.rejected,
+          }}
+        />
+        <Select
+          filters={filters}
+          name="target"
+          label={en ? 'All targets' : '全部对象'}
+          items={targets}
+        />
         <Reload reload={source.reload} />
       </div>
       <Results filters={filters} source={source}>
-        {({ items }) => (
-          <Table head={['提交时间', '举报对象', '文件 / 分享者', '原因', '状态', '操作']}>
+        {({ items, page }) => (
+          <Table
+            page={page}
+            head={[
+              showAppealTime ? (en ? 'Appealed' : '申诉时间') : en ? 'Reported' : '举报时间',
+              ...(en
+                ? ['Target', 'File / Owner', 'Reason', 'Status', 'Action']
+                : ['举报对象', '文件 / 分享者', '原因', '状态', '操作']),
+            ]}
+          >
             {items.map((item) => (
               <tr key={item.id}>
-                <td>{when(item.created_at)}</td>
+                <td>
+                  {formatDateTime(
+                    locale,
+                    showAppealTime ? item.appeal?.created_at : item.created_at,
+                  )}
+                </td>
                 <td>{targets[item.target]}</td>
                 <td>
-                  <strong>{item.file_name || '文件已移除'}</strong>
+                  <strong>{item.file_name || removed}</strong>
                   <small>{item.owner_name || item.owner_id}</small>
                 </td>
                 <td>{reasons[item.reason]}</td>
                 <td>
-                  <Badge tone={item.status === 'pending' ? 'warn' : 'info'}>
-                    {statuses[item.status]}
-                  </Badge>
+                  <div className="flex flex-wrap gap-1">
+                    <Badge tone={item.status === 'pending' ? 'warn' : 'info'}>
+                      {statuses[item.status]}
+                    </Badge>
+                    {item.appeal && (
+                      <Badge
+                        tone={
+                          item.appeal.status === 'pending'
+                            ? 'warn'
+                            : item.appeal.status === 'accepted'
+                              ? 'success'
+                              : 'error'
+                        }
+                      >
+                        {appeals[item.appeal.status]}
+                      </Badge>
+                    )}
+                  </div>
                 </td>
                 <td>
-                  <button
-                    className="adm-link"
-                    onClick={() => {
-                      change('resolved');
-                      select(item);
-                    }}
-                  >
-                    {item.status === 'pending' ? '处理' : '查看'}
+                  <button className="adm-link" onClick={() => select(item)}>
+                    {item.appeal?.status === 'pending'
+                      ? en
+                        ? 'Review appeal'
+                        : '处理申诉'
+                      : item.status === 'pending'
+                        ? en
+                          ? 'Review'
+                          : '处理'
+                        : en
+                          ? 'View'
+                          : '查看'}
                   </button>
                 </td>
               </tr>
@@ -71,89 +143,200 @@ export default function Reports() {
           </Table>
         )}
       </Results>
-      {current && (
-        <Review
-          item={current}
-          status={status}
-          change={change}
-          close={() => select(undefined)}
-          reload={source.reload}
-        />
-      )}
+      {current && <Review item={current} close={() => select(undefined)} reload={source.reload} />}
     </div>
   );
 }
-function Review({
-  item,
-  status,
-  change,
-  close,
-  reload,
-}: {
-  item: Report;
-  status: string;
-  change: (value: string) => void;
-  close: () => void;
-  reload: () => void;
-}) {
+
+function Review({ item, close, reload }: { item: Report; close: () => void; reload: () => void }) {
+  const {
+    state: { locale },
+  } = useApp();
+  const en = locale === 'en-US';
+  const { statuses, appeals, targets, reasons, removed } = reportLabels(en);
+  const [status, change] = useState('resolved');
+  const { appeal } = item;
+  const path = base + '/' + encodeURIComponent(item.id);
   const details = (
-    <dl className="adm-detail wide">
-      <dt>举报单号</dt>
+    <dl className="adm-detail wide report-detail">
+      <dt>{en ? 'Report ID' : '举报单号'}</dt>
       <dd>{item.id}</dd>
-      <dt>分享编号</dt>
+      <dt>{en ? 'Share ID' : '分享编号'}</dt>
       <dd>{item.share_id}</dd>
-      <dt>分享者</dt>
+      <dt>{en ? 'Owner' : '分享者'}</dt>
       <dd>
-        {item.owner_name} / {item.owner_id}
+        {item.owner_name && item.owner_name + ' / '}
+        {item.owner_id}
       </dd>
-      <dt>{targets[item.target]}举报</dt>
+      <dt>{en ? 'Reported' : '举报时间'}</dt>
+      <dd>{formatDateTime(locale, item.created_at)}</dd>
+      <dt>{targets[item.target]}</dt>
       <dd>
-        {reasons[item.reason]} / {item.file_name || '文件已移除'}
+        {reasons[item.reason]} / {item.file_name || removed}
       </dd>
-      <dt>情况说明</dt>
-      <dd className="whitespace-pre-wrap break-words">{item.description}</dd>
+      <dt>{en ? 'Report details' : '情况说明'}</dt>
+      <dd>{item.description}</dd>
       {item.reviewed_at && (
         <>
-          <dt>处理时间</dt>
-          <dd>{when(item.reviewed_at)}</dd>
-          <dt>处理人</dt>
-          <dd>{item.reviewer_id}</dd>
-          <dt>{statuses[item.status]}</dt>
-          <dd className="whitespace-pre-wrap break-words">{item.resolution}</dd>
+          <dt>{en ? 'Decision' : '处理结果'}</dt>
+          <dd>
+            {statuses[item.status]} / {formatDateTime(locale, item.reviewed_at)}
+          </dd>
+          {item.reviewer_id && (
+            <>
+              <dt>{en ? 'Reviewer' : '处理人'}</dt>
+              <dd>{item.reviewer_id}</dd>
+            </>
+          )}
+          <dt>{en ? 'Internal notes' : '内部意见'}</dt>
+          <dd>{item.resolution}</dd>
+          {item.owner_message && (
+            <>
+              <dt>{en ? 'Owner message' : '告知分享者'}</dt>
+              <dd>{item.owner_message}</dd>
+            </>
+          )}
+        </>
+      )}
+      {appeal && (
+        <>
+          <dt>{en ? 'Appeal' : '申诉状态'}</dt>
+          <dd>
+            {appeals[appeal.status]} / {formatDateTime(locale, appeal.created_at)}
+          </dd>
+          <dt>{en ? 'Appeal reason' : '申诉理由'}</dt>
+          <dd>{appeal.reason}</dd>
+          {appeal.reviewed_at && (
+            <>
+              <dt>{en ? 'Reviewed by' : '处理人'}</dt>
+              <dd>
+                {appeal.reviewer_id} / {formatDateTime(locale, appeal.reviewed_at)}
+              </dd>
+              <dt>{en ? 'Review decision' : '申诉结论'}</dt>
+              <dd>{appeal.result}</dd>
+            </>
+          )}
         </>
       )}
     </dl>
   );
+  if (appeal?.status === 'pending')
+    return (
+      <Editor
+        title={en ? 'Review appeal' : '处理申诉'}
+        close={close}
+        done={reload}
+        submit={en ? 'Submit decision' : '提交处理结果'}
+        message={en ? 'Appeal reviewed' : '申诉已处理'}
+        save={(data) =>
+          requestData(path + '/appeal', {
+            method: 'PATCH',
+            body: { status: value(data, 'status'), result: value(data, 'result') },
+          })
+        }
+      >
+        {details}
+        <fieldset className="wide report-decision">
+          <legend>{en ? 'Review decision' : '申诉结果'}</legend>
+          <label>
+            <input type="radio" name="status" value="accepted" required />
+            {en ? 'Accept appeal' : '受理申诉'}
+          </label>
+          <label>
+            <input type="radio" name="status" value="rejected" required />
+            {en ? 'Reject appeal' : '驳回申诉'}
+          </label>
+        </fieldset>
+        <Field
+          wide
+          label={en ? 'Reason shown to the owner' : '处理理由（分享者可见）'}
+          name="result"
+        >
+          <textarea required rows={3} maxLength={1000} name="result" />
+        </Field>
+      </Editor>
+    );
   if (item.status !== 'pending')
     return (
-      <Modal title="举报详情" close={close}>
+      <Modal title={en ? 'Report details' : '举报详情'} close={close}>
         {details}
       </Modal>
     );
+  const decisionLabel = en ? 'Decision' : '处理结果';
   return (
     <Editor
-      title="处理举报"
+      title={en ? 'Review report' : '处理举报'}
       close={close}
-      submit={status === 'revoked' ? '确认撤销分享并结案' : '提交处理结果'}
+      submit={
+        status === 'revoked'
+          ? en
+            ? 'Revoke link and close'
+            : '确认撤销分享并结案'
+          : en
+            ? 'Submit decision'
+            : '提交处理结果'
+      }
       danger={status === 'revoked'}
       done={reload}
-      message="举报已处理"
+      message={en ? 'Report reviewed' : '举报已处理'}
       save={(data) =>
-        requestData(base + '/' + item.id, {
+        requestData(path, {
           method: 'PATCH',
-          body: { status, resolution: value(data, 'resolution') },
+          body: {
+            status,
+            resolution: value(data, 'resolution'),
+            owner_message: value(data, 'owner_message'),
+          },
         })
       }
     >
       {details}
-      <label className="adm-field wide">
-        处理结果
-        <Picker label="处理结果" value={status} onChange={change} options={decisions} />
-      </label>
-      <label className="adm-field wide">
-        处理意见
+      <Field wide name="status" label={decisionLabel}>
+        <Picker
+          label={decisionLabel}
+          value={status}
+          onChange={change}
+          options={
+            en
+              ? {
+                  resolved: 'Resolved',
+                  dismissed: 'Dismiss report',
+                  revoked: 'Revoke link and close',
+                }
+              : { resolved: '已处理', dismissed: '驳回举报', revoked: '撤销分享并结案' }
+          }
+        />
+      </Field>
+      <Field
+        wide
+        name="resolution"
+        label={en ? 'Internal notes (admins only)' : '处理意见（仅管理员可见）'}
+      >
         <textarea required rows={3} maxLength={1000} name="resolution" />
-      </label>
+      </Field>
+      {status !== 'dismissed' && (
+        <Field
+          wide
+          name="owner_message"
+          label={en ? 'Decision shown to the owner' : '给分享者的结论'}
+        >
+          <textarea
+            required
+            rows={3}
+            maxLength={1000}
+            name="owner_message"
+            onChange={({ currentTarget }) =>
+              currentTarget.setCustomValidity(
+                currentTarget.value.trim()
+                  ? ''
+                  : en
+                    ? 'Enter a decision for the owner.'
+                    : '请填写给分享者的结论',
+              )
+            }
+          />
+        </Field>
+      )}
     </Editor>
   );
 }

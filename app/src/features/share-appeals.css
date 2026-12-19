@@ -1,0 +1,26 @@
+.share-appeals .appeal-history {
+  display: grid;
+  gap: 4px;
+  padding: 14px;
+  background: var(--md-surface-sheet);
+  border-radius: var(--md-radius-inner);
+}
+
+.appeal-history dt {
+  font-size: 12px;
+  color: var(--md-on-surface-variant);
+}
+
+.appeal-history dd {
+  white-space: pre-wrap;
+}
+
+.appeal-history dd + dt {
+  margin-top: 8px;
+}
+
+@media (max-width: 600px) {
+  .mp-panel.share-appeals {
+    padding: 14px;
+  }
+}
