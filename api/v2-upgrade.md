@@ -54,6 +54,12 @@
 - `POST /files/archive` 传 `{node_ids,filename?}`，直接读取 ZIP 流。`PUT /files/{id}/content` 传 `{content}`，可带 `If-Match` 版本号或 ETag，返回新版 Node；JSON 请求体上限 2 MiB。
 - `GET/POST /files/{id}/direct-links`、`DELETE /direct-links/{id}`。可传 `{max_downloads?,expires_at?}`，0 为不限次数。返回 `id,node_id,url,downloads,max_downloads,expires_at,created_at`。公开根路径 `GET /d/{token}/{filename...}` 支持 Range（206），每次成功 GET 计一次，HEAD 不计，失效返回 404。
 
+## 分类与个人偏好
+
+- `GET /categories` 返回分类 ID、名称和可见项目数量。`POST /categories`、`PATCH /categories/{id}` 使用 `{name}`；`DELETE /categories/{id}` 只删除分类及其关联。
+- `PATCH /categories/{id}/items` 传 `{node_ids,action}`，每次 1 至 100 项，动作取 `add` 或 `remove`。跨目录查看用 `GET /browse?scope=all&category_id=…`，`page.category_ids` 按本页节点 ID 索引。
+- `PATCH /auth/me` 在 `preferences` 下按键保存 `default_view,default_sort,default_direction,page_size,show_details,upload_slots,minimize_uploads,share_days,share_code,share_preview,share_download`。每页可选 25、50、100 项，同时上传 1 至 3 个文件，分享期限为 1、7、30 天或 0（永久）。
+
 ## 浏览、写入与历史版本
 
 - `GET /browse` 按目录、搜索条件、排序和签名游标取页，支持定位单项。筛选条件变更后清空游标。`GET /files/{id}/policy` 读取策略来源，`PUT` 传 `{"policy_id":""}` 恢复继承。未手动指定策略时，写入依次尝试可用的最近目录首选、组内加权分配或组默认。

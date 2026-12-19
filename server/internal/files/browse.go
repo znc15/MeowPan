@@ -28,6 +28,7 @@ type browsePage struct {
 	Previous    *string                 `json:"prev_cursor"`
 	Parents     map[string]browseFolder `json:"parents"`
 	ChildCounts map[string]int64        `json:"child_counts"`
+	CategoryIDs map[string][]string     `json:"category_ids"`
 	Tags        []string                `json:"tags"`
 }
 
@@ -113,7 +114,7 @@ func (s *Service) browseFilters(q url.Values, search, tag, typ, media string) ([
 func (s *Service) writeBrowsePage(w http.ResponseWriter, r *http.Request, uid, parent, scope, binding string, offset, limit int, nodes []domain.NodeDTO, meta domain.PageMeta) {
 	page := browsePage{
 		PageMeta: meta, Offset: offset, Parents: map[string]browseFolder{},
-		ChildCounts: map[string]int64{}, Tags: []string{},
+		ChildCounts: map[string]int64{}, CategoryIDs: map[string][]string{}, Tags: []string{},
 	}
 	if offset > 0 {
 		current := httpwrap.EncodeCursor(s.cursorSecret(), uid, binding, offset)
@@ -145,6 +146,12 @@ func (s *Service) writeBrowsePage(w http.ResponseWriter, r *http.Request, uid, p
 	if len(page.ChildCounts) > 0 {
 		if err := s.browseCounts(ctx, uid, page.ChildCounts); err != nil {
 			httpwrap.WriteError(w, r, browseError("统计目录失败"))
+			return
+		}
+	}
+	if len(nodes) > 0 {
+		if err := s.browseCategories(ctx, uid, nodes, page.CategoryIDs); err != nil {
+			httpwrap.WriteError(w, r, browseError("读取分类失败"))
 			return
 		}
 	}

@@ -711,7 +711,19 @@ func validPreference(key string, v any) bool {
 		return text == "dark" || text == "light" || text == "system"
 	case "seed", "shape", "density", "locale":
 		return isString && strings.TrimSpace(text) != "" && len(text) <= 64
-	case "rail_mode", "compact":
+	case "default_view":
+		return text == "grid" || text == "list"
+	case "default_sort":
+		return text == "name" || text == "updatedAt" || text == "size"
+	case "default_direction":
+		return text == "asc" || text == "desc"
+	case "page_size":
+		return v == 25.0 || v == 50.0 || v == 100.0
+	case "upload_slots":
+		return v == 1.0 || v == 2.0 || v == 3.0
+	case "share_days":
+		return v == 0.0 || v == 1.0 || v == 7.0 || v == 30.0
+	case "rail_mode", "compact", "show_details", "minimize_uploads", "share_code", "share_preview", "share_download":
 		_, ok := v.(bool)
 		return ok
 	case "notifications":

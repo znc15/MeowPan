@@ -87,6 +87,7 @@ func (s *Service) handleListFiles(w http.ResponseWriter, r *http.Request) {
 
 	where := []string{"n.owner_id = ?", "n.deleted_at IS NULL"}
 	args := []any{p.UserID}
+	var categoryID string
 	if scope == "folder" {
 		where = append(where, "n.parent_id = ?")
 		args = append(args, parentID)
@@ -99,6 +100,19 @@ func (s *Service) handleListFiles(w http.ResponseWriter, r *http.Request) {
 		}
 		where = append(where, extra...)
 		args = append(args, values...)
+		if id := strings.TrimSpace(q.Get("category_id")); id != "" {
+			err := s.database.QueryRow(r.Context(), ownedCategory, id, p.UserID).Scan(&categoryID)
+			if err == sql.ErrNoRows {
+				httpwrap.WriteError(w, r, errNotFound())
+				return
+			}
+			if err != nil {
+				httpwrap.WriteError(w, r, browseError("查询分类失败"))
+				return
+			}
+			where = append(where, "n.id IN (SELECT node_id FROM file_category_items WHERE category_id = ?)")
+			args = append(args, categoryID)
+		}
 	} else {
 		if searchQ != "" {
 			where = append(where, "LOWER(n.display_name) LIKE ?")
@@ -147,6 +161,9 @@ func (s *Service) handleListFiles(w http.ResponseWriter, r *http.Request) {
 	}
 	if browse {
 		binding = append(binding, "browse", q.Get("category"), q.Get("name"), q.Get("doc_type"))
+		if categoryID != "" {
+			binding = append(binding, categoryID)
+		}
 	}
 	scopeHash := httpwrap.HashScope(binding...)
 	offset, apiErr := httpwrap.DecodeCursor(s.cursorSecret(), strings.TrimSpace(q.Get("cursor")), p.UserID, scopeHash)

@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/meowpan/server/internal/domain"
 	"github.com/meowpan/server/internal/jobs"
 	"github.com/meowpan/server/internal/storage"
+	"github.com/meowpan/server/migrations"
 )
 
 func (e *adminEnv) call(method, path, body string, code int, out any) {
@@ -253,7 +255,11 @@ func TestPolicyDriversProbeSettingsAndReseed(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.checkInt(1, "SELECT COUNT(*) FROM storage_policies WHERE is_default=1 AND id=?", policies[1].ID)
-	e.checkInt(15, "SELECT COUNT(*) FROM schema_migrations")
+	versions, err := fs.Glob(migrations.FS, "sqlite/*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.checkInt(len(versions), "SELECT COUNT(*) FROM schema_migrations")
 	e.checkInt(0, "SELECT COUNT(*) FROM storage_policies WHERE id='pol-s3'")
 	e.checkInt(1, "SELECT COUNT(*) FROM system_settings WHERE key='site_name' AND updated_by='usr-admin'")
 }
