@@ -433,6 +433,48 @@ func shareURL(cfg *config.Config, token string) string {
 	return base + "/s/" + token
 }
 
+func (s *Service) visibleDerived(ctx context.Context, uid, id string, st db.SiteSettings) (bool, *domain.APIError) {
+	sh, ae := s.loadOwnedShare(ctx, uid, id)
+	if ae != nil {
+		return false, ae
+	}
+	sc, ae := openShare(ctx, s.database, sh, st)
+	if ae != nil && ae.HTTPStatus >= 500 {
+		return false, ae
+	}
+	return ae == nil && sc.Root.visible(), nil
+}
+
+// CountVisible matches the owner's list, including revoked records. Only
+// non-revoked delegated links need a live check of the source permissions.
+func (s *Service) CountVisible(ctx context.Context, uid string) (int, error) {
+	var count int
+	err := s.database.QueryRow(ctx, `SELECT COUNT(*) FROM shares
+		WHERE owner_id=? AND (source_share_id IS NULL OR revoked_at IS NOT NULL)`, uid).Scan(&count)
+	if err != nil {
+		return 0, err
+	}
+	links, err := db.Project(ctx, s.database, `SELECT id FROM shares
+		WHERE owner_id=? AND source_share_id IS NOT NULL AND revoked_at IS NULL`, uid)
+	if err != nil || len(links) == 0 {
+		return count, err
+	}
+	st, err := db.Settings(ctx, s.database, s.cfg)
+	if err != nil {
+		return 0, err
+	}
+	for _, link := range links {
+		visible, ae := s.visibleDerived(ctx, uid, link["id"].(string), st)
+		if ae != nil {
+			return 0, ae
+		}
+		if visible {
+			count++
+		}
+	}
+	return count, nil
+}
+
 func (s *Service) handleListShares(w http.ResponseWriter, r *http.Request) {
 	p := domain.PrincipalFromContext(r.Context())
 	if p == nil {
@@ -506,17 +548,12 @@ func (s *Service) handleListShares(w http.ResponseWriter, r *http.Request) {
 		hidden := map[string]bool{}
 		for _, i := range derived {
 			dto := &items[i]
-			sh, ae := s.loadOwnedShare(r.Context(), p.UserID, dto.ID)
+			visible, ae := s.visibleDerived(r.Context(), p.UserID, dto.ID, st)
 			if ae != nil {
 				httpwrap.WriteError(w, r, ae)
 				return
 			}
-			sc, ae := openShare(r.Context(), s.database, sh, st)
-			if ae != nil && ae.HTTPStatus >= 500 {
-				httpwrap.WriteError(w, r, ae)
-				return
-			}
-			if ae != nil || !sc.Root.visible() {
+			if !visible {
 				dto.NodeName = "原授权已失效"
 				dto.SizeBytes = "0"
 				dto.PolicyName = ""

@@ -174,11 +174,16 @@ func BuildApp(ctx context.Context, cfg *config.Config, openapiPath string) (*Ser
 			features.PublicShareEnabled = features.PublicShareEnabled && share == 1
 			features.OfflineEnabled = features.OfflineEnabled && offline == 1
 		}
-		var userCount int
-		_ = database.QueryRow(r.Context(), `SELECT COUNT(*) FROM users`).Scan(&userCount)
+		var needsSetup bool
+		if uid == "" {
+			if err := database.QueryRow(r.Context(), `SELECT NOT EXISTS(SELECT 1 FROM users)`).Scan(&needsSetup); err != nil {
+				httpwrap.WriteError(w, r, nil)
+				return
+			}
+		}
 		resp := map[string]any{
 			"brand": st.SiteName, "site_subtitle": st.SiteSubtitle, "site_announcement": st.SiteAnnouncement,
-			"needs_setup":     userCount == 0,
+			"needs_setup":     needsSetup,
 			"web_mode":        cfg.WebMode,
 			"features":        features,
 			"oauth_providers": providers,
@@ -198,6 +203,20 @@ func BuildApp(ctx context.Context, cfg *config.Config, openapiPath string) (*Ser
 			}
 		}
 		httpwrap.WriteJSON(w, r, http.StatusOK, resp)
+	})))
+
+	// Keep collection counts independent of the authentication critical path.
+	mux.Handle("GET /api/v1/workspace/counts", authSvc.RequireAuth(httpwrap.Endpoint(http.StatusOK, func(r *http.Request) (any, error) {
+		uid := domain.PrincipalFromContext(r.Context()).UserID
+		links, err := sharesSvc.CountVisible(r.Context(), uid)
+		if err != nil {
+			return nil, err
+		}
+		roots, err := trashSvc.CountRoots(r.Context(), uid)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]int{"shares": links, "trash": roots}, nil
 	})))
 
 	// Register all domain routes

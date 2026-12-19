@@ -105,6 +105,17 @@ func TestInheritedAccessAndReshare(t *testing.T) {
 	expect(t, h.do("PUT", path+"/content?node_id=report&auth_version=2", "usr-b", "edited", map[string]string{"If-Match": "2"}), 200)
 	expect(t, h.do("PUT", path+"/content?parent_id=team&name=upload.txt&auth_version=2", "usr-b", "uploaded", headers), 200)
 	resp := expect(t, h.do("POST", path+"/reshare?node_id=team&auth_version=2", "usr-b", "", headers), 201)
+	checkCount := func(want int) {
+		t.Helper()
+		ctx := domain.ContextWithPrincipal(t.Context(), &domain.Principal{UserID: "usr-b"})
+		svc := NewService(h.db, h.cfg, &fakeAuth{}, &fakeRegistry{driver: h.driver})
+		count, err := svc.CountVisible(ctx, "usr-b")
+		list := decodeData[[]any](t, expect(t, h.do("GET", "/api/v1/shares", "usr-b", ""), 200))
+		if err != nil || count != want || count != len(list) {
+			t.Fatalf("visible shares: count=%d list=%d want=%d err=%v", count, len(list), want, err)
+		}
+	}
+	checkCount(1)
 	url := decodeData[struct{ URL string }](t, resp).URL
 	sub := "/api/v1/public/shares/" + strings.TrimPrefix(url, "/s/")
 	expect(t, h.do("GET", sub+"/download?node_id=report", "", ""), 403)
@@ -114,6 +125,7 @@ func TestInheritedAccessAndReshare(t *testing.T) {
 	expect(t, h.do("DELETE", sub+"/nodes/team?auth_version=1", "usr-b", "", headers), 403)
 	execute(h, "UPDATE users SET group_id='grp-admin' WHERE id='usr-b'")
 	expect(t, h.do("GET", sub, "", ""), 403)
+	checkCount(0)
 	execute(h, "UPDATE users SET group_id='grp-user' WHERE id='usr-b'")
 	expect(t, access(h, sh.ID, 2, false, 0, groupRule), 204)
 	expect(t, h.do("GET", sub, "", ""), 404)

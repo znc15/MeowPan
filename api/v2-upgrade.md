@@ -24,6 +24,10 @@
 - `GET/PUT /admin/settings/registration-domains` 管理注册域名与邮件服务。启用过滤后，密码注册先调用 `POST /auth/registration-code` 验证邮箱。域名按完整名称匹配，拒绝优先。
 - `GET/PATCH /admin/settings`：`offline_enabled,billing_enabled,download_enabled` 默认开启；`offline_max_size_bytes` 默认 `"5368709120"`。`aria2_enabled,aria2_rpc_url,aria2_rpc_secret` 配置 RPC，URL 不带账号或查询串；只返回 `aria2_secret_configured`，空密钥保留。
 
+## 侧栏计数
+
+登录后调用 `GET /workspace/counts`，返回 `data.shares` 和 `data.trash`。前者与“我的分享”列表一致，包括已撤销的记录，并按当前授权过滤再分享。后者按回收站顶层项目计数。打开对应页面后再取明细，文件列表和身份验证无需等待这两份列表。
+
 ## 翻页
 
 - `GET /jobs?page=2&limit=10&filter=completed` 按状态翻页。`items` 为本页任务，`total` 为筛选后的总数，`counts` 包含 `all,active,completed,failed` 四组计数。

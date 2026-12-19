@@ -259,15 +259,47 @@ func TestWiredFullStackCoreJourney(t *testing.T) {
 		t.Fatalf("revoked share download expected 404, got %d", resp.StatusCode)
 	}
 
+	counts := func(c *http.Client, trash, shares int) {
+		t.Helper()
+		resp, body := doJSON(t, c, "GET", ts.URL+"/api/v1/workspace/counts", "", nil)
+		var got struct{ Data map[string]int }
+		if resp.StatusCode != 200 || json.Unmarshal(body, &got) != nil || len(got.Data) != 2 || got.Data["shares"] != shares || got.Data["trash"] != trash {
+			t.Fatalf("workspace counts: status=%d counts=%v", resp.StatusCode, got.Data)
+		}
+	}
+	if resp, _ := doJSON(t, ts.Client(), "GET", ts.URL+"/api/v1/workspace/counts", "", nil); resp.StatusCode != 401 {
+		t.Fatalf("anonymous counts: %d", resp.StatusCode)
+	}
+	counts(clientA, 0, 1)
 	// 7. Trash -> Restore -> Purge releases quota
 	resp, _ = doJSON(t, clientA, http.MethodDelete, ts.URL+"/api/v1/files/"+fileID, csrfA, nil)
 	if resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("trash file expected 204, got %d", resp.StatusCode)
 	}
+	counts(clientA, 1, 1)
+	counts(clientB, 0, 0)
+	// Rows trashed before root IDs were recorded must also appear in profile stats.
+	if _, err := app.DB.Exec(ctx, "UPDATE nodes SET deleted_root_id='' WHERE id=?", fileID); err != nil {
+		t.Fatal(err)
+	}
+	counts(clientA, 1, 1)
+	resp, body = doJSON(t, clientA, http.MethodGet, ts.URL+"/api/v1/auth/me/stats", "", nil)
+	var stats struct {
+		Data struct {
+			Trash int `json:"trash_count"`
+		}
+	}
+	if resp.StatusCode != http.StatusOK || json.Unmarshal(body, &stats) != nil || stats.Data.Trash != 1 {
+		t.Fatalf("profile trash count: status=%d count=%d", resp.StatusCode, stats.Data.Trash)
+	}
+	if _, err := app.DB.Exec(ctx, "UPDATE nodes SET deleted_root_id=id WHERE id=?", fileID); err != nil {
+		t.Fatal(err)
+	}
 	resp, _ = doJSON(t, clientA, http.MethodPost, ts.URL+"/api/v1/trash/"+fileID+"/restore", csrfA, map[string]any{})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("restore file expected 200, got %d", resp.StatusCode)
 	}
+	counts(clientA, 0, 1)
 	// Revoked share stays revoked after restore
 	resp, _ = doJSON(t, guest, http.MethodGet, ts.URL+"/api/v1/public/shares/"+shareEnv.Data.Token, "", nil)
 	if resp.StatusCode != http.StatusNotFound {
