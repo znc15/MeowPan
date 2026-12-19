@@ -353,20 +353,21 @@ func DecodeJSON(r *http.Request, dst any) *domain.APIError {
 
 // CursorPayload holds signed pagination state bound to user, scope, sort, and filters per Section 4.3.
 type CursorPayload struct {
-	UserID    string `json:"u"`
-	ScopeHash string `json:"s"`
-	Offset    int    `json:"o"`
-	ExpiresAt int64  `json:"e"`
+	UserID     string `json:"u"`
+	ScopeHash  string `json:"s"`
+	Offset     int    `json:"o"`
+	BeforeTime string `json:"t,omitempty"`
+	BeforeID   string `json:"i,omitempty"`
+	ExpiresAt  int64  `json:"e"`
 }
 
 // EncodeCursor signs and encodes a pagination cursor valid for 30 minutes.
 func EncodeCursor(secret []byte, userID, scopeHash string, offset int) string {
-	payload := CursorPayload{
-		UserID:    userID,
-		ScopeHash: scopeHash,
-		Offset:    offset,
-		ExpiresAt: time.Now().UTC().Add(30 * time.Minute).Unix(),
-	}
+	return EncodePosition(secret, CursorPayload{UserID: userID, ScopeHash: scopeHash, Offset: offset})
+}
+
+func EncodePosition(secret []byte, payload CursorPayload) string {
+	payload.ExpiresAt = time.Now().UTC().Add(30 * time.Minute).Unix()
 	raw, _ := json.Marshal(payload)
 	mac := hmac.New(sha256.New, secret)
 	mac.Write(raw)
@@ -376,31 +377,36 @@ func EncodeCursor(secret []byte, userID, scopeHash string, offset int) string {
 
 // DecodeCursor verifies signature, expiry, user, and scope binding.
 func DecodeCursor(secret []byte, token, userID, scopeHash string) (int, *domain.APIError) {
+	pos, err := DecodePosition(secret, token, userID, scopeHash)
+	return pos.Offset, err
+}
+
+func DecodePosition(secret []byte, token, userID, scopeHash string) (CursorPayload, *domain.APIError) {
 	if strings.TrimSpace(token) == "" {
-		return 0, nil
+		return CursorPayload{}, nil
 	}
 	parts := strings.Split(token, ".")
 	if len(parts) != 2 {
-		return 0, domain.NewAPIError(http.StatusBadRequest, domain.CodeCursorExpired, "分页游标无效或已过期，请刷新列表", false)
+		return CursorPayload{}, domain.NewAPIError(http.StatusBadRequest, domain.CodeCursorExpired, "分页游标无效或已过期，请刷新列表", false)
 	}
 	raw, err1 := base64.RawURLEncoding.DecodeString(parts[0])
 	sig, err2 := base64.RawURLEncoding.DecodeString(parts[1])
 	if err1 != nil || err2 != nil {
-		return 0, domain.NewAPIError(http.StatusBadRequest, domain.CodeCursorExpired, "分页游标无效或已过期，请刷新列表", false)
+		return CursorPayload{}, domain.NewAPIError(http.StatusBadRequest, domain.CodeCursorExpired, "分页游标无效或已过期，请刷新列表", false)
 	}
 	mac := hmac.New(sha256.New, secret)
 	mac.Write(raw)
 	if !hmac.Equal(sig, mac.Sum(nil)) {
-		return 0, domain.NewAPIError(http.StatusBadRequest, domain.CodeCursorExpired, "分页游标签名无效，请刷新列表", false)
+		return CursorPayload{}, domain.NewAPIError(http.StatusBadRequest, domain.CodeCursorExpired, "分页游标签名无效，请刷新列表", false)
 	}
 	var payload CursorPayload
 	if err := json.Unmarshal(raw, &payload); err != nil {
-		return 0, domain.NewAPIError(http.StatusBadRequest, domain.CodeCursorExpired, "分页游标解析失败，请刷新列表", false)
+		return CursorPayload{}, domain.NewAPIError(http.StatusBadRequest, domain.CodeCursorExpired, "分页游标解析失败，请刷新列表", false)
 	}
 	if time.Now().UTC().Unix() > payload.ExpiresAt || payload.UserID != userID || payload.ScopeHash != scopeHash || payload.Offset < 0 {
-		return 0, domain.NewAPIError(http.StatusBadRequest, domain.CodeCursorExpired, "分页游标已过期或筛选条件已变更，请重新加载", false)
+		return CursorPayload{}, domain.NewAPIError(http.StatusBadRequest, domain.CodeCursorExpired, "分页游标已过期或筛选条件已变更，请重新加载", false)
 	}
-	return payload.Offset, nil
+	return payload, nil
 }
 
 // HashScope deterministically hashes structured query filter/sort parameters for cursor binding (P2-03).

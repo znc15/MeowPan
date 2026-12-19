@@ -328,7 +328,7 @@ func (s *Service) handleAuditLogs(w http.ResponseWriter, r *http.Request) {
 	if s.cfg != nil {
 		secret = s.cfg.CursorSecret
 	}
-	offset, apiErr := httpwrap.DecodeCursor(secret, qp.Get("cursor"), principal.UserID, scopeHash)
+	pos, apiErr := httpwrap.DecodePosition(secret, qp.Get("cursor"), principal.UserID, scopeHash)
 	if apiErr != nil {
 		httpwrap.WriteError(w, r, apiErr)
 		return
@@ -352,17 +352,24 @@ func (s *Service) handleAuditLogs(w http.ResponseWriter, r *http.Request) {
 		where = append(where, "request_id = ?")
 		args = append(args, requestID)
 	}
+	// Reading this endpoint adds an audit event. Resume below the last row
+	// rather than shifting the next page whenever new events arrive.
+	if pos.BeforeID != "" {
+		where = append(where, "(occurred_at, id) < (?, ?)")
+		args = append(args, pos.BeforeTime, pos.BeforeID)
+	}
 	// Widen SQL lower bound then filter exact timestamp in Go (RFC3339Nano lexical variance).
 	where = append(where, "occurred_at >= ?")
 	args = append(args, since.Add(-2*time.Second).Format(time.RFC3339Nano))
-	query := `SELECT id, occurred_at, level, service, storage_backend, action, actor_id, actor_role, target_type, target_id, request_id, trace_id, error_code, duration_ms, details_json FROM audit_logs WHERE ` + strings.Join(where, " AND ") + ` ORDER BY occurred_at DESC, id DESC LIMIT 5000`
+	query := `SELECT id, occurred_at, level, service, storage_backend, action, actor_id, actor_role, target_type, target_id, request_id, trace_id, error_code, duration_ms, details_json FROM audit_logs WHERE ` + strings.Join(where, " AND ") + ` ORDER BY occurred_at DESC, id DESC LIMIT ? OFFSET ?`
+	args = append(args, limit+1, pos.Offset)
 	rows, err := s.db.Query(r.Context(), query, args...)
 	if err != nil {
 		httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "读取审计日志失败", true))
 		return
 	}
 	defer rows.Close()
-	filtered := make([]domain.AuditEventDTO, 0)
+	items := make([]domain.AuditEventDTO, 0, limit+1)
 	for rows.Next() {
 		var ev domain.AuditEventDTO
 		var detailsJSON string
@@ -380,30 +387,21 @@ func (s *Service) handleAuditLogs(w http.ResponseWriter, r *http.Request) {
 		if !ok || occ.Before(since) {
 			continue
 		}
-		filtered = append(filtered, ev)
+		items = append(items, ev)
 	}
 	if err := rows.Err(); err != nil {
 		httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "读取审计日志失败", true))
 		return
 	}
 
-	items := make([]domain.AuditEventDTO, 0)
-	hasMore := false
-	nextOffset := 0
-	if offset < len(filtered) {
-		end := offset + limit
-		if end > len(filtered) {
-			end = len(filtered)
-		}
-		items = filtered[offset:end]
-		if end < len(filtered) {
-			hasMore = true
-			nextOffset = end
-		}
-	}
-	page := domain.PageMeta{HasMore: hasMore}
-	if hasMore {
-		cursor := httpwrap.EncodeCursor(secret, principal.UserID, scopeHash, nextOffset)
+	page := domain.PageMeta{HasMore: len(items) > limit}
+	if page.HasMore {
+		items = items[:limit]
+		last := items[limit-1]
+		cursor := httpwrap.EncodePosition(secret, httpwrap.CursorPayload{
+			UserID: principal.UserID, ScopeHash: scopeHash,
+			BeforeTime: last.OccurredAt, BeforeID: last.ID,
+		})
 		page.NextCursor = &cursor
 	}
 

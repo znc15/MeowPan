@@ -454,6 +454,42 @@ func TestAdminGroupsList(t *testing.T) {
 	}
 }
 
+func TestAuditPageBeyondFiveThousand(t *testing.T) {
+	env := newAdminEnv(t)
+	_, err := env.db.Exec(t.Context(), `WITH RECURSIVE seq(i) AS (
+		SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<5001
+	) INSERT INTO audit_logs(id,occurred_at,action)
+	SELECT printf('batch-%05d',i),?, 'file.upload' FROM seq`, time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cursor := ""
+	seen := map[string]bool{}
+	for i := 0; i < 52; i++ {
+		r := env.do("GET", "/api/v1/admin/audit-logs?limit=100&cursor="+url.QueryEscape(cursor), nil, "usr-admin", domain.RoleAdmin)
+		var out struct {
+			Data []domain.AuditEventDTO `json:"data"`
+			Page domain.PageMeta        `json:"page"`
+		}
+		if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &out) != nil {
+			t.Fatal("invalid page", i, r.Code)
+		}
+		for _, ev := range out.Data {
+			if seen[ev.ID] || ev.Action == "audit.read" {
+				t.Fatal("page drift", i, ev.ID)
+			}
+			seen[ev.ID] = true
+		}
+		if out.Page.NextCursor == nil {
+			break
+		}
+		cursor = *out.Page.NextCursor
+	}
+	if len(seen) != 5001 || !seen["batch-00001"] {
+		t.Fatal("incomplete audit history", len(seen))
+	}
+}
+
 func TestAdminAuditLogsFiltersCursorAndAccessAudited(t *testing.T) {
 	env := newAdminEnv(t)
 	now := time.Now().UTC()
