@@ -230,23 +230,23 @@ func (r *Runner) handleRetryJob(w http.ResponseWriter, req *http.Request) {
 		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusConflict, domain.CodeVersionConflict, "当前任务状态不可重试", false))
 		return
 	}
-	nowStr := domain.NowUTC()
-	res, err := r.db.Exec(req.Context(), `
-		UPDATE jobs SET status = 'queued', stage = 'queued', attempt = CASE WHEN kind='offline_download' THEN attempt ELSE 0 END, progress = 0,
-			lease_until = NULL, error_code = '', error_message = '', updated_at = ?
-		WHERE id = ? AND status = ?
-	`, nowStr, job.ID, job.Status)
-	if err != nil {
-		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "重试任务失败", true))
-		return
-	}
-	if n, _ := res.RowsAffected(); n != 1 {
+	// Return the requeue transition even if a worker claims the job as soon
+	// as the transaction commits.
+	var updated *jobRow
+	err = r.db.WithTx(req.Context(), func(tx *db.Tx) error {
+		var scanErr error
+		updated, scanErr = scanJob(tx.QueryRow(req.Context(), `
+			UPDATE jobs SET status = 'queued', stage = 'queued', attempt = CASE WHEN kind='offline_download' THEN attempt ELSE 0 END, progress = 0,
+				lease_until = NULL, error_code = '', error_message = '', updated_at = ?
+			WHERE id = ? AND status = ? RETURNING `+jobColumns, domain.NowUTC(), job.ID, job.Status))
+		return scanErr
+	})
+	if err == sql.ErrNoRows {
 		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusConflict, domain.CodeVersionConflict, "任务状态已变更，请刷新后重试", false))
 		return
 	}
-	updated, err := r.loadJobRow(req.Context(), job.ID)
 	if err != nil {
-		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "读取任务失败", true))
+		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "重试任务失败", true))
 		return
 	}
 	r.broadcastJob(req.Context(), job.ID)
