@@ -361,7 +361,18 @@ export interface FileDetailDTO extends RecordPage {
   activities: AuditEventDTO[];
 }
 
+export interface ShareCollectionDTO {
+  parents?: Record<string, { parent_id: string; name: string }>;
+  collection_name: string;
+  auth_version: number;
+  allow_preview: boolean;
+  allow_download: boolean;
+  items: NodeDTO[];
+}
+
 export interface ShareDTO {
+  is_collection?: boolean;
+  item_count?: number;
   id: string;
   node_id: string;
   node_name: string;
@@ -383,6 +394,8 @@ export interface ShareDTO {
 }
 
 export interface PublicShareDTO {
+  is_collection?: boolean;
+  item_count?: number;
   share_id: string;
   locked: boolean;
   owner_name: string;
@@ -586,6 +599,8 @@ export interface AdminShare
       ShareDTO,
       | 'id'
       | 'node_id'
+      | 'is_collection'
+      | 'item_count'
       | 'node_name'
       | 'node_kind'
       | 'has_password'
@@ -1252,8 +1267,25 @@ export const api = {
     list() {
       return requestData<ShareDTO[]>('/api/v1/shares');
     },
+    collection(id: string, signal?: AbortSignal) {
+      return requestData<ShareCollectionDTO>(
+        `/api/v1/shares/${encodeURIComponent(id)}/collection`,
+        { signal },
+      );
+    },
+    updateCollection(
+      id: string,
+      body: Omit<ShareCollectionDTO, 'items' | 'parents'> & { node_ids: string[] },
+    ) {
+      return requestData<ShareCollectionDTO>(
+        `/api/v1/shares/${encodeURIComponent(id)}/collection`,
+        { method: 'PUT', body },
+      );
+    },
     create(body: {
-      node_id: string;
+      node_id?: string;
+      node_ids?: string[];
+      collection_name?: string;
       password?: string;
       auto_password?: boolean;
       expires_in_days?: number;
@@ -1289,6 +1321,21 @@ export const api = {
       return requestData<NodeDTO[]>(
         `/api/v1/public/shares/${encodeURIComponent(token)}/children${q}`,
       );
+    },
+    collectionPage(token: string, parentId: string, page: number, q: string, signal?: AbortSignal) {
+      const params = new URLSearchParams({
+        parent_id: parentId,
+        page: String(page),
+        limit: '10',
+        q,
+      });
+      return requestData<AdminPage<NodeDTO>>(
+        `/api/v1/public/shares/${encodeURIComponent(token)}/children?${params}`,
+        { signal },
+      );
+    },
+    publicArchiveUrl(token: string) {
+      return apiUrl(`/api/v1/public/shares/${encodeURIComponent(token)}/archive`);
     },
     publicDownloadUrl(token: string, nodeId?: string) {
       const q = nodeId ? `?node_id=${encodeURIComponent(nodeId)}` : '';

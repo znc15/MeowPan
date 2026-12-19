@@ -114,7 +114,7 @@ export async function findChildFolder(
   return data[0] ?? null;
 }
 
-export function folderPath(id: string, page: BrowsePage | null) {
+export function folderPath(id: string, page: Pick<BrowsePage, 'parents'> | null) {
   const path: Array<{ id: string; name: string }> = [];
   while (id !== 'root' && page?.parents[id]) {
     const folder = page.parents[id];

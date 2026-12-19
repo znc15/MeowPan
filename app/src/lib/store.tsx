@@ -280,6 +280,8 @@ export function mapShareDTO(s: ShareDTO): Share {
   return {
     id: s.id,
     fileId: s.node_id,
+    isCollection: s.is_collection,
+    itemCount: s.item_count,
     fileName: s.node_name,
     fileType: s.file_type,
     nodeKind: s.node_kind,
