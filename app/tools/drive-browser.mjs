@@ -77,7 +77,7 @@ export async function withTestDrive(run, { worker = false } = {}) {
     });
     page.setDefaultTimeout(9000);
     await page.goto(vite, { waitUntil: 'networkidle2' });
-    await run({ page, browser, db, vite, queries, errors, tmp });
+    await run({ page, browser, db, vite, queries, errors, tmp, apiOrigin: api });
   } finally {
     await browser?.close();
     db?.close();
