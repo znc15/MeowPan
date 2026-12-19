@@ -171,7 +171,12 @@ func (s *billingService) changeOrder(r *http.Request) (any, error) {
 		if req.Method != "" && req.Method != "manual" {
 			return nil, invalid("payment_method", "人工操作请选择线下到账")
 		}
-		target = req.Status
+		switch req.Status {
+		case "paid", "refunded", "canceled":
+			target = req.Status
+		default:
+			return nil, invalid("status", "订单操作无效")
+		}
 	}
 	var refund payments.Order
 	var channel string
@@ -188,37 +193,17 @@ func (s *billingService) changeOrder(r *http.Request) (any, error) {
 		}
 		switch {
 		case target == "canceled" && o.Status == "pending":
-			if o.Review != "" && !admin {
-				return conflict("订单正在复核")
-			}
 			if o.Until != nil && *o.Until > domain.NowUTC() {
 				return conflict("渠道正在收款，请在付款链接到期后取消")
 			}
-			return db.Changed(tx.Exec(ctx, "UPDATE orders SET status='canceled',review_by='',checkout_enc='' WHERE id=?", id))
-		case admin && target == "refunded" && o.Status == "paid" && o.Payment == "points":
-			return o.reverse(ctx, tx, o.Amount)
-		case admin && target == "paid" && o.Status == "pending" && (o.Payment == "" || o.Payment == "manual"),
-			admin && target == "refunded" && (o.Status == "paid" || o.Status == "expired" && o.Transaction != ""):
+			return db.Changed(tx.Exec(ctx, "UPDATE orders SET status='canceled',checkout_enc='' WHERE id=?", id))
+		case admin && target == "paid" && o.Status == "pending" && (o.Payment == "" || o.Payment == "manual"):
+			return o.fulfill(ctx, tx, "manual", "manual:"+o.Number)
+		case admin && target == "refunded" && (o.Status == "paid" || o.Status == "expired" && o.Transaction != ""):
 			if o.Refunded > 0 {
 				return conflict("请在支付渠道完成剩余退款")
 			}
-			if o.Review == "" {
-				return db.Changed(tx.Exec(ctx, `UPDATE orders SET review_by=?,payment_method=CASE WHEN payment_method='' THEN 'manual' ELSE payment_method END WHERE id=?`, uid, id))
-			}
-			if o.Review == uid {
-				return conflict("请另一位管理员复核")
-			}
-			var active bool
-			if e := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM users WHERE id=? AND role='admin' AND status='active')", o.Review).Scan(&active); e != nil {
-				return e
-			}
-			if !active {
-				return db.Changed(tx.Exec(ctx, "UPDATE orders SET review_by=? WHERE id=?", uid, id))
-			}
-			if target == "paid" {
-				return o.fulfill(ctx, tx, "manual", "manual:"+o.Number)
-			}
-			if o.Payment == "manual" || o.Payment == "mock" {
+			if o.Payment == "points" || o.Payment == "manual" || o.Payment == "mock" {
 				return o.reverse(ctx, tx, o.Amount)
 			}
 			if s.channels[o.Payment] == nil || o.Transaction == "" {
@@ -227,8 +212,6 @@ func (s *billingService) changeOrder(r *http.Request) (any, error) {
 			channel = o.Payment
 			refund = payments.Order{Number: o.Number, Transaction: o.Transaction, Amount: o.Amount, Name: o.Name}
 			return db.Changed(tx.Exec(ctx, "UPDATE orders SET refund_request='processing' WHERE id=?", id))
-		case admin && target == "reject" && o.Review != "" && o.Request != "processing":
-			return db.Changed(tx.Exec(ctx, "UPDATE orders SET review_by='' WHERE id=?", id))
 		}
 		return conflict("订单状态无效")
 	}
@@ -252,15 +235,7 @@ func (s *billingService) changeOrder(r *http.Request) (any, error) {
 			}
 		}
 	}
-	out, e := s.orderByID(ctx, id)
-	if e == nil && admin {
-		var review string
-		if err := s.db.QueryRow(ctx, "SELECT review_by FROM orders WHERE id=?", id).Scan(&review); err != nil {
-			return nil, err
-		}
-		out["review_by"] = review
-	}
-	return out, e
+	return s.orderByID(ctx, id)
 }
 
 func (s *billingService) notify(w http.ResponseWriter, r *http.Request) {

@@ -185,7 +185,6 @@ type order struct {
 	Refunded    int64   `json:"refunded_cents"`
 	Until       *string `json:"checkout_until"`
 	Request     string  `json:"refund_request"`
-	Review      string  `json:"review_by"`
 	Transaction string  `json:"transaction_id"`
 	ID          string  `json:"id"`
 	Number      string  `json:"order_no"`
@@ -212,9 +211,9 @@ func (s *Service) orders(r *http.Request) (any, error) {
 		f.equal(k, q.Get(k))
 	}
 	f.search(q.Get("q"), "order_no", "product_name")
-	return paginate(r.Context(), s.db, r, orderColumns+",review_by,transaction_id FROM orders", f, "created_at", map[string]string{"amount_cents": "amount_cents", "created_at": "created_at"}, func(sc scanner) (order, error) {
+	return paginate(r.Context(), s.db, r, orderColumns+",transaction_id FROM orders", f, "created_at", map[string]string{"amount_cents": "amount_cents", "created_at": "created_at"}, func(sc scanner) (order, error) {
 		var o order
-		e := sc.Scan(&o.ID, &o.Number, &o.User, &o.Type, &o.Product, &o.Name, &o.Cycle, &o.Amount, &o.Status, &o.Payment, &o.Created, &o.Paid, &o.Expires, &o.Version, &o.Refunded, &o.Until, &o.Request, &o.Review, &o.Transaction)
+		e := sc.Scan(&o.ID, &o.Number, &o.User, &o.Type, &o.Product, &o.Name, &o.Cycle, &o.Amount, &o.Status, &o.Payment, &o.Created, &o.Paid, &o.Expires, &o.Version, &o.Refunded, &o.Until, &o.Request, &o.Transaction)
 		return o, e
 	})
 }

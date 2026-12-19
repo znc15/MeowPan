@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/meowpan/server/internal/db"
 	"github.com/meowpan/server/internal/domain"
+	"github.com/meowpan/server/internal/httpwrap"
 )
 
 func account(uid string) string { return "user:" + uid }
@@ -37,11 +38,15 @@ func (s *billingService) wallet(r *http.Request) (any, error) {
 		if e != nil {
 			return e
 		}
-		entries, e := db.Project(ctx, tx, `SELECT id,source_id,reason,delta,created_at,release_at FROM point_entries WHERE account=? ORDER BY created_at DESC,id DESC LIMIT 50`, account(uid))
+		page, e := httpwrap.History(r, tx, 50, "SELECT COUNT(*) FROM point_entries WHERE account=?", account(uid))
 		if e != nil {
 			return e
 		}
-		result = map[string]any{"available": available, "frozen": frozen, "entries": entries, "channels": s.methods(true), "share_bps": s.shareBPS}
+		entries, e := db.Project(ctx, tx, `SELECT id,source_id,reason,delta,created_at,release_at FROM point_entries WHERE account=? ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?`, account(uid), page.Limit, page.Offset)
+		if e != nil {
+			return e
+		}
+		result = page.Result(map[string]any{"available": available, "frozen": frozen, "entries": entries, "channels": s.methods(true), "share_bps": s.shareBPS})
 		return nil
 	})
 	return result, err
@@ -61,18 +66,24 @@ func (s *billingService) reconcile(r *http.Request) (any, error) {
 	if e != nil {
 		return nil, e
 	}
-	discrepancies, e := db.Project(ctx, s.db, `SELECT o.id,o.order_no,o.payment_method,o.transaction_id FROM orders o
+	const discrepancyFrom = ` FROM orders o
  WHERE (o.status='expired' AND o.refund_request<>'') OR o.status IN ('paid','refunded') AND (
  (o.payment_method IN ('alipay','wechat','stripe','custom') AND NOT EXISTS(SELECT 1 FROM payment_events e WHERE e.order_id=o.id AND e.transaction_id=o.transaction_id))
  OR (o.payment_method='points' AND o.amount_cents-o.refunded_cents<>COALESCE((SELECT SUM(delta) FROM point_entries p WHERE p.account='sales' AND p.source_id=o.id),0))
  OR (o.type='points' AND o.amount_cents-o.refunded_cents<>COALESCE((SELECT SUM(delta) FROM point_entries p WHERE p.account='user:'||o.user_id AND p.source_id=o.id),0))
  OR (o.type='share' AND o.seller_points-CAST(o.seller_points*o.refunded_cents/o.amount_cents AS BIGINT)<>COALESCE((SELECT SUM(delta) FROM point_entries p WHERE p.account='user:'||o.seller_id AND p.source_id=o.id),0))
  OR (o.status='paid' AND o.type IN ('plan','pack') AND NOT EXISTS(SELECT 1 FROM billing_grants g WHERE g.source_id=o.id AND g.user_id=o.user_id)))
- ORDER BY o.created_at DESC LIMIT 100`)
+`
+	page, e := httpwrap.History(r, s.db, 100, "SELECT COUNT(*)"+discrepancyFrom)
 	if e != nil {
 		return nil, e
 	}
-	return map[string]any{"channels": s.methods(true), "groups": groups, "wallets": totals[0], "discrepancies": discrepancies, "share_bps": s.shareBPS}, nil
+	discrepancies, e := db.Project(ctx, s.db, "SELECT o.id,o.order_no,o.payment_method,o.transaction_id"+discrepancyFrom+
+		" ORDER BY o.created_at DESC, o.id DESC LIMIT ? OFFSET ?", page.Limit, page.Offset)
+	if e != nil {
+		return nil, e
+	}
+	return page.Result(map[string]any{"channels": s.methods(true), "groups": groups, "wallets": totals[0], "discrepancies": discrepancies, "share_bps": s.shareBPS}), nil
 }
 
 type settlement struct {
@@ -86,8 +97,8 @@ type settlement struct {
 func (s *billingService) lockedOrder(ctx context.Context, tx *db.Tx, id string) (*settlement, error) {
 	o := &settlement{}
 	e := tx.QueryRow(ctx, s.lock(`SELECT id,order_no,user_id,type,product_id,product_name,cycle,amount_cents,status,payment_method,transaction_id,
- quota_bytes,group_id,duration_days,refunded_cents,guest_id,seller_id,seller_points,release_at,review_by,checkout_until,checkout_enc,refund_request FROM orders WHERE id=?`), id).
-		Scan(&o.ID, &o.Number, &o.User, &o.Type, &o.Product, &o.Name, &o.Cycle, &o.Amount, &o.Status, &o.Payment, &o.Transaction, &o.item.Quota, &o.item.Group, &o.item.Days, &o.Refunded, &o.guest, &o.seller, &o.share, &o.release, &o.Review, &o.Until, &o.link, &o.Request)
+ quota_bytes,group_id,duration_days,refunded_cents,guest_id,seller_id,seller_points,release_at,checkout_until,checkout_enc,refund_request FROM orders WHERE id=?`), id).
+		Scan(&o.ID, &o.Number, &o.User, &o.Type, &o.Product, &o.Name, &o.Cycle, &o.Amount, &o.Status, &o.Payment, &o.Transaction, &o.item.Quota, &o.item.Group, &o.item.Days, &o.Refunded, &o.guest, &o.seller, &o.share, &o.release, &o.Until, &o.link, &o.Request)
 	if o.Type == "plan" {
 		o.item.ID = o.Product
 	}
@@ -142,7 +153,7 @@ func (o *settlement) fulfill(ctx context.Context, tx *db.Tx, method, reference s
 		return conflict("订单类型无效")
 	}
 	o.Status, o.Payment, o.Transaction = "paid", method, reference
-	return db.Changed(tx.Exec(ctx, `UPDATE orders SET status='paid',payment_method=?,transaction_id=?,paid_at=?,expires_at=?,release_at=?,review_by='',checkout_enc='' WHERE id=? AND status='pending'`, method, reference, domain.NowUTC(), end, o.release, o.ID))
+	return db.Changed(tx.Exec(ctx, `UPDATE orders SET status='paid',payment_method=?,transaction_id=?,paid_at=?,expires_at=?,release_at=?,checkout_enc='' WHERE id=? AND status='pending'`, method, reference, domain.NowUTC(), end, o.release, o.ID))
 }
 
 // Indivisible access and capacity grants run until the entire purchase is reversed.
@@ -193,5 +204,5 @@ func (o *settlement) reverse(ctx context.Context, tx *db.Tx, total int64) error 
 	if total == o.Amount {
 		o.Status = "refunded"
 	}
-	return db.Changed(tx.Exec(ctx, "UPDATE orders SET status=?,refunded_cents=?,review_by='',refund_request='' WHERE id=?", o.Status, total, o.ID))
+	return db.Changed(tx.Exec(ctx, "UPDATE orders SET status=?,refunded_cents=?,refund_request='' WHERE id=?", o.Status, total, o.ID))
 }

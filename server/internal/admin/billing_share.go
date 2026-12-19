@@ -17,9 +17,9 @@ import (
 const receiptCookie = "mp_share_receipt"
 
 // Unsubmitted orders follow the listing price. A reserved channel keeps
-// its snapshot until checkout expires; manual review keeps it until resolved.
+// its snapshot until checkout expires.
 func staleShareOrder(o order, price int64, now string) bool {
-	if o.Status != "pending" || o.Review != "" {
+	if o.Status != "pending" {
 		return false
 	}
 	if o.Until != nil {
@@ -100,16 +100,16 @@ func (s *billingService) shareCheckout(w http.ResponseWriter, r *http.Request) {
 			}
 
 			var prior order
-			e := tx.QueryRow(ctx, s.lock(`SELECT id,status,amount_cents,payment_method,review_by,checkout_until
+			e := tx.QueryRow(ctx, s.lock(`SELECT id,status,amount_cents,payment_method,checkout_until
  FROM orders WHERE type='share' AND product_id=? AND user_id=? AND guest_id=? AND status IN ('pending','paid')`),
-				shareID, uid, guest).Scan(&prior.ID, &prior.Status, &prior.Amount, &prior.Payment, &prior.Review, &prior.Until)
+				shareID, uid, guest).Scan(&prior.ID, &prior.Status, &prior.Amount, &prior.Payment, &prior.Until)
 			if e != nil && !errors.Is(e, sql.ErrNoRows) {
 				return e
 			}
 			now := domain.NowUTC()
 			if e == nil && !staleShareOrder(prior, price, now) {
 				if r.Method == "POST" && prior.Status == "pending" && prior.Amount != price {
-					return conflict("原订单正在收款或复核，请等待确认")
+					return conflict("原订单正在收款，请等待确认")
 				}
 				id = prior.ID
 				return nil

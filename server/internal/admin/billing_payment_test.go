@@ -22,7 +22,7 @@ type billingJSON map[string]any
 func billingCall(e *adminEnv, method, path, body, uid string, status int) billingJSON {
 	e.t.Helper()
 	role := "user"
-	if uid == "usr-admin" || uid == "reviewer" {
+	if uid == "usr-admin" {
 		role = "admin"
 	}
 	w := e.do(method, "/api/v1/"+path, []byte(body), uid, role)
@@ -106,6 +106,40 @@ func TestBillingGrantLedger(t *testing.T) {
 	if page["total"] != float64(2) {
 		t.Fatal(page)
 	}
+}
+
+func TestBillingManualOrder(t *testing.T) {
+	e := newAdminEnv(t)
+	e.insertUser("buyer", "buyer@example.com", "Buyer", "grp-user", "user", "active", 100, 0)
+	create := func() string {
+		o := billingCall(e, "POST", "billing/orders", `{"type":"plan","product_id":"plan-pro","cycle":"monthly"}`, "buyer", 201)
+		return "billing/orders/" + o["id"].(string)
+	}
+	path := create()
+	action := func(status string, code int) billingJSON {
+		return billingCall(e, "PATCH", "admin/"+path, fmt.Sprintf(`{"status":%q}`, status), "usr-admin", code)
+	}
+	quota := func() string {
+		m := billingCall(e, "GET", "billing/catalog", "", "buyer", 200)["membership"].(map[string]any)
+		return m["quota_limit_bytes"].(string)
+	}
+	before := quota()
+	action("reject", 400)
+	for range 2 {
+		if paid := action("paid", 200); paid["status"] != "paid" || paid["payment_method"] != "manual" || quota() == before {
+			t.Fatal("manual payment did not grant membership")
+		}
+	}
+	billingCall(e, "POST", path+"/cancel", "", "buyer", 409)
+	if action("refunded", 200)["status"] != "refunded" || quota() != before {
+		t.Fatal("manual refund did not revoke membership")
+	}
+	path = create()
+	billingCall(e, "POST", path+"/pay", `{"payment_method":"manual"}`, "buyer", 200)
+	if billingCall(e, "POST", path+"/cancel", "", "buyer", 200)["status"] != "canceled" {
+		t.Fatal("unpaid manual order should be cancelable")
+	}
+	action("paid", 409)
 }
 
 func TestBillingNotificationRoute(t *testing.T) {
@@ -258,7 +292,6 @@ func newBillingShareEnv(t *testing.T) *adminEnv {
 	t.Setenv("MEOWPAN_SHARE_BPS", "8000")
 	e := newAdminEnv(t)
 	ctx := t.Context()
-	e.insertUser("reviewer", "admin2@test.local", "reviewer", "grp-admin", "admin", "active", 100, 0)
 	e.insertUser("buyer", "buyer@test.local", "buyer", "grp-user", "user", "active", 100, 0)
 	if _, err := e.db.Exec(ctx, `INSERT INTO nodes(id,space_id,owner_id,display_name,normalized_name,kind,policy_id,created_at,updated_at) VALUES('node','space','usr-admin','Doc','doc','file','pol-local','now','now')`); err != nil {
 		t.Fatal(err)
@@ -307,18 +340,18 @@ func TestBillingGuestShare(t *testing.T) {
 	if checkout("POST", body, "")["order"].(map[string]any)["id"] != id {
 		t.Fatal("duplicate share order")
 	}
-	review := func(status string) {
+	change := func(status string) {
+		t.Helper()
 		path := "admin/billing/orders/" + id
 		req := fmt.Sprintf(`{"status":%q}`, status)
-		if billingCall(e, "PATCH", path, req, "usr-admin", 200)["status"] == status {
-			t.Fatal("missing review")
-		}
-		billingCall(e, "PATCH", path, req, "usr-admin", 409)
-		if billingCall(e, "PATCH", path, req, "reviewer", 200)["status"] != status {
-			t.Fatal("review failed")
+		billingCall(e, "PATCH", path, req, "buyer", 403)
+		for range 2 {
+			if billingCall(e, "PATCH", path, req, "usr-admin", 200)["status"] != status {
+				t.Fatalf("expected %s", status)
+			}
 		}
 	}
-	review("paid")
+	change("paid")
 	if checkout("GET", "", "")["paid"] != true {
 		t.Fatal("purchase unavailable")
 	}
@@ -328,7 +361,7 @@ func TestBillingGuestShare(t *testing.T) {
 	if n, f, err := balance(ctx, e.db, "usr-admin"); err != nil || n != 0 || f != 400 {
 		t.Fatal(n, f, err)
 	}
-	review("refunded")
+	change("refunded")
 	if paid, err := e.db.SharePurchased(ctx, "share", "", cookie.Value); err != nil || paid {
 		t.Fatal("right not revoked")
 	}
@@ -351,7 +384,7 @@ func TestBillingGuestShare(t *testing.T) {
 }
 
 func TestBillingShareReprice(t *testing.T) {
-	for _, state := range []string{"manual", "unreserved", "review", "channel"} {
+	for _, state := range []string{"manual", "unreserved", "paid", "channel"} {
 		t.Run(state, func(t *testing.T) {
 			e := newBillingShareEnv(t)
 			ctx := t.Context()
@@ -392,12 +425,21 @@ func TestBillingShareReprice(t *testing.T) {
 			}
 			old := checkout("", 0, 200)["order"].(map[string]any)["id"].(string)
 			switch state {
-			case "review":
+			case "paid":
 				billingCall(e, "PATCH", "admin/billing/orders/"+old, `{"status":"paid"}`, "usr-admin", 200)
 			case "channel":
 				exec("UPDATE orders SET payment_method='wechat',checkout_until=?,checkout_enc='reserved' WHERE id=?", time.Now().UTC().Add(time.Hour).Format(time.RFC3339Nano), old)
 			}
 			exec("UPDATE share_prices SET price_cents=750 WHERE share_id='share'")
+			if state == "paid" {
+				if checkout("manual", 750, 200)["paid"] != true {
+					t.Fatal("paid entitlement lost after reprice")
+				}
+				if _, frozen, err := balance(ctx, e.db, "usr-admin"); err != nil || frozen != 400 {
+					t.Fatal("wrong commission after reprice", frozen, err)
+				}
+				return
+			}
 			view := checkout("", 0, 200)
 			if view["price_cents"] != float64(750) {
 				t.Fatalf("stale listing price: %v", view)
@@ -413,7 +455,7 @@ func TestBillingShareReprice(t *testing.T) {
 				}
 			}
 			checkout("manual", 500, 409)
-			if state == "review" || state == "channel" {
+			if state == "channel" {
 				locked := view["order"].(map[string]any)
 				if locked["id"] != old || locked["amount_cents"] != float64(500) {
 					t.Fatal("reserved snapshot changed", locked)
@@ -422,16 +464,6 @@ func TestBillingShareReprice(t *testing.T) {
 				var count int
 				if err := e.db.QueryRow(ctx, "SELECT COUNT(*) FROM orders WHERE type='share'").Scan(&count); err != nil || count != 1 {
 					t.Fatal("duplicate checkout", count, err)
-				}
-				if state == "review" {
-					billingCall(e, "PATCH", "admin/billing/orders/"+old, `{"status":"paid"}`, "reviewer", 200)
-					if checkout("manual", 750, 200)["paid"] != true {
-						t.Fatal("paid entitlement lost after reprice")
-					}
-					if _, frozen, err := balance(ctx, e.db, "usr-admin"); err != nil || frozen != 400 {
-						t.Fatal("wrong commission for reviewed order", frozen, err)
-					}
-					return
 				}
 				var link string
 				if err := e.db.QueryRow(ctx, "SELECT checkout_enc FROM orders WHERE id=? AND status='pending'", old).Scan(&link); err != nil || link != "reserved" {
