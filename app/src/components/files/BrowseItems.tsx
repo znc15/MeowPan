@@ -10,7 +10,7 @@ export function usePageSelection() {
   const anchor = useRef<string | null>(null);
   const toggle = (id: string, checked?: boolean, range = false) => {
     const start = range ? state.files.findIndex((f) => f.id === anchor.current) : -1;
-    const end = state.files.findIndex((f) => f.id === id);
+    const end = start >= 0 ? state.files.findIndex((f) => f.id === id) : -1;
     const targets =
       start >= 0
         ? state.files.slice(Math.min(start, end), Math.max(start, end) + 1).map((f) => f.id)
@@ -27,10 +27,13 @@ export function usePageSelection() {
       return next;
     });
   };
-  const click = (event: MouseEvent, file: FileItem) => {
+  const click = (event: MouseEvent, file: FileItem, tap?: (file: FileItem) => void) => {
     if ((event.target as HTMLElement).closest('[data-no-open]')) return;
     if (event.ctrlKey || event.metaKey || event.shiftKey) {
       toggle(file.id, undefined, event.shiftKey);
+    } else if (tap) {
+      if (state.selectedIds.size) toggle(file.id);
+      else tap(file);
     } else {
       anchor.current = file.id;
       set('inspectedId', file.id);
@@ -59,7 +62,7 @@ export function BrowseName({ file }: { file: FileItem }) {
   const extension =
     file.type !== 'folder' && dot > 0 && file.name.length - dot <= 12 ? file.name.slice(dot) : '';
   return (
-    <span className="flex min-w-0" title={file.name}>
+    <span className="flex min-w-0 overflow-hidden" title={file.name}>
       <span className="truncate">{extension ? file.name.slice(0, dot) : file.name}</span>
       {extension && <span className="shrink-0">{extension}</span>}
     </span>
@@ -70,7 +73,9 @@ export function FileLocation({ file }: { file: FileItem }) {
   const { state, patch, goNav } = useApp();
   if (state.nav === 'files' && !isFileSearch(state) && state.activeTag === '全部') return null;
   const path = folderPath(file.parentId, state.filePage);
-  const title = '在 ' + path.map((p) => p.name).join(' / ') + ' 中显示';
+  const en = state.locale === 'en-US';
+  const location = path.map((p) => (en && p.id === 'root' ? 'My files' : p.name));
+  const title = en ? 'Show in ' + location.join(' / ') : '在 ' + location.join(' / ') + ' 中显示';
   return (
     <button
       type="button"
@@ -89,7 +94,7 @@ export function FileLocation({ file }: { file: FileItem }) {
       }}
     >
       <Icon name="folder-open" className="h-3.5 w-3.5 shrink-0" />
-      <span className="truncate">{path.at(-1)?.name}</span>
+      <span className="truncate">{location.at(-1)}</span>
     </button>
   );
 }

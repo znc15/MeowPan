@@ -1,6 +1,13 @@
 import Spinner from '../../components/ui/Spinner';
 import { selectionClass } from '../../lib/select';
-import type { CSSProperties, MouseEvent as ReactMouseEvent } from 'react';
+import {
+  useRef,
+  type CSSProperties,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent,
+} from 'react';
+import { Columns3 } from 'lucide-react';
+import { messages } from '../../lib/i18n';
 import { useApp } from '../../lib/store';
 import {
   BrowseName,
@@ -20,6 +27,7 @@ import {
   useFileContextMenu,
 } from '../../components/files/FileDialogs';
 import { triggerFilePicker } from '../../features/upload';
+import './files-workspace.css';
 
 type CustomStyle = CSSProperties & { '--i'?: number };
 
@@ -30,6 +38,17 @@ export default function FilesWorkspace() {
   const files = state.files;
   const selection = usePageSelection();
   const drop = useFolderDrop();
+  const pointer = useRef<'mouse' | 'tap' | 'menu'>('mouse');
+  const en = state.locale === 'en-US';
+  const sort = messages[state.locale].sort;
+  const more = en ? 'More actions' : '更多操作';
+  const download = en ? 'Download' : '下载';
+  const share = en ? 'Share' : '分享';
+  const preview = en ? 'Preview' : '预览';
+  const starLabel = (file: FileItem) =>
+    file.starred ? (en ? 'Unstar' : '取消星标') : en ? 'Star' : '加星标';
+  const itemCount = (count: number) =>
+    en ? `${count} item${count === 1 ? '' : 's'}` : `${count} 项`;
   const animCls =
     state.animateEntrance && !state.filePage?.next_cursor && !state.filePage?.prev_cursor
       ? 'md-stagger'
@@ -58,15 +77,47 @@ export default function FilesWorkspace() {
     else openPreview(file);
   };
 
-  const handleCardDoubleClick = (e: ReactMouseEvent, file: FileItem) => {
-    if ((e.target as HTMLElement).closest('[data-no-open]')) return;
-    openItem(file);
-  };
+  const itemEvents = (file: FileItem) => ({
+    // Use the browser's click after a tap, so scrolling never opens an item.
+    onPointerDown: (event: PointerEvent) => {
+      if (event.pointerType !== 'touch') pointer.current = 'mouse';
+      else if (state.activePopover || document.querySelector('#context-menu.open, :popover-open'))
+        pointer.current = 'menu';
+      else pointer.current = 'tap';
+    },
+    onClick: (event: ReactMouseEvent) => {
+      if (pointer.current !== 'menu')
+        selection.click(event, file, pointer.current === 'tap' ? openItem : undefined);
+    },
+    onDoubleClick: (event: ReactMouseEvent) => {
+      if (pointer.current !== 'mouse') return;
+      if (!(event.target as Element).closest('[data-no-open]')) openItem(file);
+    },
+    onContextMenu: (event: ReactMouseEvent) => {
+      event.preventDefault();
+      pointer.current = 'menu';
+      openFileMenu(file, event.clientX, event.clientY);
+    },
+  });
 
-  const handleContextMenu = (e: ReactMouseEvent, file: FileItem) => {
-    e.preventDefault();
-    openFileMenu(file, e.clientX, e.clientY);
-  };
+  const selectItem = (file: FileItem, checked: boolean) => (
+    <label className="mp-file-check" data-no-open="true">
+      <input
+        type="checkbox"
+        data-select-id={file.id}
+        checked={checked}
+        aria-label={`${en ? 'Select' : '选择'} ${file.name}`}
+        className={
+          state.viewMode === 'grid'
+            ? selectionClass(checked, state.selectedIds.size)
+            : 'md-checkbox'
+        }
+        onChange={(e) =>
+          selection.toggle(file.id, e.target.checked, (e.nativeEvent as MouseEvent).shiftKey)
+        }
+      />
+    </label>
+  );
 
   const openMoreMenu = (e: ReactMouseEvent, file: FileItem) => {
     e.stopPropagation();
@@ -77,7 +128,7 @@ export default function FilesWorkspace() {
   const handleWorkspaceClick = (e: ReactMouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement;
     if (
-      target.closest('[data-file-id]') ||
+      target.closest('[data-file-id], [data-no-open]') ||
       target.closest('button') ||
       target.closest('input') ||
       target.closest('select')
@@ -107,14 +158,16 @@ export default function FilesWorkspace() {
         <div className="mp-status-error mb-4 flex h-16 w-16 items-center justify-center rounded-3xl">
           <Icon name="alert-circle" className="h-8 w-8" />
         </div>
-        <p className="text-base font-semibold md-text">文件列表加载失败</p>
+        <p className="text-base font-semibold md-text">
+          {en ? 'Could not load files' : '文件列表加载失败'}
+        </p>
         <p className="mt-1 max-w-md text-sm md-text-variant">{state.filesError}</p>
         <button
           type="button"
           onClick={() => void refreshFiles()}
           className="md-btn-filled md-ripple mt-5 rounded-[10px] px-4 py-2 text-[12px] font-semibold"
         >
-          重试
+          {en ? 'Retry' : '重试'}
         </button>
         {state.fileTarget || state.currentFolderId !== 'root' ? (
           <button
@@ -122,7 +175,13 @@ export default function FilesWorkspace() {
             className="md-btn-text mt-2 rounded-lg px-4 py-2 text-[12px]"
             onClick={() => goIntoFolder(state.fileTarget ? state.currentFolderId : 'root')}
           >
-            {state.fileTarget ? '查看目录' : '返回我的文件'}
+            {state.fileTarget
+              ? en
+                ? 'View folder'
+                : '查看目录'
+              : en
+                ? 'Back to My files'
+                : '返回我的文件'}
           </button>
         ) : null}
       </div>
@@ -130,7 +189,6 @@ export default function FilesWorkspace() {
   }
 
   if (files.length === 0 && state.category && !hasFilter) {
-    const en = state.locale === 'en-US';
     return (
       <div className="grid justify-items-center gap-3 py-24 text-center">
         <Icon name="tags" className="h-9 w-9 md-text-variant" />
@@ -158,7 +216,13 @@ export default function FilesWorkspace() {
           <Icon name={hasFilter ? 'search' : 'folder-open'} className="h-8 w-8" />
         </div>
         <p className="text-base font-semibold md-text">
-          {hasFilter ? '没有匹配的文件' : '还没有文件'}
+          {hasFilter
+            ? en
+              ? 'No matching files'
+              : '没有匹配的文件'
+            : en
+              ? 'No files yet'
+              : '还没有文件'}
         </p>
         {hasFilter ? (
           <button
@@ -167,7 +231,7 @@ export default function FilesWorkspace() {
             onClick={clearFilters}
             className="md-btn-tonal md-ripple mt-5 rounded-[10px] px-4 py-2 text-[12px] font-semibold"
           >
-            清除筛选
+            {en ? 'Clear filters' : '清除筛选'}
           </button>
         ) : (
           <button
@@ -177,7 +241,7 @@ export default function FilesWorkspace() {
             className="md-btn-filled md-ripple mt-5 flex items-center gap-1.5 rounded-[10px] px-4 py-2 text-[12px] font-semibold"
           >
             <Icon name="upload" className="h-3.5 w-3.5" />
-            <span>上传文件</span>
+            <span>{en ? 'Upload files' : '上传文件'}</span>
           </button>
         )}
       </div>
@@ -190,11 +254,11 @@ export default function FilesWorkspace() {
     const fileStart = folders.length;
 
     return (
-      <div onClick={handleWorkspaceClick} aria-busy={state.loadingFiles}>
+      <div className="mp-file-grid" onClick={handleWorkspaceClick} aria-busy={state.loadingFiles}>
         {folders.length ? (
           <section className="mb-6">
             <div className="mb-3 text-[12px] font-semibold tracking-wide md-text-variant">
-              文件夹
+              {en ? 'Folders' : '文件夹'}
             </div>
             <div className="md-folders-grid">
               {folders.map((f, idx) => {
@@ -213,14 +277,12 @@ export default function FilesWorkspace() {
                     {...(f.type === 'folder' ? drop(f.id) : {})}
                     tabIndex={0}
                     role="group"
-                    aria-label={`${f.name} 文件夹`}
+                    aria-label={`${f.name} ${en ? 'folder' : '文件夹'}`}
                     style={cardStyle}
                     className={`md-block-card md-ripple ${animCls} group relative flex cursor-pointer items-center gap-3 pr-2 ${
                       isSelected ? 'selected' : ''
                     }`}
-                    onClick={(e) => selection.click(e, f)}
-                    onDoubleClick={(e) => handleCardDoubleClick(e, f)}
-                    onContextMenu={(e) => handleContextMenu(e, f)}
+                    {...itemEvents(f)}
                     onKeyDown={(e) => selection.keyDown(e, f, openItem)}
                   >
                     <div
@@ -243,33 +305,21 @@ export default function FilesWorkspace() {
                         )}
                       </div>
                       <div className="mt-1 flex items-center gap-2 whitespace-nowrap text-[12px] font-medium md-text-variant">
-                        {subCount !== undefined && <span className="shrink-0">{subCount} 项</span>}
+                        {subCount !== undefined && (
+                          <span className="shrink-0">{itemCount(subCount)}</span>
+                        )}
                         <span className="truncate">{f.policy}</span>
                       </div>
                       <FileLocation file={f} />
                     </div>
                     <div className="flex shrink-0 items-center gap-1" data-no-open="true">
-                      <input
-                        type="checkbox"
-                        data-select-id={f.id}
-                        checked={isSelected}
-                        aria-label={`选择 ${f.name}`}
-                        className={selectionClass(isSelected, state.selectedIds.size)}
-                        onClick={(e) => e.stopPropagation()}
-                        onChange={(e) =>
-                          selection.toggle(
-                            f.id,
-                            e.target.checked,
-                            (e.nativeEvent as MouseEvent).shiftKey,
-                          )
-                        }
-                      />
+                      {selectItem(f, isSelected)}
                       <button
                         type="button"
                         data-action="more"
                         data-id={f.id}
-                        aria-label="更多操作"
-                        title="更多操作"
+                        aria-label={more}
+                        title={more}
                         onClick={(e) => openMoreMenu(e, f)}
                         className="md-btn-text flex h-8 w-8 items-center justify-center rounded-[8px]"
                       >
@@ -285,7 +335,9 @@ export default function FilesWorkspace() {
 
         {regularFiles.length ? (
           <section>
-            <div className="mb-3 text-[12px] font-semibold tracking-wide md-text-variant">文件</div>
+            <div className="mb-3 text-[12px] font-semibold tracking-wide md-text-variant">
+              {en ? 'Files' : '文件'}
+            </div>
             <div className="md-files-grid">
               {regularFiles.map((f, idx) => {
                 const meta = getFileMeta(f.type);
@@ -303,20 +355,18 @@ export default function FilesWorkspace() {
                     {...(f.type === 'folder' ? drop(f.id) : {})}
                     tabIndex={0}
                     role="group"
-                    aria-label={`${f.name} ${meta.label}`}
+                    aria-label={en ? f.name : `${f.name} ${meta.label}`}
                     style={cardStyle}
                     className={`md-block-card md-ripple ${animCls} group relative flex cursor-pointer flex-col overflow-hidden ${
                       isSelected ? 'selected' : ''
                     }`}
-                    onClick={(e) => selection.click(e, f)}
-                    onDoubleClick={(e) => handleCardDoubleClick(e, f)}
-                    onContextMenu={(e) => handleContextMenu(e, f)}
+                    {...itemEvents(f)}
                     onKeyDown={(e) => selection.keyDown(e, f, openItem)}
                   >
-                    <div className="mb-2.5 flex items-center justify-between gap-2 px-1">
+                    <div className="mp-grid-heading mb-2.5 flex items-center justify-between gap-2 px-1">
                       <div className="flex min-w-0 items-center gap-2">
                         <div
-                          className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${meta.bg} ${meta.text}`}
+                          className={`mp-grid-file-icon flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${meta.bg} ${meta.text}`}
                         >
                           <Icon name={meta.icon} className="h-4 w-4" />
                         </div>
@@ -337,27 +387,13 @@ export default function FilesWorkspace() {
                         ) : null}
                       </div>
                       <div className="flex shrink-0 items-center gap-1" data-no-open="true">
-                        <input
-                          type="checkbox"
-                          data-select-id={f.id}
-                          checked={isSelected}
-                          aria-label={`选择 ${f.name}`}
-                          className={selectionClass(isSelected, state.selectedIds.size)}
-                          onClick={(e) => e.stopPropagation()}
-                          onChange={(e) =>
-                            selection.toggle(
-                              f.id,
-                              e.target.checked,
-                              (e.nativeEvent as MouseEvent).shiftKey,
-                            )
-                          }
-                        />
+                        {selectItem(f, isSelected)}
                         <button
                           type="button"
                           data-action="more"
                           data-id={f.id}
-                          aria-label="更多操作"
-                          title="更多操作"
+                          aria-label={more}
+                          title={more}
                           onClick={(e) => openMoreMenu(e, f)}
                           className="md-btn-text flex h-8 w-8 items-center justify-center rounded-[8px]"
                         >
@@ -401,8 +437,8 @@ export default function FilesWorkspace() {
                           type="button"
                           data-action="star"
                           data-id={f.id}
-                          title={f.starred ? '取消星标' : '加星标'}
-                          aria-label={f.starred ? `取消星标 ${f.name}` : `加星标 ${f.name}`}
+                          title={starLabel(f)}
+                          aria-label={`${starLabel(f)} ${f.name}`}
                           onClick={(e) => {
                             e.stopPropagation();
                             void toggleStar(f);
@@ -420,8 +456,8 @@ export default function FilesWorkspace() {
                           type="button"
                           data-action="preview"
                           data-id={f.id}
-                          title="预览"
-                          aria-label={`预览 ${f.name}`}
+                          title={preview}
+                          aria-label={`${preview} ${f.name}`}
                           onClick={(e) => {
                             e.stopPropagation();
                             openPreview(f);
@@ -434,8 +470,8 @@ export default function FilesWorkspace() {
                           type="button"
                           data-action="share"
                           data-id={f.id}
-                          title="分享"
-                          aria-label={`分享 ${f.name}`}
+                          title={share}
+                          aria-label={`${share} ${f.name}`}
                           onClick={(e) => {
                             e.stopPropagation();
                             openShare(f);
@@ -448,8 +484,8 @@ export default function FilesWorkspace() {
                           type="button"
                           data-action="download"
                           data-id={f.id}
-                          title="下载"
-                          aria-label={`下载 ${f.name}`}
+                          title={download}
+                          aria-label={`${download} ${f.name}`}
                           onClick={(e) => {
                             e.stopPropagation();
                             triggerDownload(f.id);
@@ -465,7 +501,7 @@ export default function FilesWorkspace() {
                       <span className="tabular-nums truncate font-medium">
                         {f.size === 0 ? '0 B' : formatBytes(f.size)}
                       </span>
-                      <span className="md-sheet shrink-0 rounded-[7px] px-2 py-0.5 text-[12px] font-medium md-text">
+                      <span className="md-sheet max-w-[65%] truncate rounded-[7px] px-2 py-0.5 text-[12px] font-medium md-text">
                         {f.policy}
                       </span>
                     </div>
@@ -482,43 +518,27 @@ export default function FilesWorkspace() {
 
   const allSelected = files.length > 0 && files.every((f) => state.selectedIds.has(f.id));
   const cols = state.listCols;
-  const colDefs: Array<{ key: keyof typeof cols; label: string }> = [
-    { key: 'policy', label: '存储节点' },
-    { key: 'size', label: '大小' },
-    { key: 'updated', label: '修改时间' },
-    { key: 'hash', label: 'SHA-256' },
-    { key: 'meta', label: '自定义属性' },
-  ];
+  const selectPage = en ? 'Select this page' : '全选本页';
+  const columnsLabel = en ? 'Columns' : '显示列';
+  const colLabels = {
+    policy: en ? 'Storage' : '存储节点',
+    size: sort.size,
+    updated: sort.updatedAt,
+    hash: 'SHA-256',
+    meta: en ? 'Properties' : '自定义属性',
+  };
 
   return (
-    <div onClick={handleWorkspaceClick} aria-busy={state.loadingFiles}>
-      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-        <span className="text-[12px] md-text-variant">显示列</span>
-        <div className="mp-chip-strip">
-          {colDefs.map((c) => (
-            <button
-              key={c.key}
-              type="button"
-              data-toggle-col={c.key}
-              onClick={() => set('listCols', (prev) => ({ ...prev, [c.key]: !prev[c.key] }))}
-              className={`md-chip md-ripple inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-[8px] px-2.5 text-[12px] font-medium ${
-                cols[c.key] ? 'active' : ''
-              }`}
-            >
-              {cols[c.key] ? <Icon name="check" className="h-3 w-3" /> : null}
-              {c.label}
-            </button>
-          ))}
-        </div>
-      </div>
-      <div
-        className="overflow-x-auto md-container-low"
-        style={{ borderRadius: 'var(--md-radius-card)' }}
-      >
-        <table className="mp-file-list w-full min-w-[640px] border-collapse text-left text-[13px]">
-          <thead>
-            <tr className="mp-hairline-b text-[12px] font-semibold md-text-variant">
-              <th className="w-12 py-3.5 pl-4 pr-1 align-middle">
+    <div
+      className="mp-file-table md-container-low"
+      onClick={handleWorkspaceClick}
+      aria-busy={state.loadingFiles}
+    >
+      <table className="mp-file-list w-full table-fixed border-collapse text-left text-[13px]">
+        <thead data-no-open="true">
+          <tr className="mp-hairline-b text-[12px] font-semibold md-text-variant">
+            <th scope="col" className="w-11">
+              <label className="mp-file-check" title={selectPage}>
                 <input
                   type="checkbox"
                   id="select-all-cb"
@@ -528,8 +548,7 @@ export default function FilesWorkspace() {
                       el.indeterminate =
                         !allSelected && files.some((file) => state.selectedIds.has(file.id));
                   }}
-                  aria-label="全选本页"
-                  title="全选本页"
+                  aria-label={selectPage}
                   className="md-checkbox"
                   onChange={(e) => {
                     const checked = e.target.checked;
@@ -541,212 +560,271 @@ export default function FilesWorkspace() {
                     });
                   }}
                 />
+              </label>
+            </th>
+            <th scope="col">{sort.name}</th>
+            {cols.policy && (
+              <th scope="col" className="mp-file-field w-24">
+                {colLabels.policy}
               </th>
-              <th className="py-3.5 pr-3">名称</th>
-              {cols.policy ? <th className="whitespace-nowrap py-3.5 pr-3">存储节点</th> : null}
-              {cols.size ? (
-                <th className="w-28 whitespace-nowrap py-3.5 pr-3 text-right">大小</th>
-              ) : null}
-              {cols.updated ? (
-                <th className="w-40 whitespace-nowrap py-3.5 pr-3 text-right">修改时间</th>
-              ) : null}
-              {cols.hash ? (
-                <th className="w-36 whitespace-nowrap py-3.5 pr-3 font-mono">SHA-256</th>
-              ) : null}
-              {cols.meta ? <th className="whitespace-nowrap py-3.5 pr-3">自定义属性</th> : null}
-              <th className="w-40 whitespace-nowrap py-3.5 pr-4 text-right">操作</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y-[0.5px] divide-[var(--md-outline-variant)]">
-            {files.map((f, idx) => {
-              const meta = getFileMeta(f.type);
-              const isSelected = state.selectedIds.has(f.id);
-              const customMeta = f.customMeta || {};
-              const rowStyle: CustomStyle = { '--i': Math.min(idx, 10) };
-              return (
-                <tr
-                  key={f.id}
-                  data-file-id={f.id}
-                  {...dragFile(f)}
-                  {...(f.type === 'folder' ? drop(f.id) : {})}
-                  tabIndex={0}
-                  aria-label={`${f.name} ${meta.label}`}
-                  style={rowStyle}
-                  className={`md-list-row ${animCls} group cursor-pointer ${isSelected ? 'selected' : ''}`}
-                  onClick={(e) => selection.click(e, f)}
-                  onDoubleClick={(e) => handleCardDoubleClick(e, f)}
-                  onContextMenu={(e) => handleContextMenu(e, f)}
-                  onKeyDown={(e) => selection.keyDown(e, f, openItem)}
-                >
-                  <td className="py-3 pl-4 pr-1 align-middle" data-no-open="true">
+            )}
+            {cols.size && (
+              <th scope="col" className="mp-file-field w-[84px] pr-3 text-right">
+                {colLabels.size}
+              </th>
+            )}
+            {cols.updated && (
+              <th scope="col" className="mp-file-field w-36 pr-3 text-right">
+                {colLabels.updated}
+              </th>
+            )}
+            {cols.hash && (
+              <th scope="col" className="mp-file-extra w-28">
+                {colLabels.hash}
+              </th>
+            )}
+            {cols.meta && (
+              <th scope="col" className="mp-file-extra w-[13%]">
+                {colLabels.meta}
+              </th>
+            )}
+            <th
+              scope="col"
+              className="mp-file-actions text-right"
+              aria-label={en ? 'Actions' : '操作'}
+            >
+              <button
+                type="button"
+                className="md-btn-text inline-flex h-11 items-center gap-1.5 rounded-xl px-3"
+                popoverTarget="mp-file-columns"
+              >
+                <Columns3 size={16} aria-hidden="true" />
+                {columnsLabel}
+              </button>
+              <div id="mp-file-columns" popover="auto" role="group" aria-label={columnsLabel}>
+                {(Object.keys(colLabels) as (keyof typeof cols)[]).map((key) => (
+                  <label key={key}>
                     <input
                       type="checkbox"
-                      data-select-id={f.id}
-                      checked={isSelected}
-                      aria-label={`选择 ${f.name}`}
                       className="md-checkbox"
-                      onClick={(e) => e.stopPropagation()}
-                      onChange={(e) =>
-                        selection.toggle(
-                          f.id,
-                          e.target.checked,
-                          (e.nativeEvent as MouseEvent).shiftKey,
-                        )
-                      }
+                      data-toggle-col={key}
+                      checked={cols[key]}
+                      onChange={() => set('listCols', (prev) => ({ ...prev, [key]: !prev[key] }))}
                     />
-                  </td>
-                  <td className="py-3 pr-3">
-                    <div className="flex min-w-0 items-center gap-3">
-                      <div
-                        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${meta.bg} ${meta.text}`}
-                      >
-                        <Icon name={meta.icon} className="h-4 w-4" />
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2">
-                          <span className="min-w-0 max-w-[22rem] font-medium md-text">
-                            <BrowseName file={f} />
-                          </span>
-                          {f.starred ? (
-                            <Icon
-                              name="star"
-                              className="h-3.5 w-3.5 shrink-0 fill-[var(--rx-amber-9)] text-[var(--rx-amber-11)]"
-                            />
-                          ) : null}
-                          {f.locked ? (
-                            <Icon
-                              name="lock"
-                              className="h-3.5 w-3.5 shrink-0 text-[var(--rx-amber-11)]"
-                            />
-                          ) : null}
-                          <div className="hidden shrink-0 items-center gap-1 sm:flex">
-                            {f.tags.map((t) => (
-                              <span
-                                key={t}
-                                className="md-container-high rounded-[6px] px-2 py-0.5 text-[12px] font-medium md-text"
-                              >
-                                {t}
-                              </span>
-                            ))}
-                          </div>
-                        </div>
-                        <FileLocation file={f} />
-                      </div>
-                    </div>
-                  </td>
-                  {cols.policy ? (
-                    <td className="whitespace-nowrap py-3 pr-3">
-                      <span className="md-sheet inline-flex items-center whitespace-nowrap rounded-[7px] px-2.5 py-0.5 text-[12px] font-medium md-text">
-                        {f.policy}
-                      </span>
-                    </td>
-                  ) : null}
-                  {cols.size ? (
-                    <td className="tabular-nums whitespace-nowrap py-3 pr-3 text-right font-medium md-text-variant">
-                      {f.type === 'folder' ? '—' : f.size === 0 ? '0 B' : formatBytes(f.size)}
-                    </td>
-                  ) : null}
-                  {cols.updated ? (
-                    <td className="tabular-nums whitespace-nowrap py-3 pr-3 text-right md-text-variant">
-                      {f.updatedAt}
-                    </td>
-                  ) : null}
-                  {cols.hash ? (
-                    <td
-                      className="whitespace-nowrap py-3 pr-3 font-mono text-[12px] md-text-variant"
-                      title={f.hash && f.hash !== '—' ? f.hash : '待计算'}
+                    {colLabels[key]}
+                  </label>
+                ))}
+              </div>
+            </th>
+          </tr>
+        </thead>
+        <tbody className="divide-y-[0.5px] divide-[var(--md-outline-variant)]">
+          {files.map((f, idx) => {
+            const meta = getFileMeta(f.type);
+            const isSelected = state.selectedIds.has(f.id);
+            const children = state.filePage?.child_counts[f.id];
+            const size =
+              f.type === 'folder'
+                ? children === undefined
+                  ? '—'
+                  : itemCount(children)
+                : f.size === 0
+                  ? '0 B'
+                  : formatBytes(f.size);
+            const hash = cols.hash && f.hash && f.hash !== '—' ? `${f.hash.slice(0, 12)}…` : '';
+            const tags = f.tags.join(en ? ', ' : '、');
+            const properties =
+              cols.meta && f.customMeta
+                ? Object.entries(f.customMeta)
+                    .slice(0, 2)
+                    .map(([k, v]) => `${k}: ${v}`)
+                    .join('  ')
+                : '';
+            const rowStyle: CustomStyle = { '--i': Math.min(idx, 10) };
+            return (
+              <tr
+                key={f.id}
+                data-file-id={f.id}
+                {...dragFile(f)}
+                {...(f.type === 'folder' ? drop(f.id) : {})}
+                tabIndex={0}
+                aria-label={en ? f.name : `${f.name} ${meta.label}`}
+                style={rowStyle}
+                className={`md-list-row ${animCls} group cursor-pointer ${isSelected ? 'selected' : ''}`}
+                {...itemEvents(f)}
+                onKeyDown={(e) => selection.keyDown(e, f, openItem)}
+              >
+                <td className="align-middle" data-no-open="true">
+                  {selectItem(f, isSelected)}
+                </td>
+                <td className="mp-file-name py-3">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <div
+                      className={`mp-file-icon flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${meta.bg} ${meta.text}`}
                     >
-                      {f.hash && f.hash !== '—' ? `${f.hash.slice(0, 12)}…` : '—'}
-                    </td>
-                  ) : null}
-                  {cols.meta ? (
-                    <td className="whitespace-nowrap py-3 pr-3">
-                      {Object.entries(customMeta).length ? (
-                        <>
-                          {Object.entries(customMeta)
-                            .slice(0, 2)
-                            .map(([k, v], i) => (
-                              <span key={k}>
-                                {i > 0 ? ' ' : null}
-                                <span className="md-sheet rounded-[6px] px-1.5 py-0.5 font-mono text-[12px] md-text-variant">
-                                  {k}:{v}
-                                </span>
-                              </span>
-                            ))}
-                        </>
-                      ) : (
-                        <span className="text-[12px] md-text-variant">—</span>
-                      )}
-                    </td>
-                  ) : null}
-                  <td className="whitespace-nowrap py-3 pr-4 text-right" data-no-open="true">
-                    <div className="inline-flex items-center justify-end gap-0.5">
-                      <button
-                        type="button"
-                        data-action="star"
-                        data-id={f.id}
-                        title={f.starred ? '取消星标' : '加星标'}
-                        aria-label={f.starred ? `取消星标 ${f.name}` : `加星标 ${f.name}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void toggleStar(f);
-                        }}
-                        className="md-btn-text flex h-8 w-8 items-center justify-center rounded-[8px]"
-                      >
-                        <Icon
-                          name="star"
-                          className={`h-4 w-4 ${f.starred ? 'fill-[var(--rx-amber-9)] text-[var(--rx-amber-11)]' : ''}`}
-                        />
-                      </button>
-                      {f.type !== 'folder' ? (
-                        <button
-                          type="button"
-                          data-action="download"
-                          data-id={f.id}
-                          title="下载"
-                          aria-label={`下载 ${f.name}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            triggerDownload(f.id);
-                          }}
-                          className="md-btn-text flex h-8 w-8 items-center justify-center rounded-[8px]"
-                        >
-                          <Icon name="download" className="h-4 w-4" />
-                        </button>
-                      ) : null}
-                      <button
-                        type="button"
-                        data-action="share"
-                        data-id={f.id}
-                        title="创建分享"
-                        aria-label={`创建分享 ${f.name}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          openShare(f);
-                        }}
-                        className="md-btn-text flex h-8 w-8 items-center justify-center rounded-[8px]"
-                      >
-                        <Icon name="share-2" className="h-4 w-4" />
-                      </button>
-                      <button
-                        type="button"
-                        data-action="more"
-                        data-id={f.id}
-                        title="更多操作"
-                        aria-label="更多操作"
-                        onClick={(e) => openMoreMenu(e, f)}
-                        className="md-btn-text flex h-8 w-8 items-center justify-center rounded-[8px]"
-                      >
-                        <Icon name="more-vertical" className="h-4 w-4" />
-                      </button>
+                      <Icon name={meta.icon} className="h-4 w-4" />
                     </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <span className="min-w-0 font-medium md-text">
+                          <BrowseName file={f} />
+                        </span>
+                        {f.locked ? (
+                          <Icon
+                            name="lock"
+                            className="h-3.5 w-3.5 shrink-0 text-[var(--rx-amber-11)]"
+                          />
+                        ) : null}
+                        {tags && (
+                          <span
+                            className="mp-file-tags md-container-high max-w-[35%] truncate rounded-[6px] px-2 py-0.5 text-[12px] font-medium md-text"
+                            title={tags}
+                          >
+                            {tags}
+                          </span>
+                        )}
+                      </div>
+                      <div className="mp-file-summary tabular-nums md-text-variant text-[12px]">
+                        {cols.size && <span>{size}</span>}
+                        {cols.updated && f.updatedAt && (
+                          <span title={f.updatedAt}>
+                            {f.updatedAt.slice(0, 10)}
+                            <span className="mp-file-time">{f.updatedAt.slice(10)}</span>
+                          </span>
+                        )}
+                        {cols.policy && (
+                          <span className="mp-file-storage truncate" title={f.policy}>
+                            {f.policy}
+                          </span>
+                        )}
+                      </div>
+                      {(hash || properties) && (
+                        <div className="mp-file-details md-text-variant text-[12px]">
+                          {hash && (
+                            <span className="font-mono" title={f.hash}>
+                              {hash}
+                            </span>
+                          )}
+                          {properties && (
+                            <span className="truncate" title={properties}>
+                              {properties}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      <FileLocation file={f} />
+                    </div>
+                  </div>
+                </td>
+                {cols.policy && (
+                  <td className="mp-file-field pr-2">
+                    <span
+                      className="md-sheet block w-fit max-w-full truncate rounded-[7px] px-2 py-0.5 text-[12px] font-medium md-text"
+                      title={f.policy}
+                    >
+                      {f.policy}
+                    </span>
                   </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
+                )}
+                {cols.size && (
+                  <td
+                    className="mp-file-field tabular-nums truncate pr-3 text-right font-medium md-text-variant"
+                    title={size}
+                  >
+                    {size}
+                  </td>
+                )}
+                {cols.updated && (
+                  <td
+                    className="mp-file-field tabular-nums truncate pr-3 text-right md-text-variant"
+                    title={f.updatedAt}
+                  >
+                    {f.updatedAt}
+                  </td>
+                )}
+                {cols.hash && (
+                  <td
+                    className="mp-file-extra truncate pr-2 font-mono text-[12px] md-text-variant"
+                    title={f.hash || (en ? 'Pending' : '待计算')}
+                  >
+                    {hash || '—'}
+                  </td>
+                )}
+                {cols.meta && (
+                  <td
+                    className="mp-file-extra truncate pr-2 text-[12px] md-text-variant"
+                    title={properties}
+                  >
+                    {properties || '—'}
+                  </td>
+                )}
+                <td data-no-open="true">
+                  <div className="mp-file-buttons flex items-center justify-end">
+                    <button
+                      type="button"
+                      data-action="star"
+                      data-id={f.id}
+                      title={starLabel(f)}
+                      aria-label={`${starLabel(f)} ${f.name}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void toggleStar(f);
+                      }}
+                      className="md-btn-text flex h-8 w-8 items-center justify-center rounded-[8px]"
+                    >
+                      <Icon
+                        name="star"
+                        className={`h-4 w-4 ${f.starred ? 'fill-[var(--rx-amber-9)] text-[var(--rx-amber-11)]' : ''}`}
+                      />
+                    </button>
+                    {f.type !== 'folder' ? (
+                      <button
+                        type="button"
+                        data-action="download"
+                        data-id={f.id}
+                        title={download}
+                        aria-label={`${download} ${f.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          triggerDownload(f.id);
+                        }}
+                        className="md-btn-text flex h-8 w-8 items-center justify-center rounded-[8px]"
+                      >
+                        <Icon name="download" className="h-4 w-4" />
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      data-action="share"
+                      data-id={f.id}
+                      title={share}
+                      aria-label={`${share} ${f.name}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openShare(f);
+                      }}
+                      className="md-btn-text flex h-8 w-8 items-center justify-center rounded-[8px]"
+                    >
+                      <Icon name="share-2" className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      data-action="more"
+                      data-id={f.id}
+                      title={more}
+                      aria-label={more}
+                      onClick={(e) => openMoreMenu(e, f)}
+                      className="md-btn-text flex h-8 w-8 items-center justify-center rounded-[8px]"
+                    >
+                      <Icon name="more-vertical" className="h-4 w-4" />
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
     </div>
   );
 }

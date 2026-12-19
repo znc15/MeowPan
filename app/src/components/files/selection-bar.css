@@ -1,0 +1,139 @@
+#selection-bar {
+  container: selection / inline-size;
+  flex: none;
+  margin: 4px 12px 12px;
+}
+
+#file-pager:has(~ #selection-bar) {
+  order: 1;
+}
+
+#content-scroll:has(~ #selection-bar) {
+  padding-bottom: 12px;
+}
+
+@media (width < 1024px) {
+  #drop-zone:not(:has(#file-pager)) #selection-bar {
+    margin-bottom: calc(84px + env(safe-area-inset-bottom));
+  }
+}
+
+.mp-batch {
+  display: flex;
+  align-items: center;
+  margin-inline: auto;
+  width: fit-content;
+  max-width: 100%;
+  padding: 4px;
+  border-radius: var(--md-radius-card);
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+#selection-count {
+  padding-inline: 10px;
+  font-size: 13px;
+}
+
+.mp-batch button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 40px;
+  min-width: 40px;
+  padding: 0 9px;
+  border-radius: var(--md-radius-inner);
+  outline-offset: -2px;
+}
+
+.mp-batch button:enabled:hover {
+  background: var(--md-ripple);
+}
+
+.mp-batch button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+#mp-batch-more:popover-open {
+  margin: auto;
+  width: 184px;
+  padding: 6px;
+  max-height: calc(100dvh - 24px);
+  overflow: auto;
+  color: var(--md-on-surface);
+  background: var(--md-surface-container-high);
+  border: 0.5px solid var(--md-outline-variant);
+  border-radius: var(--md-radius-card);
+  box-shadow: var(--md-elevation-3);
+  font-size: 13px;
+}
+
+#mp-batch-more:popover-open button {
+  justify-content: flex-start;
+  gap: 12px;
+  width: 100%;
+  min-height: 44px;
+}
+
+@supports (position-area: top) {
+  #mp-batch-more:popover-open {
+    position-area: top span-left;
+    inset: auto;
+    margin: 4px 0;
+  }
+}
+
+@container selection (width >= 780px) {
+  .mp-batch [popovertarget] {
+    display: none;
+  }
+
+  #mp-batch-more:not(:popover-open) {
+    display: contents;
+    color: inherit;
+  }
+
+  .mp-batch {
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+
+  .mp-batch button {
+    flex-shrink: 0;
+  }
+}
+
+@container selection (780px <= width < 1040px) {
+  .mp-batch button {
+    padding-inline: 6px;
+  }
+
+  .mp-batch:lang(en) button:not(#batch-clear-btn) svg {
+    display: none;
+  }
+}
+
+@container selection (width < 440px) {
+  .mp-batch {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  #selection-count {
+    font-size: 12px;
+    padding-inline: 6px;
+  }
+
+  .mp-batch > button {
+    flex-direction: column;
+    gap: 3px;
+    padding: 0 4px;
+    min-width: 44px;
+    min-height: 44px;
+  }
+}

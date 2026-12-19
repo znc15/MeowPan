@@ -1,0 +1,195 @@
+.mp-file-table {
+  container: files / inline-size;
+  border-radius: var(--md-radius-card);
+  overflow: clip;
+}
+
+.mp-file-check {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  cursor: pointer;
+}
+
+.mp-file-grid .mp-file-check {
+  width: 24px;
+  height: 32px;
+}
+
+.mp-file-check .md-checkbox {
+  border-width: 0.5px;
+}
+
+.mp-file-table :is(.md-list-row, button):focus-visible {
+  outline-offset: -2px;
+}
+
+.mp-file-list th {
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.mp-file-actions {
+  width: 152px;
+}
+
+.mp-file-buttons,
+.mp-file-name {
+  padding-right: 8px;
+}
+
+.mp-file-buttons [data-action] {
+  width: 36px;
+  height: 36px;
+}
+
+.mp-file-summary,
+.mp-file-details {
+  display: none;
+  margin-top: 3px;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+#mp-file-columns {
+  margin: auto;
+  width: 188px;
+  padding: 6px;
+  max-height: calc(100dvh - 24px);
+  overflow: auto;
+  color: var(--md-on-surface);
+  background: var(--md-surface-container-high);
+  border: 0.5px solid var(--md-outline-variant);
+  border-radius: var(--md-radius-card);
+  box-shadow: var(--md-elevation-3);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+#mp-file-columns label {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 12px;
+  min-height: 44px;
+  cursor: pointer;
+  border-radius: var(--md-radius-inner);
+}
+
+#mp-file-columns label:is(:hover, :focus-within) {
+  background: var(--md-ripple);
+}
+
+@supports (position-area: bottom) {
+  #mp-file-columns {
+    position-area: bottom span-left;
+    position-try-fallbacks: flip-block;
+    inset: auto;
+    margin: 4px 0;
+  }
+}
+
+@container files (width < 940px) {
+  .mp-file-extra {
+    display: none;
+  }
+
+  .mp-file-details {
+    display: flex;
+  }
+}
+
+@container files (width < 760px) {
+  .mp-file-buttons :is([data-action='download'], [data-action='share']) {
+    display: none;
+  }
+
+  .mp-file-actions {
+    width: 90px;
+  }
+
+  .mp-file-actions > button {
+    padding-inline: 6px;
+  }
+
+  .mp-file-buttons {
+    padding-right: 0;
+  }
+
+  .mp-file-list .mp-file-buttons [data-action] {
+    width: 44px;
+    height: 44px;
+  }
+}
+
+@container files (width < 680px) {
+  .mp-file-field,
+  .mp-file-list .mp-file-tags {
+    display: none;
+  }
+
+  .mp-file-summary:not(:empty) {
+    display: flex;
+  }
+
+  .mp-file-name {
+    padding: 10px 0;
+  }
+
+  .mp-file-name .mp-file-icon {
+    width: 32px;
+    height: 32px;
+  }
+}
+
+@container files (width < 420px) {
+  .mp-file-time,
+  .mp-file-summary .mp-file-storage:nth-child(3) {
+    display: none;
+  }
+}
+
+@container files (width < 360px) {
+  .mp-file-summary {
+    gap: 5px;
+  }
+}
+
+@media (width < 480px) {
+  .mp-file-table {
+    margin-inline: -10px;
+  }
+}
+
+.mp-file-grid .md-files-grid .md-block-card {
+  container: file-card / inline-size;
+}
+
+@container file-card (width < 270px) {
+  .mp-grid-heading .mp-grid-file-icon {
+    display: none;
+  }
+}
+
+@media (any-pointer: coarse) {
+  .mp-file-grid :is(.md-files-grid, .md-folders-grid) {
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 272px), 1fr));
+  }
+
+  .mp-file-grid .mp-file-check,
+  .mp-file-grid [data-file-id] [data-action='more'] {
+    width: 44px;
+    height: 44px;
+  }
+
+  .mp-file-grid .mp-file-check input {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .mp-file-grid .md-block-card:hover {
+    transform: none;
+    box-shadow: none;
+  }
+}
