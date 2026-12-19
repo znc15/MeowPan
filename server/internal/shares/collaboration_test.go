@@ -111,6 +111,10 @@ func TestInheritedAccessAndReshare(t *testing.T) {
 		svc := NewService(h.db, h.cfg, &fakeAuth{}, &fakeRegistry{driver: h.driver})
 		count, err := svc.CountVisible(ctx, "usr-b")
 		list := decodeData[[]any](t, expect(t, h.do("GET", "/api/v1/shares", "usr-b", ""), 200))
+		page := decodeData[sharePage](t, expect(t, h.do("GET", "/api/v1/shares?limit=1&q=team", "usr-b", ""), 200))
+		if page.AllTotal != want || page.Total != want || len(page.Items) != want {
+			t.Fatalf("visible page: %d of %d, want %d", page.Total, page.AllTotal, want)
+		}
 		if err != nil || count != want || count != len(list) {
 			t.Fatalf("visible shares: count=%d list=%d want=%d err=%v", count, len(list), want, err)
 		}
