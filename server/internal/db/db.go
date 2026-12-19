@@ -476,28 +476,34 @@ func (d *DB) RecordAudit(ctx context.Context, ev domain.AuditEventDTO) {
 	_ = InsertAudit(ctx, d, ev)
 }
 
-// InsertAudit lets a mutation and its security event commit or roll back together.
+// InsertAudit commits the events of one mutation in a single statement.
 func InsertAudit(ctx context.Context, q interface {
 	Exec(context.Context, string, ...any) (sql.Result, error)
-}, ev domain.AuditEventDTO) error {
-	if ev.ID == "" {
-		ev.ID = "aud-" + uuid.NewString()
+}, events ...domain.AuditEventDTO) error {
+	if len(events) == 0 {
+		return nil
 	}
-	if ev.OccurredAt == "" {
-		ev.OccurredAt = domain.NowUTC()
+	args := make([]any, 0, 15*len(events))
+	for _, ev := range events {
+		if ev.ID == "" {
+			ev.ID = "aud-" + uuid.NewString()
+		}
+		if ev.OccurredAt == "" {
+			ev.OccurredAt = domain.NowUTC()
+		}
+		if ev.Level == "" {
+			ev.Level = "info"
+		}
+		if ev.Service == "" {
+			ev.Service = "api"
+		}
+		sanitized := RedactDetails(ev.Details)
+		detailsBytes, _ := json.Marshal(sanitized)
+		args = append(args, ev.ID, ev.OccurredAt, ev.Level, ev.Service, ev.StorageBackend, ev.Action, ev.ActorID, ev.ActorRole, ev.TargetType, ev.TargetID, ev.RequestID, ev.TraceID, ev.ErrorCode, ev.DurationMs, string(detailsBytes))
 	}
-	if ev.Level == "" {
-		ev.Level = "info"
-	}
-	if ev.Service == "" {
-		ev.Service = "api"
-	}
-	sanitized := RedactDetails(ev.Details)
-	detailsBytes, _ := json.Marshal(sanitized)
-	_, err := q.Exec(ctx, `
-		INSERT INTO audit_logs (id, occurred_at, level, service, storage_backend, action, actor_id, actor_role, target_type, target_id, request_id, trace_id, error_code, duration_ms, details_json)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, ev.ID, ev.OccurredAt, ev.Level, ev.Service, ev.StorageBackend, ev.Action, ev.ActorID, ev.ActorRole, ev.TargetType, ev.TargetID, ev.RequestID, ev.TraceID, ev.ErrorCode, ev.DurationMs, string(detailsBytes))
+	values := strings.TrimSuffix(strings.Repeat("(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?),", len(events)), ",")
+	_, err := q.Exec(ctx, `INSERT INTO audit_logs (id, occurred_at, level, service, storage_backend, action, actor_id, actor_role, target_type, target_id, request_id, trace_id, error_code, duration_ms, details_json)
+  VALUES `+values, args...)
 	return err
 }
 
