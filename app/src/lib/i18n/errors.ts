@@ -1,4 +1,4 @@
-import { ApiError, formatApiErrorMessage } from '../api';
+import { ApiError, formatApiErrorMessage, formatShortfall } from '../api';
 import { storageDriverLabel } from '../connectors';
 import { messages, type Locale } from './index';
 
@@ -61,6 +61,10 @@ export function formatError(locale: Locale, error: unknown): string {
   }
   const fields = error.fieldErrors;
   if (locale === 'zh-CN') return Object.values(fields ?? {})[0] || formatApiErrorMessage(error);
+  if (fields?.total_size_bytes === '超过单文件大小上限')
+    return 'This file exceeds the file size limit.';
+  if (fields?.mime_type === '存储策略不接受该文件类型')
+    return 'The destination storage does not accept this file type.';
   if (fields?.current_password) return 'Check your current password.';
   if (fields?.new_password) return messages[locale].errors.shortPassword;
   if (fields?.name) return 'Use 1 to 120 characters for your display name.';
@@ -70,7 +74,7 @@ export function formatError(locale: Locale, error: unknown): string {
   }
   const required = Number(error.params?.required_bytes);
   if (error.code === 'QUOTA_EXCEEDED' && required > 0) {
-    return `Not enough storage. Free up ${Math.ceil(required / 1048576)} MiB.`;
+    return `Not enough storage. Free up ${formatShortfall(required)}.`;
   }
   if (error.code === 'PERMISSION_DENIED' && error.message === '文件或目录已锁定')
     return 'The file or folder is locked.';

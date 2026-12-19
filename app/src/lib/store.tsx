@@ -1056,10 +1056,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
         ? copy.oauth[oauthErr as keyof typeof copy.oauth]
         : `${copy.authFailed} (${oauthErr})`;
       toast(reason, 'error');
-      window.history.replaceState({}, '', window.location.pathname);
+      params.delete('account_added');
     } else if (oauthOk === 'bound') {
       toast(copy.linked, 'success');
-      window.history.replaceState({}, '', window.location.pathname);
+    }
+    if (oauthErr || oauthOk === 'bound') {
+      params.delete('oauth_error');
+      params.delete('oauth');
+      const url = new URL(location.href);
+      url.search = params.toString();
+      window.history.replaceState({}, '', url);
     }
 
     void (async () => {

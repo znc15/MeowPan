@@ -38,6 +38,18 @@ export class ApiError extends Error {
   }
 }
 
+// Round missing space up so freeing the displayed amount covers the shortfall.
+export function formatShortfall(bytes: number): string {
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let scale = 1,
+    i = 0;
+  while (bytes >= scale * 1000 && i < units.length - 1) {
+    scale *= 1000;
+    i++;
+  }
+  return `${Math.ceil((bytes * 100) / scale) / 100} ${units[i]}`;
+}
+
 export function formatApiErrorMessage(err: unknown): string {
   if (!(err instanceof ApiError)) {
     return err instanceof Error ? err.message : '操作失败，请稍后重试';
@@ -46,10 +58,7 @@ export function formatApiErrorMessage(err: unknown): string {
     case 'QUOTA_EXCEEDED': {
       const raw = err.params?.required_bytes;
       const bytes = typeof raw === 'string' || typeof raw === 'number' ? Number(raw) : 0;
-      if (bytes > 0) {
-        const mib = Math.max(1, Math.ceil(bytes / (1024 * 1024)));
-        return `空间不足，还需 ${mib} MiB`;
-      }
+      if (bytes > 0) return `空间不足，还需 ${formatShortfall(bytes)}`;
       return err.message || '存储空间不足';
     }
     case 'SESSION_EXPIRED':
@@ -1306,6 +1315,15 @@ export const api = {
     },
     getPublic(token: string) {
       return requestData<PublicShareDTO>(`/api/v1/public/shares/${encodeURIComponent(token)}`);
+    },
+    save(
+      token: string,
+      body: { node_id: string; version: number; auth_version: number; parent_id: string },
+    ) {
+      return requestData<NodeDTO>(`/api/v1/public/shares/${encodeURIComponent(token)}/save`, {
+        method: 'POST',
+        body,
+      });
     },
     unlockPublic(token: string, code: string) {
       return requestData<PublicShareDTO>(

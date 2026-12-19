@@ -5,7 +5,17 @@ import ReportButton from '../features/ReportButton';
 import ThemeButton from '../components/ui/ThemeButton';
 import Pagination, { usePagination } from '../components/ui/Pagination';
 import Spinner from '../components/ui/Spinner';
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from 'react';
 import { Icon } from '../components/ui/Icon';
 import {
   ApiError,
@@ -20,6 +30,8 @@ import { LanguageButton } from '../lib/i18n/AppearanceButtons';
 import { formatError } from '../lib/i18n/errors';
 import { useApp } from '../lib/store';
 import ShareDocument from './ShareDocument';
+
+const SaveShare = lazy(() => import('../features/SaveShare'));
 
 type PublicShareDTO = BasePublicShare & {
   payment_required?: boolean;
@@ -149,6 +161,21 @@ function previewKind({ fileType, mimeType, mediaKind, name }: PreviewTarget) {
   return 'none';
 }
 
+function useShareLogin() {
+  const { set, openOverlay } = useApp();
+  return (nodeId?: string) => {
+    const target = new URL(location.href);
+    if (nodeId) target.searchParams.set('node_id', nodeId);
+    set('authMode', 'login');
+    openOverlay('auth');
+    history.replaceState(
+      {},
+      '',
+      '/login?redirect=' + encodeURIComponent(target.pathname + target.search),
+    );
+  };
+}
+
 function ShareErrorCard({
   message,
   onRetry,
@@ -158,15 +185,9 @@ function ShareErrorCard({
   onRetry?: () => void;
   showRetry?: boolean;
 }) {
-  const { state, set, openOverlay, closeOverlay } = useApp();
+  const { state, openOverlay, closeOverlay } = useApp();
   const en = state.locale === 'en-US';
-
-  const goLogin = () => {
-    const target = location.pathname + location.search;
-    set('authMode', 'login');
-    openOverlay('auth');
-    history.replaceState({}, '', '/login?redirect=' + encodeURIComponent(target));
-  };
+  const goLogin = useShareLogin();
 
   return (
     <div className="my-auto flex w-full min-w-0 justify-center">
@@ -210,7 +231,7 @@ function ShareErrorCard({
               <button
                 type="button"
                 className="md-btn-filled md-ripple h-10 rounded-[10px] px-4 text-[12px] font-semibold"
-                onClick={goLogin}
+                onClick={() => goLogin()}
               >
                 {en ? 'Sign in to MeowPan' : '登录 MeowPan'}
               </button>
@@ -593,6 +614,7 @@ function FolderBrowser({
   trail,
   revision,
   selectedFile,
+  saveButton,
   onOpenFolder,
   onGoCrumb,
   onSelectFile,
@@ -605,6 +627,7 @@ function FolderBrowser({
   trail: FolderCrumb[];
   revision: number;
   selectedFile: SharedNode | null;
+  saveButton: (node: SharedNode, compact?: boolean) => ReactNode;
   onOpenFolder: (node: SharedNode) => void;
   onGoCrumb: (index: number) => void;
   onSelectFile: (node: SharedNode | null) => void;
@@ -627,6 +650,7 @@ function FolderBrowser({
   const crumbs = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const atRoot = trail.length === 0;
+  const folderSave = !atRoot && !selectedFile && folder && saveButton(folder);
   const showList = canList && !selectedFile && !loading && !error;
   const filterLabel = en ? 'Filter this folder by name' : '按文件名筛选当前目录';
   const rootLabel = en ? 'All files' : '全部文件';
@@ -649,11 +673,11 @@ function FolderBrowser({
 
   return (
     <div className="flex min-w-0 scroll-mt-20 flex-col gap-2" ref={top}>
-      <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
         <nav
           id="share-path"
           aria-label={en ? 'Folder path' : '共享目录面包屑'}
-          className="flex min-w-0 items-center gap-1 text-[14px] font-semibold"
+          className={`flex min-w-0 items-center gap-1 text-[14px] font-semibold sm:flex-1 ${folderSave ? 'sm:basis-full lg:basis-0' : ''}`}
         >
           <button
             id="share-root-btn"
@@ -699,6 +723,7 @@ function FolderBrowser({
             </span>
           )}
         </nav>
+        {folderSave}
         {canList && !selectedFile && (
           <div className="md-container flex h-10 min-w-0 shrink-0 items-center gap-2 rounded-[12px] pl-3 md-text-variant sm:w-64">
             <Icon name="search" className="h-4 w-4 shrink-0" />
@@ -747,6 +772,22 @@ function FolderBrowser({
               {selectedFile.display_name}
             </h2>
           </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {saveButton(selectedFile)}
+            {canDownload(selectedFile) && (
+              <a
+                data-share-download={selectedFile.id}
+                href={api.shares.publicDownloadUrl(token, selectedFile.id)}
+                className="md-btn-filled md-ripple inline-flex h-11 items-center justify-center gap-2 px-4 text-[14px] font-semibold"
+              >
+                <Icon name="download" className="h-4 w-4" />
+                {en ? 'Download file' : '下载文件'}
+              </a>
+            )}
+            <span className="text-[12px] tabular-nums md-text-variant">
+              {fileSize(selectedFile.size_bytes)}
+            </span>
+          </div>
           {canPreview(selectedFile) ? (
             <PreviewPanel
               token={token}
@@ -762,21 +803,6 @@ function FolderBrowser({
           ) : (
             <NoPreviewCard />
           )}
-          <div className="flex flex-wrap items-center gap-3">
-            {canDownload(selectedFile) && (
-              <a
-                data-share-download={selectedFile.id}
-                href={api.shares.publicDownloadUrl(token, selectedFile.id)}
-                className="md-btn-filled md-ripple inline-flex h-11 items-center justify-center gap-2 px-4 text-[14px] font-semibold"
-              >
-                <Icon name="download" className="h-4 w-4" />
-                {en ? 'Download file' : '下载文件'}
-              </a>
-            )}
-            <span className="text-[12px] tabular-nums md-text-variant">
-              {fileSize(selectedFile.size_bytes)}
-            </span>
-          </div>
         </div>
       ) : loading ? (
         <Spinner />
@@ -877,6 +903,7 @@ function FolderBrowser({
                     <Icon name="download" className="h-[18px] w-[18px]" />
                   </a>
                 )}
+                {saveButton(item, true)}
               </li>
             );
           })}
@@ -938,9 +965,55 @@ function UnlockedView({
   const focusedMember = data.is_collection && rootNode && rootNode.id !== data.share_id;
   const [trail, setTrail] = useState<FolderCrumb[]>([]);
   const [selectedFile, setSelectedFile] = useState<SharedNode | null>(null);
+  const [savingNode, setSavingNode] = useState<SharedNode | null>(null);
+  const goLogin = useShareLogin();
   const [revision, setRevision] = useState(0);
   const currentFolder = trail.at(-1) ?? rootNode;
   const current = selectedFile ?? currentFolder;
+  const loginToSave = (node: SharedNode) => goLogin(node.id === rootNode?.id ? undefined : node.id);
+  const saveLabel = state.authenticated
+    ? en
+      ? 'Save to my drive'
+      : '保存到我的网盘'
+    : en
+      ? 'Sign in to save to my drive'
+      : '登录后保存到我的网盘';
+
+  function saveButton(node: SharedNode, compact = false) {
+    if (
+      !state.authReady ||
+      !downloadsEnabled ||
+      !data.auth_version ||
+      data.payment_required ||
+      ((node === rootNode || data.is_collection) && !allowDownload) ||
+      !can(node, 'download') ||
+      (node.kind === 'folder' && !can(node, 'list'))
+    )
+      return null;
+    const label = compact ? saveLabel + (en ? ': ' : '：') + node.display_name : saveLabel;
+    return (
+      <button
+        type="button"
+        id={compact ? undefined : 'share-save-btn'}
+        data-share-save={node.id}
+        className={
+          compact
+            ? 'md-btn-text inline-flex h-10 min-w-10 shrink-0 items-center justify-center gap-1.5 rounded-[10px] px-2 text-[12px] font-semibold'
+            : 'md-btn-tonal inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-[10px] px-4 text-[14px] font-semibold'
+        }
+        aria-label={label}
+        title={compact ? label : undefined}
+        onClick={() => (state.authenticated ? setSavingNode(node) : loginToSave(node))}
+      >
+        <Icon
+          name="folder-input"
+          className={compact ? 'hidden h-4 w-4 sm:block' : 'h-4 w-4 shrink-0'}
+        />
+        {compact ? (en ? 'Save' : '保存') : saveLabel}
+      </button>
+    );
+  }
+  const rootSave = rootNode && current === rootNode && saveButton(rootNode);
 
   const refreshFolder = () => setRevision((value) => value + 1);
   const goCrumb = (index: number) => {
@@ -991,9 +1064,10 @@ function UnlockedView({
             <ShareExpiry at={data.expires_at} />
           </div>
         </div>
-        {allowDownload && (data.is_collection || !isFolder) && (
+        {(rootSave || (allowDownload && (data.is_collection || !isFolder))) && (
           <div className="flex shrink-0 flex-col gap-2">
-            {data.is_collection && (
+            {rootSave}
+            {allowDownload && data.is_collection && (
               <a
                 id="share-archive-btn"
                 href={api.shares.publicArchiveUrl(token)}
@@ -1004,7 +1078,7 @@ function UnlockedView({
                 {en ? 'Download entire collection (ZIP)' : '下载整个合集（ZIP）'}
               </a>
             )}
-            {!isFolder && (
+            {allowDownload && !isFolder && (
               <a
                 id="share-dl-btn"
                 href={api.shares.publicDownloadUrl(token, rootNode?.id)}
@@ -1053,6 +1127,7 @@ function UnlockedView({
           trail={trail}
           revision={revision}
           selectedFile={selectedFile}
+          saveButton={saveButton}
           onOpenFolder={(node) => setTrail((prev) => [...prev, node])}
           onGoCrumb={goCrumb}
           onSelectFile={setSelectedFile}
@@ -1072,6 +1147,21 @@ function UnlockedView({
         />
       ) : (
         <NoPreviewCard />
+      )}
+      {savingNode && data.auth_version && (
+        <Suspense fallback={<Spinner />}>
+          <SaveShare
+            token={token}
+            node={savingNode}
+            authVersion={data.auth_version}
+            members={
+              data.is_collection && savingNode.id === data.share_id ? data.children : undefined
+            }
+            onClose={() => setSavingNode(null)}
+            onReload={reload}
+            onLogin={() => loginToSave(savingNode)}
+          />
+        </Suspense>
       )}
     </div>
   );
@@ -1166,7 +1256,8 @@ function ShareBody({ token }: { token: string }) {
 }
 
 export default function ShareOverlay() {
-  const { state, set, openOverlay, closeOverlay, shareList } = useApp();
+  const { state, set, closeOverlay, shareList } = useApp();
+  const goLogin = useShareLogin();
   const en = state.locale === 'en-US';
   const overlayRef = useRef<HTMLDivElement>(null);
   const guestToken = state.guestShareToken?.trim() ?? '';
@@ -1207,7 +1298,7 @@ export default function ShareOverlay() {
         ),
       ).filter((el) => el.getClientRects().length > 0);
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Tab') return;
+      if (event.key !== 'Tab' || overlay.querySelector('dialog[open]')) return;
       const items = getFocusable();
       if (items.length === 0) {
         event.preventDefault();
@@ -1243,13 +1334,6 @@ export default function ShareOverlay() {
       }
     };
   }, []);
-
-  const goLogin = () => {
-    const target = location.pathname + location.search;
-    set('authMode', 'login');
-    openOverlay('auth');
-    history.replaceState({}, '', '/login?redirect=' + encodeURIComponent(target));
-  };
 
   return (
     <div
@@ -1312,7 +1396,7 @@ export default function ShareOverlay() {
                 id="share-page-login-btn"
                 type="button"
                 className="md-btn-tonal md-ripple flex h-9 shrink-0 items-center gap-1.5 rounded-[10px] px-3 text-[12px] font-semibold sm:h-10 sm:px-4"
-                onClick={goLogin}
+                onClick={() => goLogin()}
                 aria-label={en ? 'Sign in to MeowPan' : '登录 MeowPan'}
               >
                 <Icon name="log-in" className="h-4 w-4" />
