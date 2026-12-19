@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -637,6 +638,77 @@ func TestRunnerBuiltinCleanupExpiredUploads(t *testing.T) {
 	env.driver.mu.Unlock()
 	if len(aborted) != 1 || aborted[0][0] != "objects/up-old" || aborted[0][1] != "drv-up-old" {
 		t.Fatalf("unexpected abort calls: %v", aborted)
+	}
+}
+
+func TestJobHistoryPages(t *testing.T) {
+	env := newJobsEnv(t)
+	// Use the same timestamp across the page boundary to exercise the ID tie-breaker.
+	for i := 1; i <= 206; i++ {
+		status, owner := "succeeded", "usr-a"
+		switch i {
+		case 1:
+			status = "paused"
+		case 2:
+			status = "failed"
+		case 3:
+			status = "canceled"
+		case 4:
+			status = "running"
+		case 5:
+			status = "queued"
+		case 206:
+			owner = "usr-b"
+		}
+		now := "2026-12-01T00:00:00Z"
+		_, err := env.db.Exec(env.ctx, `INSERT INTO jobs (id,user_id,kind,status,created_at,updated_at)
+			VALUES (?,?,?,?,?,?)`, fmt.Sprintf("job-%03d", i), owner, "offline_download", status, now, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	get := func(query, role string) *httptest.ResponseRecorder {
+		return env.doReq(http.MethodGet, "/api/v1/jobs"+query, nil, "usr-a", role)
+	}
+	var legacy []domain.JobDTO
+	decodeEnvelope(t, get("", domain.RoleUser), &legacy)
+	if len(legacy) != 200 || legacy[199].ID != "job-006" {
+		t.Fatalf("unexpected legacy history: %d jobs", len(legacy))
+	}
+	for _, tc := range []struct {
+		query                    string
+		total, page, pages, size int
+		first, last              string
+	}{
+		{"?page=21&all=true", 205, 21, 21, 5, "job-005", "job-001"},
+		{"?filter=active", 3, 1, 1, 3, "job-005", "job-001"},
+		{"?filter=failed&limit=1&page=9", 2, 2, 2, 1, "job-002", "job-002"},
+		{"?filter=completed&limit=101&page=2", 200, 2, 2, 100, "job-105", "job-006"},
+	} {
+		var p jobPage
+		decodeEnvelope(t, get(tc.query, domain.RoleUser), &p)
+		if p.Total != tc.total || p.Page != tc.page || p.TotalPages != tc.pages || len(p.Items) != tc.size ||
+			p.Items[0].ID != tc.first || p.Items[len(p.Items)-1].ID != tc.last ||
+			p.Counts["all"] != 205 || p.Counts["active"] != 3 || p.Counts["completed"] != 200 || p.Counts["failed"] != 2 {
+			t.Fatalf("%s: page=%d/%d, total=%d, size=%d, counts=%v", tc.query, p.Page, p.TotalPages, p.Total, len(p.Items), p.Counts)
+		}
+	}
+	for _, role := range []string{domain.RoleOperator, domain.RoleAdmin} {
+		var p jobPage
+		decodeEnvelope(t, get("?all=true&limit=1", role), &p)
+		if p.Total != 206 || p.Counts["completed"] != 201 || len(p.Items) != 1 || p.Items[0].UserID != "usr-b" {
+			t.Fatalf("all jobs as %s: %+v", role, p)
+		}
+	}
+	var empty jobPage
+	decodeEnvelope(t, env.doReq(http.MethodGet, "/api/v1/jobs?filter=failed&page=2", nil, "usr-b", domain.RoleUser), &empty)
+	if empty.Total != 0 || empty.TotalPages != 0 || empty.Page != 1 || empty.Items == nil || len(empty.Items) != 0 || empty.Counts["all"] != 1 {
+		t.Fatalf("empty filter: %+v", empty)
+	}
+	for _, q := range []string{"?page=0", "?limit=-1", "?filter=unknown"} {
+		if rec := get(q, domain.RoleUser); rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s: expected 400, got %d", q, rec.Code)
+		}
 	}
 }
 

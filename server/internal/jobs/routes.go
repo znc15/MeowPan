@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/meowpan/server/internal/db"
@@ -57,14 +58,17 @@ func (r *Runner) RegisterRoutes(mux *http.ServeMux, authSvc domain.AuthService) 
 	mux.Handle("GET /api/v1/jobs/stream", r.requireAuth(authSvc, r.handleStreamJobs))
 }
 
-func (r *Runner) listJobDTOs(ctx context.Context, principal *domain.Principal, all bool) ([]domain.JobDTO, error) {
-	var rows *sql.Rows
-	var err error
-	if all {
-		rows, err = r.db.Query(ctx, `SELECT `+jobColumns+` FROM jobs ORDER BY created_at DESC, id DESC LIMIT 200`)
-	} else {
-		rows, err = r.db.Query(ctx, `SELECT `+jobColumns+` FROM jobs WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT 200`, principal.UserID)
+func jobScope(principal *domain.Principal, all bool) (where string, args []any, includeOthers bool) {
+	if all && (principal.Role == domain.RoleAdmin || principal.Role == domain.RoleOperator) {
+		return " WHERE 1=1", nil, true
 	}
+	return " WHERE user_id = ?", []any{principal.UserID}, false
+}
+
+const jobOrder = " ORDER BY created_at DESC, id DESC"
+
+func (r *Runner) queryJobs(ctx context.Context, clause string, args ...any) ([]domain.JobDTO, error) {
+	rows, err := r.db.Query(ctx, `SELECT `+jobColumns+` FROM jobs`+clause, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -83,16 +87,80 @@ func (r *Runner) listJobDTOs(ctx context.Context, principal *domain.Principal, a
 	return out, nil
 }
 
+type jobPage struct {
+	Items      []domain.JobDTO `json:"items"`
+	Total      int             `json:"total"`
+	Page       int             `json:"page"`
+	Limit      int             `json:"limit"`
+	TotalPages int             `json:"total_pages"`
+	Counts     map[string]int  `json:"counts"`
+}
+
+func (r *Runner) listJobPage(req *http.Request, scope string, args []any) (jobPage, error) {
+	ctx, params := req.Context(), req.URL.Query()
+	p := jobPage{Page: 1, Limit: 10}
+	for key, dst := range map[string]*int{"page": &p.Page, "limit": &p.Limit} {
+		if params.Has(key) {
+			n, err := strconv.ParseInt(params.Get(key), 10, 32)
+			if err != nil || n < 1 {
+				return p, domain.NewAPIError(400, domain.CodeInvalidArgument, key+" 必须为正整数", false)
+			}
+			*dst = int(n)
+		}
+	}
+	p.Limit = min(p.Limit, 100)
+	const (
+		active    = "status IN ('queued','running','paused')"
+		completed = "status = 'succeeded'"
+		failed    = "status IN ('failed','canceled')"
+	)
+	filter := params.Get("filter")
+	if !params.Has("filter") {
+		filter = "all"
+	}
+	condition, ok := map[string]string{"all": "", "active": active, "completed": completed, "failed": failed}[filter]
+	if !ok {
+		return p, domain.NewAPIError(400, domain.CodeInvalidArgument, "任务筛选条件无效", false)
+	}
+	var total, pending, done, unsuccessful int
+	err := r.db.QueryRow(ctx, `SELECT COUNT(*), COUNT(*) FILTER (WHERE `+active+`),
+		COUNT(*) FILTER (WHERE `+completed+`), COUNT(*) FILTER (WHERE `+failed+`) FROM jobs`+scope, args...).
+		Scan(&total, &pending, &done, &unsuccessful)
+	if err != nil {
+		return p, err
+	}
+	p.Counts = map[string]int{"all": total, "active": pending, "completed": done, "failed": unsuccessful}
+	p.Total = p.Counts[filter]
+	p.TotalPages = (p.Total + p.Limit - 1) / p.Limit
+	p.Page = min(p.Page, max(1, p.TotalPages))
+	if condition != "" {
+		scope += " AND " + condition
+	}
+	p.Items, err = r.queryJobs(ctx, scope+jobOrder+" LIMIT ? OFFSET ?", append(args, p.Limit, (p.Page-1)*p.Limit)...)
+	return p, err
+}
+
 func (r *Runner) handleListJobs(w http.ResponseWriter, req *http.Request) {
 	principal := domain.PrincipalFromContext(req.Context())
 	if principal == nil {
 		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusUnauthorized, domain.CodeSessionExpired, "请先登录", false))
 		return
 	}
-	all := req.URL.Query().Get("all") == "true" &&
-		(principal.Role == domain.RoleAdmin || principal.Role == domain.RoleOperator)
-	list, err := r.listJobDTOs(req.Context(), principal, all)
+	params := req.URL.Query()
+	scope, args, _ := jobScope(principal, params.Get("all") == "true")
+	var list any
+	var err error
+	if params.Has("page") || params.Has("limit") || params.Has("filter") {
+		list, err = r.listJobPage(req, scope, args)
+	} else {
+		list, err = r.queryJobs(req.Context(), scope+jobOrder+" LIMIT 200", args...)
+	}
 	if err != nil {
+		var apiErr *domain.APIError
+		if errors.As(err, &apiErr) {
+			httpwrap.WriteError(w, req, apiErr)
+			return
+		}
 		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "读取任务列表失败", true))
 		return
 	}
@@ -251,8 +319,7 @@ func (r *Runner) handleStreamJobs(w http.ResponseWriter, req *http.Request) {
 		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "流式响应不受支持", false))
 		return
 	}
-	all := req.URL.Query().Get("all") == "true" &&
-		(principal.Role == domain.RoleAdmin || principal.Role == domain.RoleOperator)
+	scope, args, all := jobScope(principal, req.URL.Query().Get("all") == "true")
 
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -265,7 +332,7 @@ func (r *Runner) handleStreamJobs(w http.ResponseWriter, req *http.Request) {
 	sub := &subscriber{userID: principal.UserID, all: all, ch: make(chan []byte, 32)}
 	r.subscribe(sub)
 	defer r.unsubscribe(sub)
-	list, err := r.listJobDTOs(req.Context(), principal, all)
+	list, err := r.queryJobs(req.Context(), scope+jobOrder+" LIMIT 200", args...)
 	if err != nil {
 		list = []domain.JobDTO{}
 	}
@@ -303,7 +370,8 @@ func (r *Runner) handleStreamJobs(w http.ResponseWriter, req *http.Request) {
 			}
 			flusher.Flush()
 		case <-changes:
-			jobs, e := r.listJobDTOs(req.Context(), principal, all)
+			// Retrying an older job changes updated_at, not its position in the history.
+			jobs, e := r.queryJobs(req.Context(), scope+" ORDER BY updated_at DESC, id DESC LIMIT 200", args...)
 			if e != nil {
 				return
 			}
