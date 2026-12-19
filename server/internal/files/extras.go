@@ -149,25 +149,33 @@ func (s *Service) archive(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, errInvalid("请选择 1 至 1000 项"))
 		return
 	}
-	entries, err := s.archiveDownloadEntries(ctx, uid, req.IDs)
+	ServeArchive(w, r, s.database, s.storageReg, uid, req.IDs, req.Filename)
+}
+
+// ServeArchive streams a ZIP for roots already authorized by the calling route.
+func ServeArchive(w http.ResponseWriter, r *http.Request, database *db.DB, registry domain.StorageRegistry, uid string, ids []string, filename string) bool {
+	ctx := r.Context()
+	entries, err := archiveDownloadEntries(ctx, database, uid, ids)
 	if err != nil {
 		httpwrap.WriteError(w, r, asAPIError(err, 500, domain.CodeInternalError, "查询压缩项目失败"))
-		return
+		return false
 	}
-	if req.Filename == "" {
-		req.Filename = "MeowPan.zip"
+	if filename == "" {
+		filename = "MeowPan.zip"
 	}
-	if !strings.EqualFold(path.Ext(req.Filename), ".zip") {
-		req.Filename += ".zip"
+	if !strings.EqualFold(path.Ext(filename), ".zip") {
+		filename += ".zip"
 	}
-	out := &archiveResponse{w: w, filename: sanitizeFilename(req.Filename)}
-	if err := s.writeArchive(ctx, httpwrap.ThrottleDownload(r, s.database, uid, out), entries); err != nil {
+	out := &archiveResponse{w: w, filename: sanitizeFilename(filename)}
+	if err := writeArchive(ctx, registry, httpwrap.ThrottleDownload(r, database, uid, out), entries); err != nil {
 		if out.started {
 			// A normal return would terminate the truncated HTTP body successfully.
 			panic(http.ErrAbortHandler)
 		}
 		httpwrap.WriteError(w, r, asAPIError(err, 500, domain.CodeInternalError, "生成压缩包失败"))
+		return false
 	}
+	return true
 }
 
 // ZIP buffers headers and compressed data. Only the first HTTP write commits the download.
@@ -192,13 +200,13 @@ type archiveDownloadEntry struct {
 	size              int64
 }
 
-func (s *Service) archiveDownloadEntries(ctx context.Context, uid string, ids []string) ([]archiveDownloadEntry, error) {
+func archiveDownloadEntries(ctx context.Context, database *db.DB, uid string, ids []string) ([]archiveDownloadEntry, error) {
 	args := []any{uid}
 	for _, id := range ids {
 		args = append(args, id)
 	}
 	// UNION visits overlapping subtrees once, even when a descendant is selected first.
-	rows, err := s.database.Query(ctx, `WITH RECURSIVE tree(id, kind) AS (
+	rows, err := database.Query(ctx, `WITH RECURSIVE tree(id, kind) AS (
 		SELECT id, kind FROM nodes WHERE owner_id=? AND deleted_at IS NULL AND id IN (`+placeholders(len(ids))+`)
 		UNION
 		SELECT n.id, n.kind FROM nodes n JOIN tree t ON n.parent_id=t.id
@@ -265,13 +273,15 @@ func (s *Service) archiveDownloadEntries(ctx context.Context, uid string, ids []
 		}
 	}
 	for _, n := range roots {
-		n.name = archiveRootName(n.name, n.folder, names)
+		n.name = ArchiveRootName(n.name, n.folder, names)
 		walk(n, "")
 	}
 	return entries, nil
 }
 
-func archiveRootName(name string, folder bool, names map[string]int) string {
+// ArchiveRootName assigns unique names for roots sharing a virtual directory.
+// Seed names with all original names in lowercase before processing them in order.
+func ArchiveRootName(name string, folder bool, names map[string]int) string {
 	key := strings.ToLower(name)
 	names[key]++
 	if names[key] == 1 {
@@ -300,13 +310,13 @@ func archiveRootName(name string, folder bool, names map[string]int) string {
 	}
 }
 
-func (s *Service) writeArchive(ctx context.Context, out io.Writer, entries []archiveDownloadEntry) error {
+func writeArchive(ctx context.Context, registry domain.StorageRegistry, out io.Writer, entries []archiveDownloadEntry) error {
 	drivers := map[string]domain.StorageDriver{}
 	for _, e := range entries {
 		if e.folder || drivers[e.policy] != nil {
 			continue
 		}
-		d, ae := domain.DriverForIO(ctx, s.storageReg, e.policy)
+		d, ae := domain.DriverForIO(ctx, registry, e.policy)
 		if ae != nil {
 			return ae
 		}

@@ -16,7 +16,7 @@ func (s *Service) registerBrowseRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/browse", s.authSvc.RequireAuth(http.HandlerFunc(s.handleListFiles)))
 }
 
-type browseFolder struct {
+type BrowseFolder struct {
 	ParentID string `json:"parent_id"`
 	Name     string `json:"name"`
 }
@@ -26,7 +26,7 @@ type browsePage struct {
 	Offset      int                     `json:"offset"`
 	Cursor      *string                 `json:"cursor"`
 	Previous    *string                 `json:"prev_cursor"`
-	Parents     map[string]browseFolder `json:"parents"`
+	Parents     map[string]BrowseFolder `json:"parents"`
 	ChildCounts map[string]int64        `json:"child_counts"`
 	CategoryIDs map[string][]string     `json:"category_ids"`
 	Tags        []string                `json:"tags"`
@@ -145,7 +145,7 @@ func (s *Service) browseFilters(q url.Values, search, tag, typ, media string) ([
 
 func (s *Service) writeBrowsePage(w http.ResponseWriter, r *http.Request, uid, parent, scope, binding string, offset, limit int, nodes []domain.NodeDTO, meta domain.PageMeta) {
 	page := browsePage{
-		PageMeta: meta, Offset: offset, Parents: map[string]browseFolder{},
+		PageMeta: meta, Offset: offset, Parents: map[string]BrowseFolder{},
 		ChildCounts: map[string]int64{}, CategoryIDs: map[string][]string{}, Tags: []string{},
 	}
 	if offset > 0 {
@@ -166,7 +166,7 @@ func (s *Service) writeBrowsePage(w http.ResponseWriter, r *http.Request, uid, p
 	delete(parents, "root")
 	ctx := r.Context()
 	if len(parents) > 0 {
-		if err := s.browseParents(ctx, uid, parents, page.Parents); err != nil {
+		if err := BrowseParents(ctx, s.database, uid, parents, page.Parents); err != nil {
 			httpwrap.WriteError(w, r, browseError("读取目录路径失败"))
 			return
 		}
@@ -199,15 +199,18 @@ func (s *Service) writeBrowsePage(w http.ResponseWriter, r *http.Request, uid, p
 	_ = json.NewEncoder(w).Encode(map[string]any{"data": nodes, "page": page, "request_id": reqID})
 }
 
-// Resolve only ancestors of this page, including intermediate folders that
+// BrowseParents resolves only ancestors of these folders, including intermediate folders that
 // are absent from a filtered result. UNION shares common paths.
-func (s *Service) browseParents(ctx context.Context, uid string, ids map[string]bool, out map[string]browseFolder) error {
+func BrowseParents(ctx context.Context, q db.Reader, uid string, ids map[string]bool, out map[string]BrowseFolder) error {
+	if len(ids) == 0 {
+		return nil
+	}
 	args := []any{uid}
 	for id := range ids {
 		args = append(args, id)
 	}
 	marks := strings.Repeat("?,", len(ids)-1) + "?"
-	rows, err := s.database.Query(ctx, `WITH RECURSIVE ancestors(id, parent_id, display_name) AS (
+	rows, err := q.Query(ctx, `WITH RECURSIVE ancestors(id, parent_id, display_name) AS (
 		SELECT id, parent_id, display_name FROM nodes
 		WHERE owner_id = ? AND deleted_at IS NULL AND kind = 'folder' AND id IN (`+marks+`)
 		UNION
@@ -220,7 +223,7 @@ func (s *Service) browseParents(ctx context.Context, uid string, ids map[string]
 	defer rows.Close()
 	for rows.Next() {
 		var id string
-		var f browseFolder
+		var f BrowseFolder
 		if err := rows.Scan(&id, &f.ParentID, &f.Name); err != nil {
 			return err
 		}
