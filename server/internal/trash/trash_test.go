@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -454,6 +455,24 @@ func TestListTrashMixedRoots(t *testing.T) {
 		got := result.Data[i]
 		if got.ID != w.id || got.SubtreeCount != w.count || got.SubtreeBytes != w.bytes {
 			t.Fatalf("item %d: got %s (%d, %s bytes), want %+v", i, got.ID, got.SubtreeCount, got.SubtreeBytes, w)
+		}
+	}
+
+	// Keep the independent root separate at the page boundary, even when
+	// its deletion time matches its ancestor's and the requested page is gone.
+	for _, tc := range []struct {
+		query string
+		page  int
+		items []TrashItemDTO
+	}{
+		{"limit=2", 1, result.Data[:2]},
+		{"limit=2&page=99", 2, result.Data[2:]},
+	} {
+		got := h.listPage(t, "usr-a", tc.query)
+		if got.Page != tc.page || got.Limit != 2 || got.TotalPages != 2 || got.Total != 3 ||
+			got.AllTotal != 3 || got.TotalBytes != "4294967307" || got.RetentionDays != 30 ||
+			!reflect.DeepEqual(got.Items, tc.items) {
+			t.Fatalf("%s: %+v", tc.query, got)
 		}
 	}
 }

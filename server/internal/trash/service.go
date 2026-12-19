@@ -145,12 +145,9 @@ func placeholders(n int) string {
 	return strings.Join(parts, ",")
 }
 
-func (s *Service) retentionDays(ctx context.Context, ownerID string) int {
+func (s *Service) retentionDays(row *sql.Row) int {
 	var days int
-	err := s.database.QueryRow(ctx, `
-		SELECT g.trash_retention_days FROM users u JOIN groups g ON g.id = u.group_id WHERE u.id = ?
-	`, ownerID).Scan(&days)
-	if err == nil && days >= 0 {
+	if err := row.Scan(&days); err == nil && days >= 0 {
 		return days
 	}
 	if s.cfg != nil && s.cfg.TrashRetentionDays >= 0 {
@@ -201,11 +198,36 @@ func (s *Service) CountRoots(ctx context.Context, uid string) (int, error) {
 	return count, err
 }
 
-// CROSS JOIN keeps SQLite looking up children and versions by index from the subtree.
-// Aggregate history separately so versions don't multiply node counts or current bytes.
-const listTrashSQL = `
-	WITH RECURSIVE subtree(root_id, id, kind, size_bytes) AS (
-		SELECT n.id, n.id, n.kind, n.size_bytes FROM nodes n WHERE ` + db.TrashRootWhere + `
+type trashPage struct {
+	httpwrap.ListPage
+	Items         []*TrashItemDTO `json:"items"`
+	AllTotal      int             `json:"all_total"`
+	TotalBytes    int64           `json:"total_bytes,string"`
+	RetentionDays int             `json:"retention_days"`
+}
+
+const trashOrder = ` ORDER BY n.deleted_at DESC, n.id DESC`
+
+// Count roots, but charge every deleted file and its retained versions exactly once.
+func trashSummarySQL(filter string) string {
+	return `WITH deleted AS (
+		SELECT n.id, n.display_name, n.kind, n.size_bytes, (` + db.TrashRootWhere + `) AS is_root
+		FROM nodes n WHERE n.owner_id = ? AND n.deleted_at IS NOT NULL
+	)
+	SELECT COUNT(*) FILTER (WHERE is_root), COUNT(*) FILTER (WHERE is_root` + filter + `),
+		CAST(COALESCE(SUM(CASE WHEN n.kind = 'file' THEN n.size_bytes + COALESCE((
+			SELECT SUM(h.size_bytes) FROM file_history h WHERE h.node_id = n.id
+		), 0) ELSE 0 END), 0) AS BIGINT)
+	FROM deleted n`
+}
+
+// Limit the roots before walking any subtrees. CROSS JOIN keeps SQLite looking up
+// children and versions by index. Separate aggregates avoid multiplying current bytes.
+func listTrashSQL(rootSuffix string) string {
+	return `WITH RECURSIVE roots AS (
+		SELECT n.id, n.kind, n.size_bytes FROM nodes n WHERE ` + db.TrashRootWhere + rootSuffix + `
+	), subtree(root_id, id, kind, size_bytes) AS (
+		SELECT id, id, kind, size_bytes FROM roots
 		UNION ALL
 		SELECT s.root_id, n.id, n.kind, n.size_bytes
 		FROM subtree s CROSS JOIN nodes n
@@ -223,8 +245,8 @@ const listTrashSQL = `
 	)
 	SELECT ` + nodeSelectColumns + `, t.item_count, CAST(t.current_bytes + COALESCE(h.history_bytes, 0) AS BIGINT)
 	FROM totals t JOIN nodes n ON n.id = t.root_id
-	LEFT JOIN history h ON h.root_id = t.root_id
-	ORDER BY n.deleted_at DESC, n.id DESC`
+	LEFT JOIN history h ON h.root_id = t.root_id` + trashOrder
+}
 
 func (s *Service) handleListTrash(w http.ResponseWriter, r *http.Request) {
 	p := domain.PrincipalFromContext(r.Context())
@@ -232,36 +254,87 @@ func (s *Service) handleListTrash(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, statusErr(http.StatusUnauthorized, domain.CodeSessionExpired, "登录已过期", false))
 		return
 	}
-	retention := s.retentionDays(r.Context(), p.UserID)
-	rows, err := s.database.Query(r.Context(), listTrashSQL, p.UserID, p.UserID)
-	if err != nil {
-		httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "查询回收站失败", true))
+	params := r.URL.Query()
+	paged := params.Has("page") || params.Has("limit") || params.Has("q")
+	var result trashPage
+	if paged {
+		page, apiErr := httpwrap.ParseListPage(r)
+		if apiErr != nil {
+			httpwrap.WriteError(w, r, apiErr)
+			return
+		}
+		result.ListPage = page
+	}
+	if apiErr := s.listTrash(r.Context(), p.UserID, params.Get("q"), &result); apiErr != nil {
+		httpwrap.WriteError(w, r, apiErr)
 		return
 	}
+	if paged {
+		httpwrap.WriteJSON(w, r, http.StatusOK, result)
+		return
+	}
+	total := int64(len(result.Items))
+	httpwrap.WriteList(w, r, http.StatusOK, result.Items, domain.PageMeta{Total: &total})
+}
+
+func (s *Service) listTrash(ctx context.Context, uid, q string, result *trashPage) *domain.APIError {
+	queryRow, query := s.database.SQL.QueryRowContext, s.database.SQL.QueryContext
+	rebind := s.database.Rebind
+	args := []any{uid}
+	suffix := ""
+	if result.Limit > 0 {
+		// A concurrent restore or purge must not shift the page after we clamp it.
+		tx, err := s.database.SQL.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+		if err != nil {
+			return statusErr(http.StatusInternalServerError, domain.CodeInternalError, "查询回收站失败", true)
+		}
+		defer tx.Rollback()
+		queryRow, query = tx.QueryRowContext, tx.QueryContext
+		if strings.TrimSpace(q) != "" {
+			suffix = " AND " + s.database.NameMatch()
+			args = append(args, db.ContainsPattern(q))
+		}
+		var total int
+		err = queryRow(ctx, rebind(trashSummarySQL(suffix)), append([]any{uid}, args...)...).
+			Scan(&result.AllTotal, &total, &result.TotalBytes)
+		if err != nil {
+			return statusErr(http.StatusInternalServerError, domain.CodeInternalError, "统计回收站失败", true)
+		}
+		result.SetTotal(total)
+		suffix += trashOrder + " LIMIT ? OFFSET ?"
+		args = append(args, result.Limit, result.Offset())
+	}
+	result.RetentionDays = s.retentionDays(queryRow(ctx, rebind(`
+		SELECT g.trash_retention_days FROM users u JOIN groups g ON g.id = u.group_id WHERE u.id = ?
+	`), uid))
+	result.Items = make([]*TrashItemDTO, 0, result.Limit)
+	if result.Limit > 0 && result.Total == 0 {
+		return nil
+	}
+	rows, err := query(ctx, rebind(listTrashSQL(suffix)), append(args, uid)...)
+	if err != nil {
+		return statusErr(http.StatusInternalServerError, domain.CodeInternalError, "查询回收站失败", true)
+	}
 	defer rows.Close()
-	items := make([]*TrashItemDTO, 0)
 	for rows.Next() {
 		var count int
 		var bytes int64
 		node, orig, err := scanNode(rows, &count, &bytes)
 		if err != nil {
-			httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "解析回收站项失败", true))
-			return
+			return statusErr(http.StatusInternalServerError, domain.CodeInternalError, "解析回收站项失败", true)
 		}
-		items = append(items, &TrashItemDTO{
+		result.Items = append(result.Items, &TrashItemDTO{
 			NodeDTO:          *node,
 			SubtreeCount:     count,
 			SubtreeBytes:     domain.FormatBytesString(bytes),
-			RetentionDays:    retention,
+			RetentionDays:    result.RetentionDays,
 			OriginalParentID: orig,
 		})
 	}
 	if err := rows.Err(); err != nil {
-		httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "读取回收站失败", true))
-		return
+		return statusErr(http.StatusInternalServerError, domain.CodeInternalError, "读取回收站失败", true)
 	}
-	total := int64(len(items))
-	httpwrap.WriteList(w, r, http.StatusOK, items, domain.PageMeta{Total: &total})
+	return nil
 }
 
 func decodeOptionalJSON(r *http.Request, dst any) *domain.APIError {
