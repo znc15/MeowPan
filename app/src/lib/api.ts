@@ -302,6 +302,25 @@ export interface ProbeResultDTO {
   checked_at: string;
 }
 
+export interface FileBatchRequest {
+  operation: 'rename' | 'move' | 'star';
+  items: Array<{ id: string; etag: string; display_name?: string }>;
+  preview?: boolean;
+  target_parent_id?: string;
+  auto_rename?: boolean;
+  starred?: boolean;
+}
+
+export interface FileBatchResult {
+  applied: boolean;
+  items: Array<{
+    id: string;
+    display_name?: string;
+    changed: boolean;
+    error?: ApiErrorBody;
+  }>;
+}
+
 export interface NodeDTO {
   id: string;
   parent_id: string;
@@ -1006,10 +1025,18 @@ export const api = {
     trash(id: string) {
       return requestRaw<void>(`/api/v1/files/${encodeURIComponent(id)}`, { method: 'DELETE' });
     },
-    copy(id: string, body: { target_parent_id?: string; display_name?: string } = {}) {
+    batch(body: FileBatchRequest, signal?: AbortSignal) {
+      return requestData<FileBatchResult>('/api/v1/files/batch', { method: 'POST', body, signal });
+    },
+    copy(
+      id: string,
+      body: { target_parent_id?: string; display_name?: string } = {},
+      ifMatch?: string,
+    ) {
       return requestData<NodeDTO>(`/api/v1/files/${encodeURIComponent(id)}/copies`, {
         method: 'POST',
         body,
+        headers: ifMatch ? { 'If-Match': ifMatch } : undefined,
       });
     },
     downloadUrl(id: string) {

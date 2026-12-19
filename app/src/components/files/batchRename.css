@@ -1,0 +1,120 @@
+#modal-box:has(#batch-rename-dialog) {
+  max-width: 680px;
+}
+
+#batch-rename-dialog {
+  gap: 16px;
+}
+
+#batch-rename-dialog .mp-tabs {
+  background: var(--md-surface-container);
+  border-radius: calc(var(--md-radius-ctrl) + 3px);
+  padding: 3px;
+  gap: 2px;
+}
+
+#batch-rename-dialog .mp-tabs button {
+  flex: 1;
+  padding-inline: 6px;
+}
+
+.mp-rename-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.mp-rename-fields:has(:nth-child(3)) {
+  grid-template-columns: minmax(0, 2fr) repeat(2, minmax(80px, 1fr));
+}
+
+.mp-rename-fields input[aria-invalid='true'] {
+  border-color: var(--rx-red-9);
+}
+
+.mp-rename-preview {
+  max-height: clamp(120px, 100dvh - 352px, 360px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-radius: var(--md-radius-inner);
+  border: 0.5px solid var(--md-outline-variant);
+  background: var(--md-surface-sheet);
+  color: var(--md-on-surface-variant);
+}
+
+.mp-rename-preview table {
+  table-layout: fixed;
+  width: 100%;
+  text-align: left;
+}
+
+.mp-rename-preview th,
+.mp-rename-preview td {
+  padding: 10px 16px;
+}
+
+.mp-rename-preview th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--md-surface-container);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.mp-rename-preview tr + tr {
+  border-top: 0.5px solid var(--md-outline-variant);
+}
+
+.mp-rename-preview td span {
+  white-space: pre-wrap;
+}
+
+.mp-rename-preview td + td {
+  position: relative;
+}
+
+.mp-rename-preview td + td > svg {
+  position: absolute;
+  top: calc(50% - 7px);
+  left: -7px;
+  color: var(--md-outline);
+}
+
+.mp-rename-preview [data-changed='true'] td + td span {
+  color: var(--md-primary);
+  font-weight: 500;
+}
+
+.mp-rename-preview [data-error='true'] {
+  background: var(--rx-red-2);
+}
+
+.mp-rename-error {
+  color: var(--rx-red-11);
+  font-size: 12px;
+}
+
+#batch-rename-dialog .mp-end {
+  margin-inline-start: auto;
+}
+
+@media (width < 500px) {
+  #batch-rename-dialog {
+    padding: 16px;
+    gap: 12px;
+  }
+
+  #batch-rename-dialog .mp-tabs button {
+    font-size: 12px;
+  }
+
+  .mp-rename-fields {
+    gap: 8px;
+  }
+
+  .mp-rename-preview th,
+  .mp-rename-preview td {
+    padding: 10px 12px;
+  }
+}

@@ -72,6 +72,8 @@ export function formatError(locale: Locale, error: unknown): string {
   if (error.code === 'QUOTA_EXCEEDED' && required > 0) {
     return `Not enough storage. Free up ${Math.ceil(required / 1048576)} MiB.`;
   }
+  if (error.code === 'PERMISSION_DENIED' && error.message === '文件或目录已锁定')
+    return 'The file or folder is locked.';
   const message = englishErrors[error.code] ?? error.message;
   return error.requestId ? `${message} (Request ID: ${error.requestId})` : message;
 }
