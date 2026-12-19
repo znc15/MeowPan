@@ -35,9 +35,9 @@ export default function Sidebar() {
   const offlineEnabled = state.features.offline_enabled;
   const billingEnabled = state.features.billing_enabled;
 
-  const badgeShares = state.shares.length;
+  const badgeShares = state.shareCount ?? '—';
   const badgeTasks = state.jobCounts.all;
-  const badgeTrash = state.trash.length;
+  const badgeTrash = state.trashCount ?? '—';
 
   const hasLimit = state.quotaLimitBytes > 0;
   const usedGB = state.quotaUsedBytes / 1e9;

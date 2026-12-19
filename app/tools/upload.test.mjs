@@ -91,6 +91,16 @@ try {
       if (!path.startsWith('/api/')) return real(url, options);
       if (path.endsWith('/bootstrap') || path.endsWith('/auth/me')) return ok(setup);
       if (path.endsWith('/policies')) return ok(policies);
+      if (path.endsWith('/workspace/counts')) return ok({ shares: 0, trash: 0 });
+      if (path.endsWith('/jobs'))
+        return ok({
+          items: [],
+          counts: { all: 0, active: 0, completed: 0, failed: 0 },
+          total: 0,
+          page: 1,
+          limit: 10,
+          total_pages: 0,
+        });
       if (
         path.endsWith('/folders') ||
         (path.endsWith('/browse') && new URL(url, location.href).searchParams.has('name'))

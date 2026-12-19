@@ -259,6 +259,22 @@ try {
   await page.reload({ waitUntil: 'networkidle2' });
   await click('#sidebar [data-category-id][title="交付材料"]');
   await page.waitForSelector(card('report-09999'));
+  // Undo should restore category membership without fetching the entire trash
+  // or share list while the file view remains open.
+  const collections = [];
+  page.on('request', (r) => {
+    const path = new URL(r.url()).pathname;
+    if (r.method() === 'GET' && ['/api/v1/trash', '/api/v1/shares'].includes(path))
+      collections.push(path);
+  });
+  await click(card('report-09999') + ' [data-action="more"]');
+  await click('#context-menu ::-p-text(移至回收站)');
+  await count('共 0 项');
+  await page.waitForFunction(() => document.querySelector('#badge-trash')?.textContent === '1');
+  await click('#toast-container button');
+  await count('共 1 项');
+  await page.waitForFunction(() => document.querySelector('#badge-trash')?.textContent === '0');
+  assert.deepEqual(collections, []);
   await page.focus(card('report-09999'));
   await page.keyboard.press('Space');
   await click('#batch-category-btn');
@@ -270,7 +286,7 @@ try {
   );
   assert.deepEqual(errors, []);
   console.log(
-    'Passed: 10,000 files, current-page refresh, selection, locate, filters, palette, move and mobile layout.',
+    'Passed: 10,000 files, current-page refresh, selection, locate, filters, palette, move, trash undo and mobile layout.',
   );
 } finally {
   await browser?.close();

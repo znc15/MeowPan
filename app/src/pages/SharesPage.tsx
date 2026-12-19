@@ -2,7 +2,7 @@ import { useEffect, useState, type CSSProperties } from 'react';
 import ShareAccess from '../features/ShareAccess';
 import ShareExpiry from '../features/ShareExpiry';
 import { SharedInbox, SubmissionInbox } from '../features/SharedInbox';
-import { Popup, Tabs } from '../components/ui/Common';
+import { CollectionError, Popup, Tabs } from '../components/ui/Common';
 import { Icon } from '../components/ui/Icon';
 import Pagination, { usePagination } from '../components/ui/Pagination';
 import Spinner from '../components/ui/Spinner';
@@ -344,6 +344,8 @@ export default function SharesPage() {
         <SubmissionInbox key={state.user.id} />
       ) : loadedUser !== state.user.id ? (
         <Spinner />
+      ) : state.sharesError ? (
+        <CollectionError error={state.sharesError} retry={refreshShares} />
       ) : (
         <>
           <div className="mb-5 grid grid-cols-3 gap-3">

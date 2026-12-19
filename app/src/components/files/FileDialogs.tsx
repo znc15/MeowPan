@@ -231,7 +231,7 @@ export function ShareDialog({ file }: { file: FileItem }) {
     state: { workspacePrefs: defaults, locale },
     toast,
     closeModal,
-    refreshShares,
+    refreshCounts,
   } = useApp();
   const en = locale === 'en-US';
   const [usePwd, setUsePwd] = useState(defaults.share_code);
@@ -289,7 +289,7 @@ export function ShareDialog({ file }: { file: FileItem }) {
         extractCode: created.extract_code || '',
         expiresAt: created.expires_at,
       });
-      await refreshShares();
+      await refreshCounts();
       toast(en ? 'Link created' : '分享链接已创建', 'success');
     } catch (err) {
       setError(formatApiErrorMessage(err));

@@ -145,11 +145,18 @@ export function getCountLabel(state: AppState): string {
       return count(n, '项', 'item');
     }
     case 'shares':
-      return count(getFilteredShares(state).length, '条分享', 'share');
+      if (state.shareCount === null || state.sharesError) return '';
+      return count(
+        state.shareFilter === 'all' ? state.shareCount : getFilteredShares(state).length,
+        '条分享',
+        'share',
+      );
     case 'tasks':
       return count(state.jobCounts.all, '个任务', 'task');
     case 'trash':
-      return count(state.trash.length, '项', 'item');
+      return state.trashCount === null || state.trashError
+        ? ''
+        : count(state.trashCount, '项', 'item');
     case 'settings':
       if (state.settingsTab !== 'policies') return '';
       return messages[state.locale].availablePolicies(

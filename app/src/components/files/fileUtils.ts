@@ -21,7 +21,9 @@ export function triggerDownload(fileId: string): void {
 }
 
 export function useFileActions() {
-  const { state, set, toast, refreshFiles, refreshTrash, refreshShares, refreshUser } = useApp();
+  const { state, set, toast, refreshFiles, refreshAfterTrash, refreshUser, goNav } = useApp();
+  const en = state.locale === 'en-US';
+  const owner = state.user.id;
 
   const toggleStar = useCallback(
     async (file: FileItem) => {
@@ -61,8 +63,36 @@ export function useFileActions() {
         if (state.inspectedId && succeededIds.includes(state.inspectedId)) {
           set('inspectedId', null);
         }
-        await Promise.allSettled([refreshFiles(), refreshTrash(), refreshShares()]);
-        toast(`已将 ${succeededIds.length} 项移至回收站`, 'success');
+        const n = succeededIds.length;
+        const undo = async () => {
+          let restored = 0;
+          for (const id of succeededIds) {
+            try {
+              await api.trash.restore(id);
+              restored++;
+            } catch {
+              // Conflicts stay in Trash for explicit resolution.
+            }
+          }
+          await refreshAfterTrash();
+          if (restored === n) {
+            toast(en ? `Restored ${n} item${n === 1 ? '' : 's'}` : `已还原 ${n} 项`, 'success');
+          } else {
+            toast(
+              en
+                ? `Restored ${restored} of ${n}. Check Trash.`
+                : `已还原 ${restored} 项，另有 ${n - restored} 项需在回收站处理`,
+              'error',
+              { owner, label: en ? 'View trash' : '查看回收站', run: () => goNav('trash') },
+            );
+          }
+        };
+        await refreshAfterTrash();
+        toast(
+          en ? `Moved ${n} item${n === 1 ? '' : 's'} to trash` : `已将 ${n} 项移至回收站`,
+          'success',
+          { owner, label: en ? 'Undo' : '撤销', run: undo },
+        );
       }
       if (failed.length > 0) {
         toast(
@@ -72,7 +102,7 @@ export function useFileActions() {
       }
       return failed;
     },
-    [state.files, state.inspectedId, refreshFiles, refreshShares, refreshTrash, set, toast],
+    [state.files, state.inspectedId, refreshAfterTrash, en, owner, goNav, set, toast],
   );
 
   const copyItems = useCallback(

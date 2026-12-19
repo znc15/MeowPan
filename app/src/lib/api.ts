@@ -806,6 +806,7 @@ export function loginProviders(providers: OAuthProviderDTO[]) {
 /* ---------- API Endpoint Methods ---------- */
 
 export const api = {
+  workspaceCounts: () => requestData<{ shares: number; trash: number }>('/api/v1/workspace/counts'),
   async bootstrap(): Promise<BootstrapDTO> {
     const data = await requestData<BootstrapDTO>('/api/v1/bootstrap');
     if (data.csrf_token) setCsrfToken(data.csrf_token);

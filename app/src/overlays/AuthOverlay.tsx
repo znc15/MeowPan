@@ -17,7 +17,7 @@ type FieldErrors = Record<string, string>;
 
 export default function AuthOverlay({ onCancelAdd }: { onCancelAdd?: () => void } = {}) {
   const adding = !!onCancelAdd;
-  const { state, set, toast, openOverlay, finishLogin, refreshAll, refreshBootstrap } = useApp();
+  const { state, set, toast, openOverlay, finishLogin, refreshBootstrap } = useApp();
   const needsSetup = !adding && state.needsSetup;
   const registrationEnabled = !adding && (state.features.registration_enabled || needsSetup);
   const back = () => {
@@ -199,7 +199,6 @@ export default function AuthOverlay({ onCancelAdd }: { onCancelAdd?: () => void 
       // personal file lists must not hold up an admin redirect.
       await refreshBootstrap();
       finishLogin(user);
-      void refreshAll();
       toast(wasSetup ? '注册成功，已设为系统管理员' : isLogin ? '登录成功' : '注册成功', 'success');
     } catch (err) {
       if (!isLogin && err instanceof ApiError && err.code === 'EMAIL_VERIFICATION_REQUIRED') {

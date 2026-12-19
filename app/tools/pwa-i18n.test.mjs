@@ -59,15 +59,22 @@ test('installable shell and workspace locales', async (t) => {
   };
   let authenticated = false;
   let offline = false;
+  let failBootstrap = false;
   const accountWrites = [];
+  const apiCalls = [];
   const anonymousAssets = new Set();
   const server = createServer(async (req, res) => {
     if (offline) return req.socket.destroy();
     const path = new URL(req.url, 'http://localhost').pathname;
     if (path.startsWith('/api/')) {
       res.setHeader('Content-Type', 'application/json');
+      apiCalls.push(path);
       let data = [];
       if (path === '/api/v1/bootstrap') {
+        if (failBootstrap) {
+          res.statusCode = 503;
+          return res.end('{}');
+        }
         data = {
           brand: 'MeowPan',
           features,
@@ -75,6 +82,17 @@ test('installable shell and workspace locales', async (t) => {
           user: authenticated ? user : undefined,
           policies: authenticated ? [policy] : [],
           oauth_providers: [],
+        };
+      } else if (path === '/api/v1/workspace/counts') {
+        data = { shares: 57, trash: 128 };
+      } else if (path === '/api/v1/jobs') {
+        data = {
+          items: [],
+          counts: { all: 0, active: 0, completed: 0, failed: 0 },
+          total: 0,
+          page: 1,
+          limit: 10,
+          total_pages: 0,
         };
       } else if (path === '/api/v1/auth/me') {
         if (req.method === 'PATCH') {
@@ -181,9 +199,21 @@ test('installable shell and workspace locales', async (t) => {
   assert(shell.some((path) => /^\/assets\/index-[\w-]+\.css$/.test(path)));
   assert(shell.every((path) => anonymousAssets.has(path)));
 
+  failBootstrap = true;
+  await page.reload();
+  await page.waitForSelector('[role="alert"] button');
+  assert.equal(await text('[role="alert"] button'), 'Retry');
+  failBootstrap = false;
+  await Promise.all([page.waitForNavigation(), click('[role="alert"] button')]);
+  await page.waitForSelector('#home-hero-title');
   await page.setViewport({ width: 1280, height: 800 });
   authenticated = true;
+  apiCalls.length = 0;
   await page.reload();
+  await page.waitForFunction(() => document.querySelector('#badge-shares')?.textContent === '57');
+  assert.equal(await text('#badge-trash'), '128');
+  for (const path of ['shares', 'trash', 'auth/me', 'auth/sessions', 'policies'])
+    assert(!apiCalls.includes('/api/v1/' + path), 'unnecessary startup request: ' + path);
   assert.equal(await page.$('#sidebar [data-nav="settings"], #sidebar [data-nav="profile"]'), null);
   await click('#account-btn');
   assert.equal(await page.$('#account-menu [data-nav="admin"]'), null);

@@ -1,4 +1,5 @@
-import { selectionClass } from '../lib/select';
+import Spinner from '../components/ui/Spinner';
+import { CollectionError } from '../components/ui/Common';
 import FolderPicker from '../components/files/FolderPicker';
 import { useEffect, useState } from 'react';
 import { Icon } from '../components/ui/Icon';
@@ -361,9 +362,16 @@ export default function TrashPage() {
   const en = state.locale === 'en-US';
   const { items, page, pages, total, setPage } = usePagination(state.trash, 10, state.user.id);
 
+  const [loadedUser, setLoadedUser] = useState<string>();
   useEffect(() => {
-    void refreshTrash();
-  }, [refreshTrash]);
+    let active = true;
+    void refreshTrash().then(() => {
+      if (active) setLoadedUser(state.user.id);
+    });
+    return () => {
+      active = false;
+    };
+  }, [refreshTrash, state.user.id]);
 
   const chosen = state.trash.filter((t) => state.selectedIds.has(t.id));
   const selectedOnPage = items.filter((t) => state.selectedIds.has(t.id)).length;
@@ -403,6 +411,8 @@ export default function TrashPage() {
     }
   };
 
+  if (loadedUser !== state.user.id) return <Spinner />;
+  if (state.trashError) return <CollectionError error={state.trashError} retry={refreshTrash} />;
   return (
     <div className="mp-trash-page">
       {total > 0 && (
@@ -514,7 +524,7 @@ export default function TrashPage() {
                   <input
                     type="checkbox"
                     aria-label={(en ? 'Select ' : '选择 ') + item.name}
-                    className={selectionClass(isSelected, chosen.length)}
+                    className="md-checkbox"
                     checked={isSelected}
                     disabled={restoringId === 'batch'}
                     onChange={(e) => toggleSelection([item], e.target.checked)}

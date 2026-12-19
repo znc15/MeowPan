@@ -30,6 +30,7 @@ import { messages, type Locale } from './i18n';
 import { storageDriverLabel } from './connectors';
 import {
   api,
+  formatApiErrorMessage,
   type FeatureFlags,
   type IdentityDTO,
   type JobDTO,
@@ -63,6 +64,7 @@ export interface AppState extends Appearance {
   adminPath: string;
   // Real backend auth & bootstrap state
   authReady: boolean;
+  bootstrapFailed: boolean;
   authenticated: boolean;
   needsSetup: boolean;
   features: FeatureFlags;
@@ -82,6 +84,10 @@ export interface AppState extends Appearance {
   filePage: BrowsePage | null;
   fileScope: 'folder' | 'all' | null;
   fileTarget: { id: string; select: boolean } | null;
+  shareCount: number | null;
+  trashCount: number | null;
+  sharesError: string | null;
+  trashError: string | null;
   shares: Share[];
   trash: TrashItem[];
   user: UserProfile;
@@ -334,6 +340,12 @@ const EMPTY_USER: UserProfile = {
 };
 
 const accountFiles = {
+  shareCount: null,
+  trashCount: null,
+  sharesError: null,
+  trashError: null,
+  shares: [] as Share[],
+  trash: [] as TrashItem[],
   ...emptyFileFilters,
   currentFolderId: 'root',
   manualPolicyId: '',
@@ -366,6 +378,7 @@ function changeWorkspace(prev: AppState, partial: Partial<AppState>): AppState {
 
 const initialState: AppState = {
   authReady: false,
+  bootstrapFailed: false,
   brand: 'MeowPan',
   siteSubtitle: '',
   siteAnnouncement: '',
@@ -390,8 +403,6 @@ const initialState: AppState = {
   quotaReservedBytes: 0,
 
   ...accountFiles,
-  shares: [],
-  trash: [],
   user: EMPTY_USER,
   sessions: [],
 
@@ -442,6 +453,7 @@ interface ToastRecord {
   id: number;
   message: string;
   variant: 'info' | 'error' | 'success';
+  action?: { label: string; run: () => void; owner?: string };
 }
 
 const workspaceText = {
@@ -510,7 +522,11 @@ interface AppContextValue {
   refreshBootstrap: () => Promise<void>;
   goAdmin: (path: string) => void;
   finishLogin: (user?: UserDTO) => void;
-  toast: (message: string, variant?: ToastRecord['variant']) => void;
+  toast: (
+    message: string,
+    variant?: ToastRecord['variant'],
+    action?: ToastRecord['action'],
+  ) => void;
   openModal: (node: ReactNode) => void;
   closeModal: () => void;
   openMenu: (x: number, y: number, items: MenuItem[]) => void;
@@ -525,7 +541,8 @@ interface AppContextValue {
   refreshTrash: () => Promise<void>;
   refreshJobs: () => Promise<void>;
   refreshUser: () => Promise<void>;
-  refreshAll: () => Promise<void>;
+  refreshCounts: () => Promise<void>;
+  refreshAfterTrash: () => Promise<void>;
   logout: () => Promise<void>;
 }
 
@@ -533,10 +550,9 @@ const AppContext = createContext<AppContextValue | null>(null);
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<AppState>(initialState);
-  const categories = useCategories(
-    state.authenticated && state.overlay !== 'share' ? (state.user.id ?? '') : '',
-    state.trash.length,
-  );
+  const workspaceOwner =
+    state.authenticated && state.overlay !== 'share' && state.nav !== 'admin' ? state.user.id : '';
+  const categories = useCategories(workspaceOwner ?? '', state.trash.length);
   const [toasts, setToasts] = useState<ToastRecord[]>([]);
   const [modal, setModal] = useState<ReactNode | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
@@ -544,15 +560,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const timers = useRef<Set<number>>(new Set());
   const policiesRef = useRef<StoragePolicy[]>(initialState.policies);
   const lastFocusRef = useRef<HTMLElement | null>(null);
-  const toast = useCallback((message: string, variant: ToastRecord['variant'] = 'info') => {
-    const id = ++toastSeq.current;
-    setToasts((prev) => [...prev, { id, message, variant }]);
-    const timer = window.setTimeout(() => {
-      timers.current.delete(timer);
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 3000);
-    timers.current.add(timer);
-  }, []);
+  const toast = useCallback(
+    (message: string, variant: ToastRecord['variant'] = 'info', action?: ToastRecord['action']) => {
+      const id = ++toastSeq.current;
+      setToasts((prev) => [...prev, { id, message, variant, action }]);
+      const timer = window.setTimeout(
+        () => {
+          timers.current.delete(timer);
+          setToasts((prev) => prev.filter((t) => t.id !== id));
+        },
+        action ? 8000 : 3000,
+      );
+      timers.current.add(timer);
+    },
+    [],
+  );
 
   // Ignore account refreshes that complete after logout and preference reads
   // overtaken by a local edit or a change in another tab.
@@ -675,7 +697,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if ((event.target as HTMLElement | null)?.closest('#context-menu')) return;
       setMenu(null);
     };
-    const closeOnScroll = () => setMenu(null);
+    const content = document.getElementById('content-scroll');
+    const top = content?.scrollTop;
+    const closeOnScroll = (event: Event) => {
+      // Ignore a queued scroll event from revealing the trigger, and scrolling
+      // inside the menu or the inspector.
+      if (event.target === document || (event.target === content && content?.scrollTop !== top))
+        setMenu(null);
+    };
     window.addEventListener('pointerdown', closeOnPointerDown);
     window.addEventListener('scroll', closeOnScroll, true);
     return () => {
@@ -817,30 +846,79 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const { refreshFiles, turnFilePage } = useFileListing(state, setState, mapNodeDTO);
 
+  const countsRequest = useRef(0);
+  const shareRequest = useRef(0);
+  const trashRequest = useRef(0);
+  const refreshCounts = useCallback(async () => {
+    const session = sessionVersion.current;
+    const request = ++countsRequest.current;
+    const shares = shareRequest.current;
+    const trash = trashRequest.current;
+    try {
+      const counts = await api.workspaceCounts();
+      if (session !== sessionVersion.current || request !== countsRequest.current) return;
+      const updateShares = shares === shareRequest.current;
+      const updateTrash = trash === trashRequest.current;
+      setState((prev) => ({
+        ...prev,
+        shareCount: updateShares ? counts.shares : prev.shareCount,
+        trashCount: updateTrash ? counts.trash : prev.trashCount,
+      }));
+    } catch {
+      // Badges remain unknown until the corresponding collection loads.
+    }
+  }, []);
+
   const refreshShares = useCallback(async () => {
+    const session = sessionVersion.current;
+    const request = ++shareRequest.current;
     try {
       const list = await api.shares.list();
-      setState((prev) => ({ ...prev, shares: list.map(mapShareDTO) }));
-    } catch {
-      // Ignore if unauthenticated
+      if (session !== sessionVersion.current || request !== shareRequest.current) return;
+      const shares = list.map(mapShareDTO);
+      setState((prev) => ({ ...prev, shares, shareCount: shares.length, sharesError: null }));
+    } catch (e) {
+      if (session !== sessionVersion.current || request !== shareRequest.current) return;
+      setState((prev) => ({ ...prev, sharesError: formatApiErrorMessage(e) }));
     }
   }, []);
 
   const refreshTrash = useCallback(async () => {
+    const session = sessionVersion.current;
+    const request = ++trashRequest.current;
     try {
       const list = await api.trash.list();
+      if (session !== sessionVersion.current || request !== trashRequest.current) return;
       setState((prev) => ({
         ...prev,
         trash: list.map(mapTrashDTO),
+        trashCount: list.length,
+        trashError: null,
         selectedIds:
           prev.nav === 'trash'
             ? new Set(list.filter((t) => prev.selectedIds.has(t.id)).map((t) => t.id))
             : prev.selectedIds,
       }));
-    } catch {
-      // Ignore if unauthenticated
+    } catch (e) {
+      if (session !== sessionVersion.current || request !== trashRequest.current) return;
+      setState((prev) => ({ ...prev, trashError: formatApiErrorMessage(e) }));
     }
   }, []);
+
+  const currentNav = useRef(state.nav);
+  useLayoutEffect(() => {
+    currentNav.current = state.nav;
+  }, [state.nav]);
+  const refreshCategories = categories.refresh;
+  const refreshAfterTrash = useCallback(async () => {
+    const nav = currentNav.current;
+    await Promise.all([
+      refreshFiles(),
+      refreshCounts(),
+      nav === 'trash' ? refreshTrash() : refreshCategories(),
+      nav === 'shares' && refreshShares(),
+    ]);
+  }, [refreshFiles, refreshCounts, refreshTrash, refreshShares, refreshCategories]);
 
   const refreshJobs = useCallback(async () => {
     const session = sessionVersion.current;
@@ -900,15 +978,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, [applyUserQuota, syncPrefs]);
 
-  const refreshAll = useCallback(async () => {
-    await refreshUser();
-    await Promise.all([
-      state.authenticated && refreshFiles(),
-      refreshShares(),
-      refreshTrash(),
-      refreshJobs(),
-    ]);
-  }, [state.authenticated, refreshUser, refreshFiles, refreshShares, refreshTrash, refreshJobs]);
+  useEffect(() => {
+    if (!workspaceOwner) return;
+    void refreshCounts();
+    void refreshJobs();
+  }, [workspaceOwner, refreshCounts, refreshJobs]);
 
   const refreshBootstrap = useCallback(async () => {
     try {
@@ -1013,7 +1087,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
                 ? loc.overlay
                 : null,
           }));
-          await Promise.all([refreshUser(), refreshShares(), refreshTrash(), refreshJobs()]);
         } else {
           const loc = parseInitialLocation();
           const needsSetup = boot.needs_setup === true;
@@ -1032,8 +1105,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
             defaultPolicy: defPol?.value ?? prev.defaultPolicy,
             defaultPolicyId: defPol?.id ?? prev.defaultPolicyId,
             ...accountFiles,
-            shares: [],
-            trash: [],
             overlay:
               loc.nav === 'admin'
                 ? null
@@ -1050,7 +1121,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
       } catch {
         if (!active) return;
-        setState((prev) => ({ ...prev, authReady: true, overlay: prev.overlay ?? 'auth' }));
+        setState((prev) => ({ ...prev, bootstrapFailed: true }));
       }
     })();
 
@@ -1060,20 +1131,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       active = false;
       window.removeEventListener('popstate', onPopState);
     };
-  }, [
-    applyUserQuota,
-    syncPrefs,
-    syncLocation,
-    finishLogin,
-    refreshJobs,
-    refreshShares,
-    refreshTrash,
-    refreshUser,
-    toast,
-  ]);
+  }, [applyUserQuota, syncPrefs, syncLocation, finishLogin, toast]);
 
   const logout = useCallback(async () => {
     sessionVersion.current++;
+    setToasts([]);
     setModal(null);
     try {
       await pendingSave.current;
@@ -1092,8 +1154,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       defaultPolicy: '',
       defaultPolicyId: '',
       policies: [],
-      shares: [],
-      trash: [],
       sessions: [],
       profileTab: 'overview',
       identities: [],
@@ -1192,7 +1252,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       refreshTrash,
       refreshJobs,
       refreshUser,
-      refreshAll,
+      refreshCounts,
+      refreshAfterTrash,
       logout,
     }),
     [
@@ -1219,7 +1280,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       refreshTrash,
       refreshJobs,
       refreshUser,
-      refreshAll,
+      refreshCounts,
+      refreshAfterTrash,
       logout,
     ],
   );
@@ -1293,33 +1355,49 @@ export function AppProvider({ children }: { children: ReactNode }) {
         aria-atomic="false"
         className="pointer-events-none fixed bottom-[88px] right-4 z-50 flex max-w-[calc(100vw-32px)] flex-col gap-2 break-words lg:bottom-6 lg:right-6"
       >
-        {toasts.map((t) => (
-          <div
-            key={t.id}
-            role="status"
-            className="mp-toast-enter pointer-events-none flex items-center gap-2.5 rounded-2xl px-4 py-3 text-[13px] font-medium shadow-lg"
-            style={{
-              backgroundColor:
-                t.variant === 'error'
-                  ? 'var(--rx-red-12)'
-                  : t.variant === 'success'
-                    ? 'var(--rx-green-12)'
-                    : 'var(--md-on-surface)',
-              color:
-                t.variant === 'error'
-                  ? 'var(--rx-red-2)'
-                  : t.variant === 'success'
-                    ? 'var(--rx-green-2)'
-                    : 'var(--md-surface-sheet)',
-            }}
-          >
-            <Icon
-              name={t.variant === 'error' ? 'alert-circle' : 'check-circle-2'}
-              className="h-4 w-4 shrink-0"
-            />
-            <span>{t.message}</span>
-          </div>
-        ))}
+        {toasts
+          .filter(
+            (t) => !t.action?.owner || (t.action.owner === state.user.id && state.authenticated),
+          )
+          .map((t) => (
+            <div
+              key={t.id}
+              role="status"
+              className="mp-toast-enter pointer-events-none flex items-center gap-2.5 rounded-2xl px-4 py-3 text-[13px] font-medium shadow-lg"
+              style={{
+                backgroundColor:
+                  t.variant === 'error'
+                    ? 'var(--rx-red-12)'
+                    : t.variant === 'success'
+                      ? 'var(--rx-green-12)'
+                      : 'var(--md-on-surface)',
+                color:
+                  t.variant === 'error'
+                    ? 'var(--rx-red-2)'
+                    : t.variant === 'success'
+                      ? 'var(--rx-green-2)'
+                      : 'var(--md-surface-sheet)',
+              }}
+            >
+              <Icon
+                name={t.variant === 'error' ? 'alert-circle' : 'check-circle-2'}
+                className="h-4 w-4 shrink-0"
+              />
+              <span>{t.message}</span>
+              {t.action && (
+                <button
+                  type="button"
+                  className="pointer-events-auto -my-2 -mr-1 shrink-0 rounded-lg px-2 py-2 font-semibold underline underline-offset-4 hover:bg-[var(--md-ripple)]"
+                  onClick={() => {
+                    setToasts((prev) => prev.filter((item) => item.id !== t.id));
+                    t.action?.run();
+                  }}
+                >
+                  {t.action.label}
+                </button>
+              )}
+            </div>
+          ))}
       </div>
     </AppContext.Provider>
   );

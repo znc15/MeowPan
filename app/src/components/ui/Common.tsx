@@ -65,6 +65,29 @@ export function Notice({ error }: { error?: string }) {
     </div>
   ) : null;
 }
+export function CollectionError({ error, retry }: { error: string; retry: () => Promise<void> }) {
+  const {
+    state: { locale },
+  } = useApp();
+  const [busy, setBusy] = useState(false);
+  if (busy) return <Spinner />;
+  return (
+    <div className="flex flex-col items-center gap-3 py-16">
+      <Notice error={error} />
+      <button
+        type="button"
+        className="mp-button"
+        onClick={() => {
+          setBusy(true);
+          void retry().finally(() => setBusy(false));
+        }}
+      >
+        {locale === 'en-US' ? 'Retry' : '重试'}
+      </button>
+    </div>
+  );
+}
+
 export function Popup({ title, children }: { title: string; children: ReactNode }) {
   const { closeModal } = useApp();
   return (

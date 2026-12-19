@@ -429,16 +429,16 @@
 #content-scroll:has(+ #file-pager) {
   padding-bottom: 64px;
 }
-#file-pager ~ #selection-bar {
-  bottom: 74px;
-}
 @media (width < 1024px) {
   #file-pager {
     padding-bottom: calc(80px + env(safe-area-inset-bottom));
   }
-  #app:has(#file-pager) ~ #toast-container,
-  #file-pager ~ #selection-bar {
+  #app:has(#file-pager) ~ #toast-container {
     bottom: calc(138px + env(safe-area-inset-bottom));
+  }
+  #app:has(#selection-bar) ~ #toast-container {
+    bottom: auto;
+    top: calc(12px + env(safe-area-inset-top));
   }
 }
 .mp-file-list .md-checkbox {
