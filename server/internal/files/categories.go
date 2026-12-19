@@ -37,6 +37,12 @@ func (s *Service) listCategories(r *http.Request) (any, error) {
 		GROUP BY c.id, c.name, c.normalized_name ORDER BY c.normalized_name`, domain.PrincipalFromContext(ctx).UserID)
 }
 
+func uniqueViolation(err error) bool {
+	var pg *pgconn.PgError
+	var sq *sqlite.Error
+	return (errors.As(err, &pg) && pg.Code == "23505") || (errors.As(err, &sq) && sq.Code() == sqlite3.SQLITE_CONSTRAINT_UNIQUE)
+}
+
 func (s *Service) saveCategory(r *http.Request) (any, error) {
 	var req struct {
 		Name string `json:"name"`
@@ -70,9 +76,7 @@ func (s *Service) saveCategory(r *http.Request) (any, error) {
 		})
 	}
 	if err != nil {
-		var pg *pgconn.PgError
-		var sq *sqlite.Error
-		if (errors.As(err, &pg) && pg.Code == "23505") || (errors.As(err, &sq) && sq.Code() == sqlite3.SQLITE_CONSTRAINT_UNIQUE) {
+		if uniqueViolation(err) {
 			return nil, errConflict("已存在同名分类")
 		}
 		return nil, err
