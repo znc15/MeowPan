@@ -3,6 +3,7 @@ import { api } from '../../lib/api';
 import { useApp } from '../../lib/store';
 import { useResource, useAction, value, expiry, when } from '../../lib/resources';
 import { Notice, Readout, CopyValue, Expiration, Popup } from '../ui/Common';
+import Pagination, { usePagination } from '../ui/Pagination';
 import type { FileItem } from '../../lib/types';
 
 export function editable(f: FileItem) {
@@ -106,6 +107,9 @@ export function DirectLinks({ file }: { file: FileItem }) {
   const { state } = useApp();
   const en = state.locale === 'en-US';
   const links = useResource(useCallback(() => api.files.directLinks.list(file.id), [file.id]));
+  const [last, setLast] = useState(links.data);
+  if (links.data && links.data !== last) setLast(links.data);
+  const linkPage = usePagination(links.data ?? last ?? [], 5, file.id);
   const action = useAction();
   return (
     <Popup title={en ? 'Direct link' : '获取直链'}>
@@ -123,7 +127,10 @@ export function DirectLinks({ file }: { file: FileItem }) {
                   expires_at: expiry(data),
                 }),
               en ? 'Direct link created' : '直链已创建',
-              links.reload,
+              () => {
+                linkPage.setPage(1);
+                links.reload();
+              },
             );
           }}
         >
@@ -140,10 +147,17 @@ export function DirectLinks({ file }: { file: FileItem }) {
         </form>
       )}
       <Notice error={action.error} />
+      <Pagination
+        page={linkPage.page}
+        pages={linkPage.pages}
+        total={linkPage.total}
+        onChange={linkPage.setPage}
+        disabled={action.busy || !links.data}
+      />
       <Readout source={links}>
         {(items) =>
           items.length ? (
-            items.map((l) => (
+            linkPage.items.map((l) => (
               <div className="mp-line" key={l.id}>
                 <CopyValue text={location.origin + new URL(l.url, location.origin).pathname} />
                 <div className="mp-split">

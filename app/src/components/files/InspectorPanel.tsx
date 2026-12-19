@@ -9,11 +9,13 @@ import {
   apiUrl,
   requestData,
   formatApiErrorMessage,
-  type AuditEventDTO,
+  type FileDetailDTO,
   type NodeDTO,
 } from '../../lib/api';
 import { useAction, useResource } from '../../lib/resources';
 import { Confirm, Notice, Popup } from '../ui/Common';
+import Pagination, { usePagination } from '../ui/Pagination';
+import Spinner from '../ui/Spinner';
 import { useApp } from '../../lib/store';
 import { folderPath } from '../../lib/browse';
 import { messages, type Locale } from '../../lib/i18n';
@@ -28,19 +30,8 @@ type InspectorTabId = 'details' | 'versions' | 'activity';
 
 const presetTags = ['置顶', '重要', '归档', '公开'];
 
-interface FileDetail {
+interface FileDetail extends FileDetailDTO {
   policy?: VersionPolicy;
-  node: NodeDTO;
-  versions: Array<{
-    id: string;
-    version_no: number;
-    size_bytes: string;
-    sha256: string;
-    author_id: string;
-    note: string;
-    created_at: string;
-  }>;
-  activities: AuditEventDTO[];
 }
 
 function formatTime(iso?: string | null): string {
@@ -130,7 +121,7 @@ export default function InspectorPanel() {
       void (async () => {
         try {
           const [res, policy] = await Promise.all([
-            api.files.get(inspectedId),
+            api.files.get(inspectedId, 1),
             requestData<VersionPolicy>(
               '/api/v1/files/' + encodeURIComponent(inspectedId) + '/version-policy',
             ).catch(() => undefined),
@@ -336,7 +327,6 @@ export default function InspectorPanel() {
   const versions = detail
     ? detail.versions.slice().sort((a, b) => b.version_no - a.version_no)
     : [];
-  const activities = detail?.activities ?? [];
 
   const tabs: Array<{ id: InspectorTabId; label: string }> = [
     { id: 'details', label: en ? 'Properties' : '属性' },
@@ -831,76 +821,18 @@ export default function InspectorPanel() {
               </div>
             </div>
           </>
-        ) : effectiveTab === 'versions' ? (
-          detail ? (
-            <VersionHistory
-              detail={detail}
-              versions={versions}
-              reload={() => setDetailReload((n) => n + 1)}
-            />
-          ) : loadingDetail ? (
-            <div role="status" className="md-text-variant text-[12px]">
-              {t.loading}
-            </div>
+        ) : !detail ? (
+          loadingDetail || !detailError ? (
+            <Spinner label={t.loading} />
           ) : null
+        ) : effectiveTab === 'versions' ? (
+          <VersionHistory
+            detail={detail}
+            versions={versions}
+            reload={() => setDetailReload((n) => n + 1)}
+          />
         ) : (
-          <>
-            {loadingDetail && activities.length === 0 ? (
-              <div className="space-y-2" aria-hidden="true">
-                {[0, 1, 2].map((i) => (
-                  <div
-                    key={i}
-                    className="md-container h-14 motion-safe:animate-pulse rounded-[12px]"
-                  />
-                ))}
-              </div>
-            ) : activities.length === 0 ? (
-              <div className="md-container rounded-[12px] p-4 text-center text-[12px] md-text-variant">
-                {en ? 'No activity' : '暂无动态记录'}
-              </div>
-            ) : (
-              <div className="space-y-2.5">
-                {activities.map((act) => (
-                  <div
-                    key={act.id}
-                    className="md-container flex items-start gap-2.5 rounded-[12px] p-3 text-[12px]"
-                  >
-                    <div
-                      className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px] md-sheet"
-                      style={{
-                        color:
-                          act.level === 'error'
-                            ? 'var(--rx-red-11)'
-                            : act.level === 'warn'
-                              ? 'var(--rx-amber-11)'
-                              : 'var(--md-primary)',
-                      }}
-                    >
-                      <Icon
-                        name={
-                          act.level === 'error'
-                            ? 'alert-circle'
-                            : act.level === 'warn'
-                              ? 'alert-triangle'
-                              : 'activity'
-                        }
-                        className="h-3.5 w-3.5"
-                      />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="break-words font-medium leading-snug md-text">
-                        {versionActions[act.action]?.[state.locale] ?? act.action}
-                      </div>
-                      <div className="mt-0.5 tabular-nums text-[12px] md-text-variant">
-                        {formatTime(act.occurred_at)} {act.actor_role || ''}
-                        {act.error_code ? ` / ${act.error_code}` : ''}
-                      </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </>
+          <ActivityHistory key={detail.node.version} initial={detail} />
         )}
       </div>
     </div>
@@ -922,6 +854,75 @@ export default function InspectorPanel() {
       <aside className="md-sheet mp-inspector-drawer">{content}</aside>
     </div>,
     document.body,
+  );
+}
+
+function ActivityHistory({ initial }: { initial: FileDetail }) {
+  const { state } = useApp();
+  const en = state.locale === 'en-US';
+  const [selection, setSelection] = useState<{ initial: FileDetail; data: FileDetailDTO }>();
+  const history = selection?.initial === initial ? selection.data : initial;
+  const action = useAction();
+  if (!history.activities.length)
+    return (
+      <div className="md-container rounded-[12px] p-4 text-center text-[12px] md-text-variant">
+        {en ? 'No activity' : '暂无动态记录'}
+      </div>
+    );
+  return (
+    <div className="space-y-2.5">
+      <Pagination
+        page={history.page ?? 1}
+        pages={history.pages ?? 1}
+        total={history.total}
+        disabled={action.busy}
+        onChange={(page) =>
+          void action.run(async () => {
+            const data = await api.files.get(initial.node.id, page);
+            setSelection({ initial, data });
+          }, '')
+        }
+      />
+      <Notice error={action.error} />
+      {history.activities.map((act) => (
+        <div
+          key={act.id}
+          className="md-container flex items-start gap-2.5 rounded-[12px] p-3 text-[12px]"
+        >
+          <div
+            className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px] md-sheet"
+            style={{
+              color:
+                act.level === 'error'
+                  ? 'var(--rx-red-11)'
+                  : act.level === 'warn'
+                    ? 'var(--rx-amber-11)'
+                    : 'var(--md-primary)',
+            }}
+          >
+            <Icon
+              name={
+                act.level === 'error'
+                  ? 'alert-circle'
+                  : act.level === 'warn'
+                    ? 'alert-triangle'
+                    : 'activity'
+              }
+              className="h-3.5 w-3.5"
+            />
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="break-words font-medium leading-snug md-text">
+              {versionActions[act.action]?.[state.locale] ?? act.action}
+            </div>
+            <div className="mt-0.5 tabular-nums text-[12px] md-text-variant">
+              {formatTime(act.occurred_at)} {act.actor_role || ''}
+              {act.error_code ? ` / ${act.error_code}` : ''}
+            </div>
+          </div>
+        </div>
+      ))}
+    </div>
   );
 }
 
@@ -1057,6 +1058,7 @@ function VersionHistory({
   const { state, openModal, refreshFiles, refreshUser, toast } = useApp();
   const en = state.locale === 'en-US';
   const { node, policy } = detail;
+  const versionPage = usePagination(versions, 5, node.id);
   const base = '/api/v1/files/' + encodeURIComponent(node.id);
   const headers = { 'If-Match': String(node.version) };
   const writable = !!policy && !node.locked && !policy.dav_locked_until;
@@ -1095,6 +1097,7 @@ function VersionHistory({
             base + '/versions/' + encodeURIComponent(v.id) + '/restore',
             { method: 'POST', headers },
           );
+          versionPage.setPage(1);
           await refresh();
           toast('已恢复为 v' + restored.version, 'success');
         }}
@@ -1145,12 +1148,17 @@ function VersionHistory({
       {versions.length === 0 ? (
         <p className="md-text-variant">{en ? 'No versions' : '暂无版本记录'}</p>
       ) : null}
-      {versions.map((v, index) => (
+      <Pagination
+        page={versionPage.page}
+        pages={versionPage.pages}
+        onChange={versionPage.setPage}
+      />
+      {versionPage.items.map((v) => (
         <section key={v.id} className="md-container space-y-2 rounded-[12px] p-3">
           <div className="flex items-center justify-between gap-2">
             <span className="flex min-w-0 items-center gap-2 font-semibold md-text">
               <span className="font-mono">v{v.version_no}</span>
-              {index === 0 ? (
+              {v.id === versions[0].id ? (
                 <span className="rounded-[6px] bg-[var(--md-primary-container)] px-1.5 py-0.5 text-[var(--md-on-primary-container)]">
                   {en ? 'Current' : '当前版本'}
                 </span>
@@ -1186,7 +1194,7 @@ function VersionHistory({
                 {messages[state.locale].home.download}
               </a>
             ) : null}
-            {index > 0 ? (
+            {v.id !== versions[0].id ? (
               <button
                 type="button"
                 className="md-btn-tonal h-8 shrink-0 rounded-[8px] px-3 font-semibold disabled:opacity-50"

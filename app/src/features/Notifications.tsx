@@ -18,6 +18,8 @@ import { messages, formatDateTime } from '../lib/i18n';
 import { formatError } from '../lib/i18n/errors';
 import { useApp } from '../lib/store';
 import { Notice } from '../components/ui/Common';
+import Pagination from '../components/ui/Pagination';
+import Spinner from '../components/ui/Spinner';
 import NotificationSubscriptions from './NotificationSubscriptions';
 
 const path = '/api/v1/notifications';
@@ -206,28 +208,33 @@ function InboxList({ refresh, count }: { refresh: () => void; count?: number }) 
     state: { locale },
   } = useApp();
   const en = locale === 'en-US';
-  const [items, setItems] = useState<Item[]>();
+  const [pages, setPages] = useState<Item[][]>([]);
+  const [page, setPage] = useState(1);
+  const items = pages[page - 1];
   const [cursor, setCursor] = useState<string | null>(null);
+  const pageCount = pages.length + (cursor ? 1 : 0);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState('');
   const load = useCallback(
-    (cursor: string | null = null, signal?: AbortSignal) => {
-      let append = Boolean(cursor);
+    (target: number, cursor: string | null, signal?: AbortSignal) => {
+      const first = path + '?limit=10';
       return requestRaw<PagedEnvelope<Item>>(
-        path + (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''),
+        first + (cursor ? '&cursor=' + encodeURIComponent(cursor) : ''),
         { signal },
       )
         .catch((e) => {
           if (!cursor || !(e instanceof ApiError) || e.code !== 'CURSOR_EXPIRED') throw e;
-          append = false;
-          return requestRaw<PagedEnvelope<Item>>(path, { signal });
+          target = 1;
+          return requestRaw<PagedEnvelope<Item>>(first, { signal });
         })
-        .then((page) => {
+        .then(({ data, page }) => {
           if (signal?.aborted) return;
           setError('');
-          setItems((prev) => (append ? [...(prev ?? []), ...page.data] : page.data));
-          setCursor(page.page.next_cursor);
-          if (!append) refresh();
+          setCursor(page.next_cursor);
+          if (target > 1 && !data.length) return;
+          setPages((prev) => (target === 1 ? [data] : [...prev, data]));
+          setPage(target);
+          if (target === 1) refresh();
         })
         .catch((e) => {
           if (signal?.aborted) return;
@@ -241,12 +248,12 @@ function InboxList({ refresh, count }: { refresh: () => void; count?: number }) 
   );
   useEffect(() => {
     const controller = new AbortController();
-    void load(null, controller.signal);
+    void load(1, null, controller.signal);
     return () => controller.abort();
   }, [load]);
-  const reload = (after: string | null = null) => {
+  const reload = (target = 1) => {
     setBusy(true);
-    void load(after);
+    void load(target, target === 1 ? null : cursor);
   };
   const read = async (id?: string) => {
     if (!items?.length || busy) return;
@@ -255,12 +262,14 @@ function InboxList({ refresh, count }: { refresh: () => void; count?: number }) 
     try {
       await requestRaw<void>(path + '/read', {
         method: 'PUT',
-        body: id ? { id } : { through: items[0].id },
+        body: id ? { id } : { through: pages[0][0].id },
       });
       const now = new Date().toISOString();
-      setItems(
-        items.map((item) =>
-          item.read_at || (id && item.id !== id) ? item : { ...item, read_at: now },
+      setPages(
+        pages.map((rows) =>
+          rows.map((item) =>
+            item.read_at || (id && item.id !== id) ? item : { ...item, read_at: now },
+          ),
         ),
       );
       refresh();
@@ -280,7 +289,11 @@ function InboxList({ refresh, count }: { refresh: () => void; count?: number }) 
           <button
             type="button"
             className="mp-text disabled:opacity-50"
-            disabled={busy || !items?.length || (!count && !items.some((v) => !v.read_at))}
+            disabled={
+              busy ||
+              !items?.length ||
+              (!count && !pages.some((rows) => rows.some((v) => !v.read_at)))
+            }
             onClick={() => void read()}
           >
             <CheckCheck size={16} />
@@ -298,7 +311,10 @@ function InboxList({ refresh, count }: { refresh: () => void; count?: number }) 
         </div>
       </div>
       <Notice error={error} />
-      <div className="mp-scroll min-h-[168px] overflow-auto overscroll-contain px-4 pb-4 sm:px-5">
+      <div
+        key={page}
+        className={`mp-scroll min-h-0 overflow-auto overscroll-contain px-4 sm:px-5 ${pageCount > 1 ? 'h-[480px]' : 'pb-4'}`}
+      >
         {items?.length === 0 && (
           <div className="md-text-variant flex flex-col items-center gap-3 py-10">
             <Inbox size={28} />
@@ -356,22 +372,20 @@ function InboxList({ refresh, count }: { refresh: () => void; count?: number }) 
             </div>
           );
         })}
-        {cursor && (
-          <button
-            type="button"
-            disabled={busy}
-            className="mp-text w-full"
-            onClick={() => reload(cursor)}
-          >
-            {en ? 'Load more' : '加载更多'}
-          </button>
-        )}
-        {busy && !items && (
-          <div className="mp-sub py-10 text-center" role="status">
-            {messages[locale].loading}
-          </div>
-        )}
+        {busy && !items && <Spinner label={messages[locale].loading} />}
       </div>
+      <Pagination
+        page={page}
+        pages={pageCount}
+        disabled={busy}
+        onChange={(next) => {
+          if (next > pages.length) reload(next);
+          else {
+            setError('');
+            setPage(next);
+          }
+        }}
+      />
     </>
   );
 }

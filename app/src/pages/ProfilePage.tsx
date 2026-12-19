@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Check, ShieldCheck, Monitor, KeyRound, FolderSync } from 'lucide-react';
 import {
   api,
@@ -24,6 +24,7 @@ import {
   Readout,
 } from '../components/ui/Common';
 import Select from '../components/ui/Select';
+import Pagination, { usePagination } from '../components/ui/Pagination';
 import { Membership, SpaceMeter } from '../features/Membership';
 
 const tabs = {
@@ -68,22 +69,37 @@ export default function ProfilePage() {
 type DeviceAccount = { id: string; name: string; email: string; current: boolean };
 const accountsPath = '/api/v1/auth/accounts';
 const loadAccounts = () => requestData<DeviceAccount[]>(accountsPath);
+function useAccountPagination<T>(items: T[] | undefined, size = 10) {
+  const title = useRef<HTMLHeadingElement>(null);
+  // A reload briefly clears the resource. Only clamp the page once the new rows arrive.
+  const [last, setLast] = useState<T[]>([]);
+  if (items && items !== last) setLast(items);
+  const list = usePagination(items ?? last, size);
+  function onChange(page: number) {
+    list.setPage(page);
+    title.current?.scrollIntoView({ block: 'nearest' });
+  }
+  return { title, records: { ...list, onChange } };
+}
 function DeviceAccounts() {
   const source = useResource(loadAccounts);
+  const { title, records: accounts } = useAccountPagination(source.data, 5);
   const action = useAction();
   const { openModal } = useApp();
   const [adding, setAdding] = useState(false);
   return (
     <section className="mp-panel">
       <div className="mp-split">
-        <h2>本机账号</h2>
+        <h2 ref={title} className="scroll-mt-4">
+          本机账号
+        </h2>
         <button className="mp-tonal" disabled={action.busy} onClick={() => setAdding(true)}>
           添加账号
         </button>
       </div>
       <Readout source={source}>
-        {(accounts) =>
-          accounts.map((a) => {
+        {() =>
+          accounts.items.map((a) => {
             const path = accountsPath + '/' + encodeURIComponent(a.id);
             return (
               <div className="mp-line mp-split" key={a.id}>
@@ -134,6 +150,13 @@ function DeviceAccounts() {
           })
         }
       </Readout>
+      <Pagination
+        page={accounts.page}
+        pages={accounts.pages}
+        total={accounts.total}
+        onChange={accounts.onChange}
+        disabled={action.busy || !source.data}
+      />
       <Notice error={action.error} />
       {action.error && (
         <button className="mp-text" onClick={source.reload}>
@@ -344,7 +367,8 @@ function Distribution({ stats: s }: { stats: UserStats }) {
   );
 }
 function Events() {
-  const events = useResource(api.auth.stats);
+  const [params, setParams] = useState({ page: 1 });
+  const events = useResource(api.auth.stats, params);
   const actions: Record<string, string> = {
     'auth.login': '登录',
     'auth.account_switch': '切换账号',
@@ -362,12 +386,11 @@ function Events() {
     'file.edit': '编辑文件',
   };
   return (
-    <section className="mp-panel">
-      <h2>最近动态</h2>
+    <section className="mp-panel" aria-label="个人动态">
       <Readout source={events}>
         {(s) =>
           s.recent_events.length ? (
-            s.recent_events.slice(0, 20).map((e) => (
+            s.recent_events.map((e) => (
               <div key={e.id} className="mp-line mp-split">
                 <div className="mp-row">
                   <span className={'mp-pill mp-status-' + (e.level === 'info' ? 'info' : e.level)}>
@@ -384,6 +407,12 @@ function Events() {
           )
         }
       </Readout>
+      <Pagination
+        page={events.data?.page ?? 1}
+        pages={events.data?.pages ?? 1}
+        total={events.data?.total}
+        onChange={(page) => setParams({ page })}
+      />
     </section>
   );
 }
@@ -394,6 +423,7 @@ function Security() {
     bind = useAction();
   const providers = enabledLogins(state.oauthProviders);
   const others = state.sessions.filter((s) => !s.current);
+  const { title, records: devices } = useAccountPagination(state.sessions);
   return (
     <>
       <div className="mp-grid">
@@ -522,7 +552,7 @@ function Security() {
       </div>
       <section className="mp-panel">
         <div className="mp-split">
-          <h2 className="mp-row">
+          <h2 ref={title} className="mp-row scroll-mt-4">
             <Monitor size={18} />
             登录设备
           </h2>
@@ -546,7 +576,7 @@ function Security() {
           </button>
         </div>
         <Notice error={sessions.error} />
-        {state.sessions.map((s) => (
+        {devices.items.map((s) => (
           <div className="mp-line mp-split" key={s.id}>
             <div>
               <h3>{s.device}</h3>
@@ -572,6 +602,13 @@ function Security() {
             )}
           </div>
         ))}
+        <Pagination
+          page={devices.page}
+          pages={devices.pages}
+          total={devices.total}
+          onChange={devices.onChange}
+          disabled={sessions.busy}
+        />
       </section>
     </>
   );
@@ -686,6 +723,7 @@ function Credential({ secret, username }: { secret: string; username?: string })
 }
 function Tokens() {
   const list = useResource(api.auth.tokens.list);
+  const { title, records: tokens } = useAccountPagination(list.data);
   const { openModal } = useApp();
   const a = useAction();
   return (
@@ -704,6 +742,7 @@ function Tokens() {
             });
             form.reset();
             openModal(<Credential secret={created.token} />);
+            tokens.setPage(1);
             list.reload();
           }, '');
         }}
@@ -731,11 +770,13 @@ function Tokens() {
         </div>
       </form>
       <section className="mp-panel">
-        <h2>个人 API Token</h2>
+        <h2 ref={title} className="scroll-mt-4">
+          个人 API Token
+        </h2>
         <Readout source={list}>
           {(items) =>
             items.length ? (
-              items.map((t) => {
+              tokens.items.map((t) => {
                 const status = t.revoked_at
                   ? '已吊销'
                   : t.expires_at && Date.parse(t.expires_at) <= Date.now()
@@ -784,16 +825,32 @@ function Tokens() {
             )
           }
         </Readout>
+        <Pagination
+          page={tokens.page}
+          pages={tokens.pages}
+          total={tokens.total}
+          onChange={tokens.onChange}
+          disabled={!list.data}
+        />
       </section>
     </>
   );
 }
 function Accounts() {
   const list = useResource(api.webdav.list);
+  const { title, records: accounts } = useAccountPagination(list.data);
   const { openModal } = useApp();
   const a = useAction();
   function edit(account?: DAVAccount) {
-    openModal(<DAVForm account={account} reload={list.reload} />);
+    openModal(
+      <DAVForm
+        account={account}
+        reload={() => {
+          if (!account) accounts.setPage(1);
+          list.reload();
+        }}
+      />,
+    );
   }
   return (
     <>
@@ -803,7 +860,7 @@ function Accounts() {
       </section>
       <section className="mp-panel">
         <div className="mp-split">
-          <h2 className="mp-row">
+          <h2 ref={title} className="mp-row scroll-mt-4">
             <FolderSync size={18} />
             挂载账号
           </h2>
@@ -815,7 +872,7 @@ function Accounts() {
         <Readout source={list}>
           {(items) =>
             items.length ? (
-              items.map((t) => (
+              accounts.items.map((t) => (
                 <div key={t.id} className="mp-line mp-split">
                   <div>
                     <h3>
@@ -873,6 +930,13 @@ function Accounts() {
             )
           }
         </Readout>
+        <Pagination
+          page={accounts.page}
+          pages={accounts.pages}
+          total={accounts.total}
+          onChange={accounts.onChange}
+          disabled={a.busy || !list.data}
+        />
       </section>
     </>
   );

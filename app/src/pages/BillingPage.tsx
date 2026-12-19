@@ -1,7 +1,14 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Check, HardDrive, Ticket } from 'lucide-react';
 import { api } from '../lib/api';
-import { wallet, createPurchase, expired, channels, type Purchase } from '../lib/billingPayments';
+import {
+  wallet,
+  createPurchase,
+  expired,
+  channels,
+  type Purchase,
+  type Wallet,
+} from '../lib/billingPayments';
 
 import {
   bytes,
@@ -15,8 +22,10 @@ import {
 } from '../lib/resources';
 import { useApp } from '../lib/store';
 import { Tabs, Readout, Notice, Confirm } from '../components/ui/Common';
+import Pagination, { usePagination } from '../components/ui/Pagination';
 import { Membership } from '../features/Membership';
 import CheckoutDialog from '../features/CheckoutDialog';
+const loadWallet = () => wallet({ page: 1 });
 const reasons: Record<string, string> = {
   topup: '积分充值',
   redeem: '兑换码',
@@ -28,10 +37,14 @@ const reasons: Record<string, string> = {
 };
 export default function BillingPage() {
   const { openModal, refreshBootstrap, refreshUser } = useApp();
-  const points = useResource(wallet);
+  const points = useResource(loadWallet);
   const [recharge, topup] = useState('1000');
   const catalog = useResource(api.billing.catalog),
     orders = useResource(api.billing.orders);
+  const [lastOrders, setLastOrders] = useState<Purchase[]>([]);
+  const ordersTitle = useRef<HTMLHeadingElement>(null);
+  if (orders.data && orders.data !== lastOrders) setLastOrders(orders.data);
+  const orderPage = usePagination(orders.data ?? lastOrders);
   const a = useAction(),
     redeem = useAction();
   const [cycle, select] = useState<'monthly' | 'yearly'>('monthly');
@@ -46,6 +59,7 @@ export default function BillingPage() {
   function buy(type: Purchase['type'], product_id: string) {
     void a.run(async () => {
       const order = await createPurchase(type, product_id, type === 'plan' ? cycle : 'once');
+      orderPage.setPage(1);
       orders.reload();
       checkout(order);
     }, '');
@@ -237,7 +251,9 @@ export default function BillingPage() {
       </Readout>
       <section className="mp-panel">
         <div className="mp-split">
-          <h2>我的订单</h2>
+          <h2 ref={ordersTitle} className="scroll-mt-4">
+            我的订单
+          </h2>
           <button className="mp-text" onClick={reload}>
             刷新
           </button>
@@ -245,7 +261,7 @@ export default function BillingPage() {
         <Readout source={orders}>
           {(list) =>
             list.length ? (
-              list.map((o: Purchase) => (
+              orderPage.items.map((o) => (
                 <div key={o.id} className="mp-line mp-split">
                   <div>
                     <h3>
@@ -319,27 +335,61 @@ export default function BillingPage() {
             )
           }
         </Readout>
+        <Pagination
+          page={orderPage.page}
+          pages={orderPage.pages}
+          total={orderPage.total}
+          onChange={(page) => {
+            orderPage.setPage(page);
+            ordersTitle.current?.scrollIntoView({ block: 'nearest' });
+          }}
+          disabled={!orders.data}
+        />
       </section>
-      {!!points.data?.entries.length && (
-        <details className="mp-panel">
-          <summary className="cursor-pointer font-semibold">积分明细（最近 50 笔）</summary>
-          {points.data.entries.map((e) => (
-            <div className="mp-line mp-split" key={e.id}>
-              <div>
-                <h3>{reasons[e.reason] ?? e.reason}</h3>
-                <small>
-                  {when(e.created_at)}
-                  {e.release_at && ' / ' + when(e.release_at) + ' 解冻'}
-                </small>
-              </div>
-              <strong className={e.delta > 0 ? 'text-[var(--rx-green-11)]' : ''}>
-                {e.delta > 0 ? '+' : ''}
-                {e.delta}
-              </strong>
-            </div>
-          ))}
-        </details>
-      )}
+      {!!points.data?.entries.length && <PointHistory initial={points.data} />}
     </div>
+  );
+}
+
+function PointHistory({ initial }: { initial: Wallet }) {
+  const [history, setHistory] = useState(initial);
+  const title = useRef<HTMLElement>(null);
+  const action = useAction();
+  return (
+    <details className="mp-panel">
+      <summary ref={title} className="scroll-mt-4 cursor-pointer font-semibold">
+        积分明细
+      </summary>
+      <div className="mp-stack mt-4">
+        {history.entries.map((e) => (
+          <div className="mp-line mp-split" key={e.id}>
+            <div>
+              <h3>{reasons[e.reason] ?? e.reason}</h3>
+              <small>
+                {when(e.created_at)}
+                {e.release_at && ' / ' + when(e.release_at) + ' 解冻'}
+              </small>
+            </div>
+            <strong className={e.delta > 0 ? 'text-[var(--rx-green-11)]' : ''}>
+              {e.delta > 0 ? '+' : ''}
+              {e.delta}
+            </strong>
+          </div>
+        ))}
+        <Notice error={action.error} />
+        <Pagination
+          page={history.page ?? 1}
+          pages={history.pages ?? 1}
+          total={history.total}
+          disabled={action.busy}
+          onChange={(page) =>
+            void action.run(async () => {
+              setHistory(await wallet({ page }));
+              title.current?.scrollIntoView({ block: 'nearest' });
+            }, '')
+          }
+        />
+      </div>
+    </details>
   );
 }

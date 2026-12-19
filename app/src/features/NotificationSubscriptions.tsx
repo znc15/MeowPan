@@ -5,6 +5,7 @@ import { messages } from '../lib/i18n';
 import { formatError } from '../lib/i18n/errors';
 import { useApp } from '../lib/store';
 import { Notice } from '../components/ui/Common';
+import Spinner from '../components/ui/Spinner';
 
 interface Subscriptions {
   email: string;
@@ -88,7 +89,7 @@ export default function NotificationSubscriptions({ lock }: { lock?: (locked: bo
             </button>
           </>
         ) : (
-          t.loading
+          <Spinner label={t.loading} />
         )}
       </div>
     );

@@ -1,4 +1,4 @@
-import { requestData, type BillingOrder } from './api';
+import { query, requestData, type BillingOrder, type RecordPage } from './api';
 
 export const channels: Record<string, string> = {
   points: '积分',
@@ -11,19 +11,21 @@ export const channels: Record<string, string> = {
 
 export type Purchase = BillingOrder;
 export type Methods = { channels: string[]; available?: number };
-export type Wallet = Methods & {
-  available: number;
-  frozen: number;
-  share_bps: number;
-  entries: {
-    id: string;
-    reason: string;
-    delta: number;
-    created_at: string;
-    release_at: string | null;
-  }[];
-};
-export const wallet = () => requestData<Wallet>('/api/v1/billing/wallet');
+export type Wallet = Methods &
+  RecordPage & {
+    available: number;
+    frozen: number;
+    share_bps: number;
+    entries: {
+      id: string;
+      reason: string;
+      delta: number;
+      created_at: string;
+      release_at: string | null;
+    }[];
+  };
+export const wallet = (params?: { page?: number }) =>
+  requestData<Wallet>('/api/v1/billing/wallet' + query(params));
 export const orderURL = (id: string) => '/api/v1/billing/orders/' + encodeURIComponent(id);
 export const expired = (o: Purchase) =>
   Boolean(o.checkout_until && Date.parse(o.checkout_until) <= Date.now());
