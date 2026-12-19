@@ -30,6 +30,9 @@
 
 ## 翻页
 
+- `GET /shares?page=1&filter=private&status=active&q=月报` 查找需要提取码的有效分享。`filter` 支持 `all,private,public`，`status` 支持 `all,active,expired,revoked`。`active_count,total_views,total_downloads,next_expiry` 为所有可见分享的统计。
+- `GET /trash?page=1&q=月报` 按回收站顶层项目名称搜索。`total_bytes` 是全部回收站文件与历史版本的字节总数，`retention_days` 是当前保留天数。
+- 这两个接口省略查询参数时仍返回原数组。使用分页或筛选参数后，`data.items` 仅含本页，`total` 为筛选后数量，`all_total` 为筛选前数量。`page` 从 1 开始，越界回退到末页；`limit` 默认 10，上限 100。`total_pages` 在空结果时为 0。`q` 按名称匹配，`%` 和 `_` 按字面处理。
 - `GET /jobs?page=2&limit=10&filter=completed` 按状态翻页。`items` 为本页任务，`total` 为筛选后的总数，`counts` 包含 `all,active,completed,failed` 四组计数。
 - `GET /files/{id}` 的文件动态、`/auth/me/stats` 的账号活动、`/billing/wallet` 的积分明细、`/policy-batches` 的批次、`/admin/billing/reconciliation` 的差异订单均可传 `page`，每页 10 条。页码从 1 开始，结果中的 `page,pages,total` 分别为实际页码、总页数和记录数。省略时按原接口返回近期记录。
 

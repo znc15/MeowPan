@@ -495,7 +495,29 @@ paths:
       operationId: listShares
       tags: [Shares]
       summary: 列出我的外链分享
+      description: 省略参数返回原分享数组。传任意下列参数时，data 为分页对象，包含 items、page、limit、total_pages、筛选后的 total，以及未筛选的 all_total、active_count、total_views、total_downloads、next_expiry（最近到期时间或 null）。无权访问的再分享在统计和检索前排除。
+      parameters:
+        - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+        - {
+            in: query,
+            name: limit,
+            schema: { type: integer, minimum: 1, maximum: 100, default: 10 },
+          }
+        - { in: query, name: q, description: 按名称匹配字面子串, schema: { type: string } }
+        - {
+            in: query,
+            name: filter,
+            description: 按是否需要提取码筛选,
+            schema: { type: string, enum: [all, private, public] },
+          }
+        - {
+            in: query,
+            name: status,
+            schema: { type: string, enum: [all, active, expired, revoked] },
+          }
       responses:
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
         '200':
           description: 分享列表
     post:
@@ -643,7 +665,18 @@ paths:
       operationId: listTrash
       tags: [Trash]
       summary: 列出回收站项与保留天数
+      description: 省略参数返回原回收站数组。传任意下列参数时，data 为分页对象，包含 items、page、limit、total_pages、筛选后的根项目数 total，以及未筛选的 all_total、total_bytes（含历史版本的十进制字节字符串）、retention_days。搜索仅匹配根项目。
+      parameters:
+        - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+        - {
+            in: query,
+            name: limit,
+            schema: { type: integer, minimum: 1, maximum: 100, default: 10 },
+          }
+        - { in: query, name: q, description: 按名称匹配字面子串, schema: { type: string } }
       responses:
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
         '200':
           description: 回收站列表
     delete:
