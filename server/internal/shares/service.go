@@ -84,6 +84,7 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("PATCH /api/v1/public/shares/{token}/nodes/{node}", write(s.changeNode))
 	mux.Handle("DELETE /api/v1/public/shares/{token}/nodes/{node}", write(s.changeNode))
 	mux.Handle("POST /api/v1/public/shares/{token}/reshare", auth(csrf(http.HandlerFunc(s.reshare))))
+	mux.Handle("POST /api/v1/public/shares/{token}/save", auth(csrf(httpwrap.Endpoint(201, s.saveShare))))
 }
 
 const nodeSelectColumns = `n.id, n.parent_id, n.display_name, n.kind, n.file_type, n.media_kind,
