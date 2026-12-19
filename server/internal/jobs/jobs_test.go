@@ -168,7 +168,6 @@ type jobsEnv struct {
 	registry *fakeRegistry
 	driver   *fakeDriver
 	ctx      context.Context
-	cancel   context.CancelFunc
 }
 
 func newJobsEnv(t *testing.T) *jobsEnv {
@@ -183,12 +182,13 @@ func newJobsEnv(t *testing.T) *jobsEnv {
 		AdminPassword:         "Admin#12345",
 		AdminPasswordExplicit: true,
 	}
-	database, err := db.Open(":memory:")
+	// A worker can still hold its connection while another fixture opens.
+	database, err := db.Open("file::memory:?cache=private&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)")
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
 	t.Cleanup(func() { _ = database.Close() })
-	ctx := context.Background()
+	ctx := t.Context()
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -207,14 +207,14 @@ func newJobsEnv(t *testing.T) *jobsEnv {
 	runner.SSEHeartbeat = 25 * time.Millisecond
 	mux := http.NewServeMux()
 	runner.RegisterRoutes(mux, &fakeAuth{})
-	workerCtx, cancel := context.WithCancel(context.Background())
-	env := &jobsEnv{t: t, db: database, runner: runner, mux: mux, registry: registry, driver: driver, ctx: workerCtx, cancel: cancel}
-	t.Cleanup(cancel)
-	return env
+	return &jobsEnv{t: t, db: database, runner: runner, mux: mux, registry: registry, driver: driver, ctx: ctx}
 }
 
 func (e *jobsEnv) startWorker() {
-	go e.runner.Start(e.ctx)
+	var worker sync.WaitGroup
+	worker.Go(func() { e.runner.Start(e.ctx) })
+	// t.Context is canceled before cleanup. Join before closing the database.
+	e.t.Cleanup(worker.Wait)
 }
 
 type jobSnapshot struct {
@@ -345,8 +345,12 @@ func TestRunnerProgressUpdates(t *testing.T) {
 			return err
 		}
 		close(started)
-		<-release
-		return nil
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	})
 	env.startWorker()
 	jobID, err := env.runner.Enqueue(context.Background(), "usr-admin", "progress_job", map[string]any{}, "req-2")
