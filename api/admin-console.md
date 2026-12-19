@@ -87,7 +87,7 @@ Group 可写字段：`name, default_policy_id, policy_ids, balance_weights, bala
 站点设置包括名称、副标题、全站登录提示、注册默认组、上传与回收站限制、分享、离线下载、计费和下载开关。`site_announcement` 更新后按版本展示，用户确认后通过 `/api/v1/announcement/read` 记录已读。
 
 - 登录服务：`GET /settings/oauth-login`，`PATCH /settings/oauth-login/{provider_key}`。`GET/PUT /settings/registration-domains` 配置注册域名和发件服务。前台按 `oauth_providers[].enabled` 展示入口。
-- 下载节点：`GET/POST /offline-nodes`，`PUT/DELETE /offline-nodes/{id}`，`POST /offline-nodes/{id}/probe`。
+- 下载节点：`GET/POST /offline-nodes`，`PUT/DELETE /offline-nodes/{id}`，`POST /offline-nodes/{id}/probe`。批量检测逐个请求启用的节点，最多同时检测 3 个。健康状态含 online、offline、unknown；`checked_at` 为最近检测时间。
 - 会员与支付：`/billing` 下管理商品、订单、兑换码及对账。订单支持按用户名、用户 ID、订单号、商品名搜索。点用户名查看用户 ID 和交易号。[配置与调用示例](v2-upgrade.md) 给出了支付回调、线下到账与转存流程。
 
 ## 主题与启动数据

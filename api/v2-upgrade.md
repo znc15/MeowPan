@@ -38,9 +38,12 @@
 
 ## 离线下载
 
-调用 `GET /jobs/offline-nodes` 选择组内节点。`POST /jobs/offline` 传 `url` 或 `torrent_base64` 二选一，可带 `node_id,parent_id,policy_id,filename`，返回 201 Job。目标目录默认 `root`。`GET /jobs/stream` 先发 `snapshot`，随后按 `job` 事件的 id 更新；断开后从 `GET /jobs` 刷新。
+调用 `GET /jobs/offline-nodes` 选择组内节点。`POST /jobs/offline` 传 `url` 或 `torrent_base64` 二选一，可带 `mode,node_id,parent_id,policy_id,filename`，返回 201 Job。目标目录默认 `root`。`GET /jobs/stream` 先发 `snapshot`，随后按 `job` 事件的 id 更新；断开后从 `GET /jobs` 刷新。
 
 - HTTP(S) 下载写入目标目录。磁力链接及种子使用 Aria2 或 qBittorrent；在 `/admin/offline-nodes` 配置节点、组范围和限速。
+- 磁力和种子任务用 `mode=drive` 指定转存网盘，`mode=node` 指定仅保存在下载节点。省略 `node_id` 时自动选择同一模式下有权限的节点，优先在线节点，同等状态优先正在执行任务较少的节点。两项都省略时优先转存网盘，只有直存节点时沿用直存。
+- 指定 `node_id` 时优先使用该节点。提交至下载器前探测失败，可换用同一模式的其他节点；节点停用、授权或保存方式变更会提示重新选择。`result.executor_name` 是实际执行节点，切换时还会返回 `reassigned=true` 和 `preferred_name`。
+- `result.downloaded_bytes` 与 `result.total_bytes` 为十进制字符串。下载器尚未返回总大小或 HTTP 流未提供长度时省略总量。`progress` 包含解析、下载、校验与转存阶段。
 - 转存模式下，下载进程的 `remote_dir` 与 worker 的 `mount_path` 需要映射到同一实际目录，worker 按文件逐个转存。`result.mode=drive` 表示网盘转存，`node` 表示文件保留在节点上。旧 Aria2 RPC 配置可继续直存。
 - `POST /jobs/{id}/pause` 暂停，`POST /jobs/{id}/retry` 继续或重试，`POST /jobs/{id}/cancel` 取消。恢复 HTTP 任务会重新拉取，BT 任务沿用远端记录。
 

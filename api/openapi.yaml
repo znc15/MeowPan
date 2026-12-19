@@ -2371,6 +2371,7 @@ paths:
       operationId: createOfflineJob
       tags: [Jobs]
       summary: 提交 HTTP、HTTPS、磁力或种子下载
+      description: HTTP(S) 使用本站节点并写入网盘。磁力与种子任务在提交到下载器前，可在同一保存方式内选择备用节点。
       security:
         - sessionCookie: []
           csrfToken: []
@@ -5618,6 +5619,12 @@ paths:
                                 description: drive 转存网盘，node 保存在下载节点,
                               }
                             health: { type: string, enum: [online, offline, unknown] }
+                            checked_at:
+                              {
+                                type: string,
+                                format: date-time,
+                                description: 最近一次探测时间，未探测时省略,
+                              }
                             capabilities:
                               { type: array, items: { type: string, enum: [magnet, torrent] } }
                             speed_limit_kbps: { type: integer, minimum: 0 }
@@ -7651,12 +7658,31 @@ components:
         connected_count: { type: integer }
         description: { type: string }
         purpose: { type: string }
+    OfflineExecution:
+      type: object
+      properties:
+        executor_id: { type: string, description: 实际执行节点 ID }
+        executor_name: { type: string }
+        preferred_name: { type: string, description: 创建任务时指定的首选节点名称 }
+        reassigned: { type: boolean, description: 首选节点不可用并改派时为 true }
+        mode: { enum: [drive, node] }
+        engine: { type: string }
+        region: { type: string }
+        node_id: { type: string, description: 已转存文件 ID }
+        saved_count: { type: integer, minimum: 0 }
+        downloaded_bytes: { type: string, pattern: '^[0-9]+$' }
+        total_bytes: { type: string, pattern: '^[0-9]+$', description: 总大小未知时省略 }
     OfflineRequest:
       type: object
       oneOf: [{ required: [url] }, { required: [torrent_base64] }]
       properties:
         torrent_base64: { type: string, contentEncoding: base64 }
-        node_id: { type: string, description: 下载节点 ID }
+        node_id: { type: string, description: 首选下载节点，未指定时自动选择 }
+        mode:
+          {
+            enum: [drive, node],
+            description: drive 转存网盘，node 仅保存在节点。指定节点时须与其保存方式一致。两项都省略时优先转存网盘,
+          }
         url: { type: string }
         parent_id: { type: string }
         policy_id: { type: string }
@@ -7673,8 +7699,12 @@ components:
         progress: { type: integer }
         attempt: { type: integer }
         max_attempts: { type: integer }
-        payload: { type: object }
-        result: { type: object }
+        payload:
+          {
+            type: object,
+            description: 离线任务含 filename、source、mode、node_id，手动指定节点时另含 preferred_name,
+          }
+        result: { type: object, description: 离线任务使用 OfflineExecution，其他任务按类型返回结果 }
         error_code: { type: string }
         error_message: { type: string }
         request_id: { type: string }
@@ -8878,16 +8908,7 @@ components:
           updated_at,
         ]
       properties:
-        result:
-          type: object
-          properties:
-            executor_id: { type: string }
-            executor_name: { type: string }
-            mode: { enum: [drive, node] }
-            engine: { type: string }
-            region: { type: string }
-            node_id: { type: string }
-            saved_count: { type: integer }
+        result: { $ref: '#/components/schemas/OfflineExecution' }
         id: { type: string }
         user_id: { type: string }
         user_name: { type: string }
