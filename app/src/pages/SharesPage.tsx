@@ -1,8 +1,11 @@
 import { useEffect, useState, type CSSProperties } from 'react';
 import ShareAccess from '../features/ShareAccess';
+import ShareExpiry from '../features/ShareExpiry';
 import { SharedInbox, SubmissionInbox } from '../features/SharedInbox';
 import { Popup, Tabs } from '../components/ui/Common';
 import { Icon } from '../components/ui/Icon';
+import Pagination, { usePagination } from '../components/ui/Pagination';
+import Spinner from '../components/ui/Spinner';
 import { api, formatApiErrorMessage } from '../lib/api';
 import { formatBytes, getFileMeta } from '../lib/format';
 import { getFilteredShares } from '../lib/select';
@@ -89,7 +92,7 @@ function ResetCodeDialog({ share }: { share: Share }) {
               readOnly
               value={code}
               onFocus={(e) => e.currentTarget.select()}
-              className="md-sheet mp-hairline md-text w-full rounded-[10px] px-3 py-2.5 font-mono text-[15px] font-semibold tracking-wider"
+              className="md-sheet mp-hairline md-text w-full rounded-[10px] px-3 py-2.5 text-[15px] font-semibold"
             />
           </div>
           <div className="flex items-center justify-end gap-2">
@@ -229,19 +232,34 @@ export default function SharesPage() {
     refreshShares,
   } = useApp();
   const animCls = state.animateEntrance ? 'md-stagger' : '';
+  const en = state.locale === 'en-US';
+  const [loadedUser, setLoadedUser] = useState<string>();
 
   useEffect(() => {
-    void refreshShares();
-  }, [refreshShares]);
+    let active = true;
+    void refreshShares().then(() => {
+      if (active) setLoadedUser(state.user.id);
+    });
+    return () => {
+      active = false;
+    };
+  }, [refreshShares, state.user.id]);
 
   const [tab, setTab] = useState<'mine' | 'incoming' | 'pending'>('mine');
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 60_000);
-    return () => window.clearInterval(timer);
-  }, []);
+    const timer = window.setTimeout(() => setNow(Date.now()), 60_000 - (Date.now() % 60_000));
+    return () => window.clearTimeout(timer);
+  }, [now]);
   const shares = state.shares;
-  const list = getFilteredShares(state);
+  const list = usePagination(
+    getFilteredShares(state),
+    10,
+    `${state.user.id}:${tab}:${state.shareFilter}`,
+  );
+  useEffect(() => {
+    if (tab === 'mine') document.getElementById('content-scroll')?.scrollTo(0, 0);
+  }, [tab, list.page, state.shareFilter]);
   const activeCount = shares.filter(
     (s) => !s.revokedAt && (!s.expiresAt || Date.parse(s.expiresAt) > now),
   ).length;
@@ -311,7 +329,11 @@ export default function SharesPage() {
     <>
       <div className="mb-4">
         <Tabs
-          items={{ mine: '我创建的', incoming: '与我共享', pending: '投稿审核' }}
+          items={
+            en
+              ? { mine: 'Created by me', incoming: 'Shared with me', pending: 'Submissions' }
+              : { mine: '我创建的', incoming: '与我共享', pending: '投稿审核' }
+          }
           current={tab}
           onChange={setTab}
         />
@@ -320,33 +342,47 @@ export default function SharesPage() {
         <SharedInbox key={state.user.id} />
       ) : tab === 'pending' ? (
         <SubmissionInbox key={state.user.id} />
+      ) : loadedUser !== state.user.id ? (
+        <Spinner />
       ) : (
         <>
           <div className="mb-5 grid grid-cols-3 gap-3">
             <div className="md-container rounded-[16px] p-4">
-              <div className="text-[12px] font-medium md-text-variant">有效分享</div>
+              <div className="text-[12px] font-medium md-text-variant">
+                {en ? 'Active links' : '有效分享'}
+              </div>
               <div className="tabular-nums mt-1 text-[20px] font-semibold md-text">
                 {activeCount}
               </div>
             </div>
             <div className="md-container rounded-[16px] p-4">
-              <div className="text-[12px] font-medium md-text-variant">累计浏览</div>
+              <div className="text-[12px] font-medium md-text-variant">
+                {en ? 'Total views' : '累计浏览'}
+              </div>
               <div className="tabular-nums mt-1 text-[20px] font-semibold md-text">
                 {totalViews}
               </div>
             </div>
             <div className="md-container rounded-[16px] p-4">
-              <div className="text-[12px] font-medium md-text-variant">累计下载</div>
+              <div className="text-[12px] font-medium md-text-variant">
+                {en ? 'Total downloads' : '累计下载'}
+              </div>
               <div className="tabular-nums mt-1 text-[20px] font-semibold md-text">
                 {totalDownloads}
               </div>
             </div>
           </div>
 
-          {list.length === 0 ? (
+          {list.total === 0 ? (
             <div className="md-container rounded-[16px] p-10 text-center">
               <div className="text-[15px] font-semibold md-text">
-                {shares.length === 0 ? '还没有创建分享' : '当前筛选条件下没有匹配的分享'}
+                {shares.length === 0
+                  ? en
+                    ? 'No links yet'
+                    : '还没有创建分享'
+                  : en
+                    ? 'No links match this filter'
+                    : '当前筛选条件下没有匹配的分享'}
               </div>
               {shares.length > 0 ? (
                 <button
@@ -354,7 +390,7 @@ export default function SharesPage() {
                   onClick={() => set('shareFilter', 'all')}
                   className="md-btn-tonal md-ripple mt-4 rounded-[10px] px-4 py-2 text-[12px] font-semibold"
                 >
-                  查看全部
+                  {en ? 'Show all' : '查看全部'}
                 </button>
               ) : (
                 <button
@@ -362,13 +398,13 @@ export default function SharesPage() {
                   onClick={() => goNav('files')}
                   className="md-btn-tonal md-ripple mt-4 rounded-[10px] px-4 py-2 text-[12px] font-semibold"
                 >
-                  前往我的文件
+                  {en ? 'Go to My files' : '前往我的文件'}
                 </button>
               )}
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
-              {list.map((share, idx) => {
+              {list.items.map((share, idx) => {
                 const meta = getFileMeta(share.fileType);
                 const revoked = Boolean(share.revokedAt);
                 const expired = !!share.expiresAt && Date.parse(share.expiresAt) <= now;
@@ -394,11 +430,17 @@ export default function SharesPage() {
                               share.hasPassword ? 'mp-status-info' : 'mp-status-success'
                             }`}
                           >
-                            {share.hasPassword ? '提取码保护' : '链接分享'}
+                            {share.hasPassword
+                              ? en
+                                ? 'Code required'
+                                : '提取码保护'
+                              : en
+                                ? 'Share link'
+                                : '链接分享'}
                           </span>
                           {revoked || expired ? (
                             <span className="mp-status-error rounded-[6px] px-2 py-0.5 text-[12px] font-semibold">
-                              {revoked ? '已撤销' : '已过期'}
+                              {revoked ? (en ? 'Revoked' : '已撤销') : en ? 'Expired' : '已过期'}
                             </span>
                           ) : null}
                         </div>
@@ -408,10 +450,14 @@ export default function SharesPage() {
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] md-text-variant">
                       <span className="inline-flex items-center gap-1">
                         <Icon name="history" className="h-3.5 w-3.5" />
-                        {share.expires}
+                        <ShareExpiry at={share.expiresAt} />
                       </span>
-                      <span className="tabular-nums">浏览 {share.views}</span>
-                      <span className="tabular-nums">下载 {share.downloads}</span>
+                      <span className="tabular-nums">
+                        {en ? 'Views' : '浏览'} {share.views}
+                      </span>
+                      <span className="tabular-nums">
+                        {en ? 'Downloads' : '下载'} {share.downloads}
+                      </span>
                       {share.sizeBytes && share.sizeBytes > 0 ? (
                         <span className="tabular-nums">{formatBytes(share.sizeBytes)}</span>
                       ) : null}
@@ -426,10 +472,12 @@ export default function SharesPage() {
                       </span>
                       {share.hasPassword ? (
                         <span className="md-container shrink-0 rounded-[7px] px-2.5 py-1 text-[12px] font-medium md-text">
-                          已设提取码
+                          {en ? 'Code set' : '已设提取码'}
                         </span>
                       ) : (
-                        <span className="shrink-0 text-[12px] md-text-variant">无提取码</span>
+                        <span className="shrink-0 text-[12px] md-text-variant">
+                          {en ? 'No code' : '无提取码'}
+                        </span>
                       )}
                     </div>
 
@@ -459,7 +507,7 @@ export default function SharesPage() {
                               )
                             }
                           >
-                            权限与定价
+                            {en ? 'Access and pricing' : '权限与定价'}
                           </button>
                         )}
                         <button
@@ -468,7 +516,7 @@ export default function SharesPage() {
                           onClick={() => openModal(<RevokeDialog share={share} />)}
                           className="md-ripple rounded-[10px] px-3 py-1.5 text-[12px] font-semibold text-[var(--rx-red-11)] hover:bg-[var(--rx-red-3)]"
                         >
-                          撤销分享
+                          {en ? 'Revoke' : '撤销分享'}
                         </button>
                         {share.hasPassword ? (
                           <button
@@ -477,7 +525,7 @@ export default function SharesPage() {
                             onClick={() => openModal(<ResetCodeDialog share={share} />)}
                             className="md-btn-text md-ripple rounded-[10px] px-3 py-1.5 text-[12px] font-semibold"
                           >
-                            重置提取码
+                            {en ? 'Reset code' : '重置提取码'}
                           </button>
                         ) : null}
                         <button
@@ -487,7 +535,7 @@ export default function SharesPage() {
                           className="md-btn-text md-ripple flex items-center gap-1 rounded-[10px] mp-hairline px-3 py-1.5 text-[12px] font-semibold"
                         >
                           <Icon name="external-link" className="h-3.5 w-3.5" />
-                          预览分享页
+                          {en ? 'Preview' : '预览分享页'}
                         </button>
                         <button
                           type="button"
@@ -499,7 +547,7 @@ export default function SharesPage() {
                           }
                           className="md-btn-tonal md-ripple rounded-[10px] px-3.5 py-1.5 text-[12px] font-semibold"
                         >
-                          复制链接
+                          {en ? 'Copy link' : '复制链接'}
                         </button>
                       </div>
                     ) : null}
@@ -508,6 +556,12 @@ export default function SharesPage() {
               })}
             </div>
           )}
+          <Pagination
+            page={list.page}
+            pages={list.pages}
+            total={list.total}
+            onChange={list.setPage}
+          />
         </>
       )}
     </>

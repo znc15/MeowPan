@@ -1,4 +1,5 @@
 import { ClassifyDialog } from '../../features/Categories';
+import ShareExpiry from '../../features/ShareExpiry';
 import FolderPicker from './FolderPicker';
 import { selectionRoots } from '../../lib/browse';
 import { DirectLinks, TextPreview, editable } from './FileExtras';
@@ -215,29 +216,30 @@ export function PreviewDialog({ file }: { file: FileItem }) {
   );
 }
 
-const EXPIRE_OPTIONS = [
-  { value: '1', label: '1 天' },
-  { value: '7', label: '7 天' },
-  { value: '30', label: '30 天' },
-  { value: '0', label: '永不过期' },
-];
+function localMinute(date: Date) {
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+}
 
 interface ShareResult {
   url: string;
   extractCode: string;
-  hasPassword: boolean;
+  expiresAt: string | null;
 }
 
 export function ShareDialog({ file }: { file: FileItem }) {
   const {
-    state: { workspacePrefs: defaults },
+    state: { workspacePrefs: defaults, locale },
     toast,
     closeModal,
     refreshShares,
   } = useApp();
+  const en = locale === 'en-US';
   const [usePwd, setUsePwd] = useState(defaults.share_code);
   const [pwd, setPwd] = useState('');
   const [expiry, setExpiry] = useState(String(defaults.share_days));
+  const [minimum, setMinimum] = useState('');
+  const [expiryError, setExpiryError] = useState('');
+  const dateInput = useRef<HTMLInputElement>(null);
   const [allowPreview, setAllowPreview] = useState(defaults.share_preview);
   const [allowDownload, setAllowDownload] = useState(defaults.share_download);
   const [submitting, setSubmitting] = useState(false);
@@ -250,15 +252,32 @@ export function ShareDialog({ file }: { file: FileItem }) {
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (submitting) return;
-    setSubmitting(true);
     setError('');
+    let expiresAt: string | undefined;
+    if (expiry === 'custom') {
+      const raw = dateInput.current?.value ?? '';
+      const date = new Date(raw);
+      if (
+        !Number.isFinite(date.getTime()) ||
+        localMinute(date) !== raw ||
+        date.getTime() <= Date.now()
+      ) {
+        setExpiryError(
+          en ? 'Choose a date and time in the future.' : '请选择晚于当前时间的日期和时间',
+        );
+        dateInput.current?.focus();
+        return;
+      }
+      expiresAt = date.toISOString();
+    }
+    setSubmitting(true);
     const code = pwd.trim();
     try {
       const created = await api.shares.create({
         node_id: file.id,
         auto_password: usePwd && !code,
         password: usePwd && code ? code : undefined,
-        expires_in_days: Number(expiry) > 0 ? Number(expiry) : undefined,
+        ...(expiresAt ? { expires_at: expiresAt } : { expires_in_days: Number(expiry) }),
         allow_preview: allowPreview,
         allow_download: allowDownload,
       });
@@ -268,10 +287,10 @@ export function ShareDialog({ file }: { file: FileItem }) {
       setResult({
         url: fullUrl,
         extractCode: created.extract_code || '',
-        hasPassword: created.has_password,
+        expiresAt: created.expires_at,
       });
       await refreshShares();
-      toast('分享链接已创建', 'success');
+      toast(en ? 'Link created' : '分享链接已创建', 'success');
     } catch (err) {
       setError(formatApiErrorMessage(err));
     } finally {
@@ -287,7 +306,7 @@ export function ShareDialog({ file }: { file: FileItem }) {
       return;
     }
     setCopyFailed(true);
-    toast('复制失败，请手动选择文本复制', 'error');
+    toast(en ? 'Select and copy the text manually.' : '复制失败，请手动选择文本复制', 'error');
     if (linkInputRef.current) {
       linkInputRef.current.focus();
       linkInputRef.current.select();
@@ -296,16 +315,23 @@ export function ShareDialog({ file }: { file: FileItem }) {
 
   if (result) {
     const combined = result.extractCode
-      ? `${result.url}\n提取码：${result.extractCode}`
+      ? `${result.url}\n${en ? 'Access code: ' : '提取码：'}${result.extractCode}`
       : result.url;
     return (
       <>
         <div className="flex items-center justify-between px-6 pt-5 pb-2">
-          <div className="text-lg font-semibold md-text">分享已创建</div>
+          <div>
+            <div className="text-lg font-semibold md-text">
+              {en ? 'Link created' : '分享已创建'}
+            </div>
+            <div className="mt-1 text-[12px] md-text-variant">
+              <ShareExpiry at={result.expiresAt} />
+            </div>
+          </div>
           <button
             type="button"
             data-close-modal
-            aria-label="关闭"
+            aria-label={en ? 'Close' : '关闭'}
             onClick={closeModal}
             className="md-btn-text flex h-8 w-8 items-center justify-center rounded-[8px]"
           >
@@ -318,7 +344,7 @@ export function ShareDialog({ file }: { file: FileItem }) {
               htmlFor="share-result-url"
               className="mb-1.5 block text-[12px] font-medium md-text-variant"
             >
-              分享链接
+              {en ? 'Share link' : '分享链接'}
             </label>
             <div className="flex items-center gap-2">
               <input
@@ -332,19 +358,24 @@ export function ShareDialog({ file }: { file: FileItem }) {
               />
               <button
                 type="button"
-                onClick={() => void copyValue(result.url, '分享链接已复制')}
+                onClick={() => void copyValue(result.url, en ? 'Link copied' : '分享链接已复制')}
                 className="md-btn-tonal md-ripple h-10 shrink-0 rounded-[10px] px-3 text-[12px] font-semibold"
               >
-                复制链接
+                {en ? 'Copy link' : '复制链接'}
               </button>
             </div>
           </div>
           {result.extractCode ? (
             <div>
               <div className="mb-1.5 flex items-center justify-between gap-2">
-                <span className="text-[12px] font-medium md-text-variant">提取码</span>
+                <label
+                  htmlFor="share-result-code"
+                  className="text-[12px] font-medium md-text-variant"
+                >
+                  {en ? 'Access code' : '提取码'}
+                </label>
                 <span className="mp-status-warn rounded-[6px] px-2 py-0.5 text-[12px] font-semibold">
-                  仅显示一次
+                  {en ? 'Shown once' : '仅显示一次'}
                 </span>
               </div>
               <div className="flex items-center gap-2">
@@ -354,37 +385,45 @@ export function ShareDialog({ file }: { file: FileItem }) {
                   readOnly
                   value={result.extractCode}
                   onFocus={(e) => e.currentTarget.select()}
-                  className="md-sheet md-text h-10 min-w-0 flex-1 rounded-[10px] px-3 font-mono text-[15px] font-semibold tracking-wider"
+                  className="md-sheet md-text h-10 min-w-0 flex-1 rounded-[10px] px-3 text-[15px] font-semibold"
                 />
                 <button
                   type="button"
-                  onClick={() => void copyValue(result.extractCode, '提取码已复制')}
+                  onClick={() =>
+                    void copyValue(result.extractCode, en ? 'Code copied' : '提取码已复制')
+                  }
                   className="md-btn-tonal md-ripple h-10 shrink-0 rounded-[10px] px-3 text-[12px] font-semibold"
                 >
-                  复制提取码
+                  {en ? 'Copy code' : '复制提取码'}
                 </button>
               </div>
             </div>
           ) : null}
           {copyFailed ? (
             <div role="alert" className="mp-status-error rounded-[10px] px-3 py-2 text-[12px]">
-              自动复制不可用，请长按或选择上方文本手动复制
+              {en
+                ? 'Select and copy the text above.'
+                : '自动复制不可用，请长按或选择上方文本手动复制'}
             </div>
           ) : null}
           <div className="flex items-center justify-end gap-2 pt-1">
-            <button
-              type="button"
-              onClick={() => void copyValue(combined, '链接和提取码已复制')}
-              className="md-btn-tonal md-ripple rounded-[10px] px-4 py-2 text-[12px] font-semibold"
-            >
-              复制链接和提取码
-            </button>
+            {result.extractCode && (
+              <button
+                type="button"
+                onClick={() =>
+                  void copyValue(combined, en ? 'Link and code copied' : '链接和提取码已复制')
+                }
+                className="md-btn-tonal md-ripple rounded-[10px] px-4 py-2 text-[12px] font-semibold"
+              >
+                {en ? 'Copy link and code' : '复制链接和提取码'}
+              </button>
+            )}
             <button
               type="button"
               onClick={closeModal}
               className="md-btn-filled md-ripple rounded-[10px] px-5 py-2 text-[12px] font-semibold"
             >
-              完成
+              {en ? 'Done' : '完成'}
             </button>
           </div>
         </div>
@@ -395,18 +434,20 @@ export function ShareDialog({ file }: { file: FileItem }) {
   return (
     <>
       <div className="flex items-center justify-between px-6 pt-5 pb-2">
-        <div className="text-lg font-semibold md-text">创建分享链接</div>
+        <div className="text-lg font-semibold md-text">
+          {en ? 'Create share link' : '创建分享链接'}
+        </div>
         <button
           type="button"
           data-close-modal
-          aria-label="关闭"
+          aria-label={en ? 'Close' : '关闭'}
           onClick={closeModal}
           className="md-btn-text flex h-8 w-8 items-center justify-center rounded-[8px]"
         >
           <Icon name="x" className="h-5 w-5" />
         </button>
       </div>
-      <form onSubmit={handleSubmit} className="space-y-4 px-6 pb-6 pt-2 text-[13px]">
+      <form noValidate onSubmit={handleSubmit} className="space-y-4 px-6 pb-6 pt-2 text-[14px]">
         <div className="md-container flex items-center gap-3 rounded-2xl px-4 py-3">
           <Icon
             name={meta.icon}
@@ -417,7 +458,7 @@ export function ShareDialog({ file }: { file: FileItem }) {
         </div>
         <div className="flex items-center justify-between gap-3">
           <label htmlFor="share-use-pwd" className="font-medium md-text">
-            使用提取码保护
+            {en ? 'Require an access code' : '使用提取码保护'}
           </label>
           <input
             id="share-use-pwd"
@@ -432,36 +473,70 @@ export function ShareDialog({ file }: { file: FileItem }) {
             htmlFor="share-pwd-input"
             className="mb-1.5 block text-xs font-medium md-text-variant"
           >
-            提取码
+            {en ? 'Access code' : '提取码'}
           </label>
           <input
             id="share-pwd-input"
             type="text"
             value={pwd}
             maxLength={16}
-            placeholder="留空则自动生成"
+            placeholder={en ? 'Leave blank to generate a code' : '留空则自动生成'}
             onChange={(e) => setPwd(e.target.value)}
-            className="md-sheet md-text w-full rounded-2xl px-4 py-2.5 font-mono text-sm"
+            className="mp-input"
           />
         </div>
-        <div>
-          <label
-            htmlFor="share-expire-select"
-            className="mb-1.5 block text-xs font-medium md-text-variant"
-          >
-            有效期
+        <div className="mp-field">
+          <label htmlFor="share-expire-select" className="md-text-variant">
+            {en ? 'Expires after' : '有效期'}
           </label>
           <Select
             id="share-expire-select"
-            label="有效期"
+            label={en ? 'Expires after' : '有效期'}
             value={expiry}
-            onChange={setExpiry}
-            options={Object.fromEntries(EXPIRE_OPTIONS.map((o) => [o.value, o.label]))}
+            onChange={(value) => {
+              setExpiry(value);
+              setExpiryError('');
+              setError('');
+              if (value === 'custom') setMinimum(localMinute(new Date(Date.now() + 60_000)));
+            }}
+            options={
+              en
+                ? { 0: 'Never', 1: '1 day', 7: '7 days', 30: '30 days', custom: 'Custom' }
+                : { 0: '永不过期', 1: '1 天', 7: '7 天', 30: '30 天', custom: '自定义' }
+            }
           />
         </div>
+        {expiry === 'custom' && (
+          <div className="mp-field">
+            <label htmlFor="share-expires-at" className="md-text-variant">
+              {en ? 'Expiration (local time)' : '到期时间（本地时间）'}
+            </label>
+            <input
+              ref={dateInput}
+              id="share-expires-at"
+              name="expires_at"
+              type="datetime-local"
+              min={minimum}
+              max="9999-12-31T23:59"
+              step={60}
+              required
+              aria-invalid={!!expiryError}
+              aria-describedby={expiryError ? 'share-expiry-error' : undefined}
+              onChange={() => {
+                setExpiryError('');
+                setError('');
+              }}
+            />
+            {expiryError && (
+              <span id="share-expiry-error" role="alert" className="text-[var(--rx-red-11)]">
+                {expiryError}
+              </span>
+            )}
+          </div>
+        )}
         <div className="grid grid-cols-2 gap-2">
           <label className="md-container flex items-center justify-between gap-2 rounded-[12px] px-3 py-2.5 text-[12px] font-medium md-text">
-            <span>允许预览</span>
+            <span>{en ? 'Allow previews' : '允许预览'}</span>
             <input
               type="checkbox"
               checked={allowPreview}
@@ -470,7 +545,7 @@ export function ShareDialog({ file }: { file: FileItem }) {
             />
           </label>
           <label className="md-container flex items-center justify-between gap-2 rounded-[12px] px-3 py-2.5 text-[12px] font-medium md-text">
-            <span>允许下载</span>
+            <span>{en ? 'Allow downloads' : '允许下载'}</span>
             <input
               type="checkbox"
               checked={allowDownload}
@@ -491,7 +566,7 @@ export function ShareDialog({ file }: { file: FileItem }) {
             onClick={closeModal}
             className="md-btn-text md-ripple rounded-[10px] px-5 py-2 text-xs font-semibold"
           >
-            取消
+            {en ? 'Cancel' : '取消'}
           </button>
           <button
             type="submit"
@@ -499,7 +574,7 @@ export function ShareDialog({ file }: { file: FileItem }) {
             aria-busy={submitting}
             className="md-btn-filled md-ripple rounded-[10px] px-5 py-2 text-xs font-semibold disabled:opacity-60"
           >
-            {submitting ? '生成中...' : '生成分享链接'}
+            {submitting ? (en ? 'Creating…' : '生成中…') : en ? 'Create link' : '生成分享链接'}
           </button>
         </div>
       </form>

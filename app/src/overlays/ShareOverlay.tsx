@@ -1,7 +1,10 @@
 import ShareActions, { can, type SharedNode } from '../features/ShareActions';
 import ShareCheckout from '../features/ShareCheckout';
+import ShareExpiry from '../features/ShareExpiry';
 import ReportButton from '../features/ReportButton';
 import ThemeButton from '../components/ui/ThemeButton';
+import Pagination, { usePagination } from '../components/ui/Pagination';
+import Spinner from '../components/ui/Spinner';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Icon } from '../components/ui/Icon';
 import {
@@ -42,6 +45,7 @@ type FolderCrumb = SharedNode;
 
 interface ChildrenResult {
   key: string;
+  attempt: number;
   items: SharedNode[];
   error: string | null;
 }
@@ -65,20 +69,6 @@ function extractShareToken(url?: string): string {
   } catch {
     return '';
   }
-}
-
-function formatDateTime(iso?: string | null): string {
-  if (!iso) return '';
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  const pad = (value: number) => String(value).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
-
-function expiryLabel(iso?: string | null): string {
-  if (!iso) return '长期有效';
-  const formatted = formatDateTime(iso);
-  return formatted ? `${formatted} 到期` : '长期有效';
 }
 
 function isExpired(iso?: string | null): boolean {
@@ -118,32 +108,6 @@ function previewKind(
     return 'text';
   }
   return 'none';
-}
-
-function ShareLoadingCard() {
-  return (
-    <div className="my-auto flex w-full min-w-0 justify-center">
-      <div
-        className="md-sheet w-full max-w-md min-w-0 p-6 shadow-lg sm:p-7"
-        aria-busy="true"
-        aria-live="polite"
-      >
-        <div className="flex items-center gap-3">
-          <span
-            className="h-5 w-5 animate-spin rounded-full border-2 border-current border-t-transparent motion-reduce:animate-none"
-            style={{ color: 'var(--md-primary)' }}
-            aria-hidden="true"
-          />
-          <span className="text-[15px] font-semibold md-text">正在加载分享...</span>
-        </div>
-        <div className="mt-5 space-y-3">
-          <div className="md-container h-4 w-2/3 animate-pulse rounded-full motion-reduce:animate-none" />
-          <div className="md-container h-4 w-1/2 animate-pulse rounded-full motion-reduce:animate-none" />
-          <div className="md-container h-24 w-full animate-pulse rounded-[16px] motion-reduce:animate-none" />
-        </div>
-      </div>
-    </div>
-  );
 }
 
 function ShareErrorCard({
@@ -232,6 +196,7 @@ function UnlockCard({
   data: PublicShareDTO;
   onUnlocked: (unlocked: PublicShareDTO) => void;
 }) {
+  const en = useApp().state.locale === 'en-US';
   const [code, setCode] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [unlockError, setUnlockError] = useState<string | null>(null);
@@ -248,14 +213,20 @@ function UnlockCard({
     return () => window.clearTimeout(timer);
   }, [cooldown]);
 
-  const message = cooldown > 0 ? `操作过于频繁，请在 ${cooldown} 秒后重试` : unlockError;
+  const message =
+    cooldown > 0
+      ? en
+        ? `Try again in ${cooldown} seconds.`
+        : `操作过于频繁，请在 ${cooldown} 秒后重试`
+      : unlockError;
+  const prompt = en ? 'Enter the access code' : '请输入提取码';
 
   const submitUnlock = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (submitting || cooldown > 0) return;
     const trimmed = code.trim();
     if (!trimmed) {
-      setUnlockError('请输入提取码');
+      setUnlockError(prompt);
       inputRef.current?.focus();
       return;
     }
@@ -267,7 +238,7 @@ function UnlockCard({
         body: { code: trimmed },
       });
       if (unlocked.locked) {
-        setUnlockError('提取码验证失败，请重试');
+        setUnlockError(en ? 'Could not verify the code. Try again.' : '提取码验证失败，请重试');
         inputRef.current?.focus();
         return;
       }
@@ -278,9 +249,9 @@ function UnlockCard({
           const seconds =
             err.retryAfterSeconds && err.retryAfterSeconds > 0 ? err.retryAfterSeconds : 30;
           setCooldown(seconds);
-          setUnlockError('请求过于频繁，请稍后重试');
+          setUnlockError(en ? 'Too many attempts. Try again later.' : '请求过于频繁，请稍后重试');
         } else if (err.status === 403 || err.code === 'PERMISSION_DENIED') {
-          setUnlockError('提取码不正确，请重试');
+          setUnlockError(en ? 'Incorrect code. Try again.' : '提取码不正确，请重试');
         } else {
           setUnlockError(formatApiErrorMessage(err));
         }
@@ -306,19 +277,25 @@ function UnlockCard({
           <Icon name="lock" className="h-8 w-8" />
         </div>
         <h1 id="share-title" className="break-words text-[20px] font-bold leading-snug md-text">
-          {data.node_name || '受保护的分享'}
+          {data.node_name || (en ? 'Protected link' : '受保护的分享')}
         </h1>
         <p className="mt-2 text-[12px] md-text-variant">
-          由 <span className="font-semibold md-text">{data.owner_name || 'MeowPan 用户'}</span> 分享
+          {en ? 'Shared by ' : '由 '}
+          <span className="font-semibold md-text">
+            {data.owner_name || (en ? 'MeowPan user' : 'MeowPan 用户')}
+          </span>
+          {!en && ' 分享'}
         </p>
-        <p className="mt-1 text-[12px] md-text-variant">{expiryLabel(data.expires_at)}</p>
+        <p className="mt-1 text-[12px] md-text-variant">
+          <ShareExpiry at={data.expires_at} />
+        </p>
         <form id="share-unlock-form" className="mt-6 space-y-3 text-left" onSubmit={submitUnlock}>
           <div>
             <label
               htmlFor="unlock-code-input"
               className="mb-1.5 block text-[12px] font-medium md-text-variant"
             >
-              提取码
+              {en ? 'Access code' : '提取码'}
             </label>
             <input
               ref={inputRef}
@@ -326,7 +303,7 @@ function UnlockCard({
               type="text"
               required
               autoComplete="off"
-              placeholder="请输入提取码"
+              placeholder={prompt}
               value={code}
               onChange={(event) => {
                 setCode(event.target.value);
@@ -334,7 +311,7 @@ function UnlockCard({
               }}
               aria-invalid={message ? true : undefined}
               aria-describedby={message ? 'share-unlock-error' : undefined}
-              className="md-container md-text h-12 w-full rounded-[12px] px-4 text-center font-mono text-[15px] tracking-widest"
+              className="md-container md-text h-12 w-full rounded-[12px] px-4 text-center text-[15px]"
               style={message ? { boxShadow: 'inset 0 0 0 0.5px var(--rx-red-8)' } : undefined}
             />
           </div>
@@ -360,9 +337,7 @@ function UnlockCard({
                 aria-hidden="true"
               />
             ) : null}
-            <span>
-              {submitting ? '验证中...' : cooldown > 0 ? `请在 ${cooldown} 秒后重试` : '提取文件'}
-            </span>
+            <span>{submitting ? (en ? 'Verifying…' : '验证中…') : en ? 'Unlock' : '提取文件'}</span>
           </button>
         </form>
       </div>
@@ -466,8 +441,10 @@ function FolderBrowser({
   onSelectFile: (node: SharedNode | null) => void;
   onRetry: () => void;
 }) {
+  const list = usePagination(items, 10, trail.at(-1)?.id);
+  const top = useRef<HTMLDivElement>(null);
   return (
-    <div className="flex min-w-0 flex-col gap-3">
+    <div className="flex min-w-0 scroll-mt-20 flex-col gap-3" ref={top}>
       <nav aria-label="共享目录面包屑" className="mp-chip-strip min-w-0">
         <button
           type="button"
@@ -541,11 +518,7 @@ function FolderBrowser({
           </div>
         </div>
       ) : loading ? (
-        <div className="md-container space-y-3 rounded-[16px] p-4" aria-busy="true">
-          <div className="md-container-high h-10 w-full animate-pulse rounded-[12px] motion-reduce:animate-none" />
-          <div className="md-container-high h-10 w-full animate-pulse rounded-[12px] motion-reduce:animate-none" />
-          <div className="md-container-high h-10 w-full animate-pulse rounded-[12px] motion-reduce:animate-none" />
-        </div>
+        <Spinner />
       ) : error ? (
         <div
           role="alert"
@@ -569,7 +542,7 @@ function FolderBrowser({
         </div>
       ) : (
         <ul className="space-y-2">
-          {items.map((item) => {
+          {list.items.map((item) => {
             const itemIsFolder = item.kind === 'folder';
             const meta = getFileMeta(item.file_type);
             return (
@@ -635,6 +608,16 @@ function FolderBrowser({
           })}
         </ul>
       )}
+      {canList && !selectedFile && !loading && !error && (
+        <Pagination
+          page={list.page}
+          pages={list.pages}
+          onChange={(page) => {
+            list.setPage(page);
+            top.current?.scrollIntoView({ block: 'start' });
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -677,24 +660,26 @@ function UnlockedView({
       .listPublicChildren(token, currentFolderId)
       .then((items) => {
         if (cancelled) return;
-        setChildrenResult({ key: folderKey, items, error: null });
+        setChildrenResult({ key: folderKey, attempt: childrenAttempt, items, error: null });
       })
       .catch((err) => {
         if (cancelled) return;
-        setChildrenResult({ key: folderKey, items: [], error: describeShareError(err) });
+        setChildrenResult({
+          key: folderKey,
+          attempt: childrenAttempt,
+          items: [],
+          error: describeShareError(err),
+        });
       });
     return () => {
       cancelled = true;
     };
   }, [isFolder, token, currentFolderId, folderKey, childrenAttempt, canList, atRoot]);
 
-  const childrenLoading = isFolder && canList && !atRoot && childrenResult?.key !== folderKey;
-  const childrenItems = atRoot
-    ? (data.children ?? [])
-    : childrenResult?.key === folderKey
-      ? childrenResult.items
-      : [];
-  const childrenError = childrenResult?.key === folderKey ? childrenResult.error : null;
+  const result = !atRoot && childrenResult?.key === folderKey ? childrenResult : null;
+  const childrenLoading = isFolder && canList && !atRoot && result?.attempt !== childrenAttempt;
+  const childrenItems = result?.items ?? (trail.length === 0 ? (data.children ?? []) : []);
+  const childrenError = result?.error ?? null;
 
   const openFolder = (node: SharedNode) => {
     setTrail((prev) => [...prev, node]);
@@ -707,7 +692,6 @@ function UnlockedView({
   };
 
   const retryChildren = () => {
-    setChildrenResult(null);
     setChildrenAttempt((value) => value + 1);
   };
 
@@ -798,7 +782,9 @@ function UnlockedView({
                 <div className="truncate text-[15px] font-semibold md-text">
                   {data.owner_name || 'MeowPan 用户'}
                 </div>
-                <div className="text-[12px] md-text-variant">{expiryLabel(data.expires_at)}</div>
+                <div className="text-[12px] md-text-variant">
+                  <ShareExpiry at={data.expires_at} />
+                </div>
               </div>
             </div>
             <h1 className="break-all text-[20px] font-bold leading-snug md-text">{rootName}</h1>
@@ -898,7 +884,7 @@ function ShareBody({ token }: { token: string }) {
   const loading = load.token !== token || load.status === 'loading';
 
   if (loading) {
-    return <ShareLoadingCard />;
+    return <Spinner className="my-auto" />;
   }
 
   if (load.status === 'error' || !load.data) {
@@ -934,7 +920,10 @@ function ShareBody({ token }: { token: string }) {
         />
       ) : data.payment_required && data.price_cents ? (
         <div className="md-sheet m-auto w-full max-w-md p-6">
-          <h1 className="mb-4 break-all text-[20px] font-bold md-text">{data.node_name}</h1>
+          <h1 className="break-all text-[20px] font-bold md-text">{data.node_name}</h1>
+          <p className="mb-4 mt-1 text-[12px] md-text-variant">
+            <ShareExpiry at={data.expires_at} />
+          </p>
           <ShareCheckout token={token} priceCents={data.price_cents} onPaid={reload} />
         </div>
       ) : (
