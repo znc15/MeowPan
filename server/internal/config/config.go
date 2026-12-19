@@ -69,6 +69,7 @@ type Config struct {
 	WebDistDir            string
 	BaseURL               string
 	AllowedOrigins        []string
+	TrustedProxy          string
 	DataDir               string
 	WindowsSyncPath       string
 	DatabaseURL           string // postgres://... or sqlite path (default ./data/meowpan.db)
@@ -207,6 +208,7 @@ func Load() *Config {
 		WebDistDir:      webDistDir,
 		BaseURL:         baseURL,
 		AllowedOrigins:  origins,
+		TrustedProxy:    strings.TrimSpace(os.Getenv("MEOWPAN_TRUSTED_PROXY")),
 		DataDir:         dataDir,
 		WindowsSyncPath: strings.TrimSpace(os.Getenv("MEOWPAN_WINDOWS_SYNC_PATH")),
 		DatabaseURL:     dbURL,

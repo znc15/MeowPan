@@ -229,7 +229,7 @@ func BuildApp(ctx context.Context, cfg *config.Config, openapiPath string) (*Ser
 		}
 	}
 
-	handler := httpwrap.Middleware(logger, metrics, cfg.AllowedOrigins)(mux)
+	handler := httpwrap.Middleware(logger, metrics, cfg.AllowedOrigins, cfg.TrustedProxy)(mux)
 	return &ServerApp{
 		Config:        cfg,
 		DB:            database,

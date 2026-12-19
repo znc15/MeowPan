@@ -13,6 +13,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"sort"
@@ -135,7 +136,8 @@ func (r *statusRecorder) Flush() {
 }
 
 // Middleware attaches X-Request-Id, security headers, origin checks, logging, and metrics.
-func Middleware(logger *slog.Logger, metrics *Metrics, allowedOrigins []string) func(http.Handler) http.Handler {
+func Middleware(logger *slog.Logger, metrics *Metrics, allowedOrigins []string, trustedProxy string) func(http.Handler) http.Handler {
+	proxy, _ := netip.ParseAddr(trustedProxy)
 	originSet := make(map[string]struct{}, len(allowedOrigins))
 	for _, o := range allowedOrigins {
 		originSet[strings.TrimRight(o, "/")] = struct{}{}
@@ -176,7 +178,16 @@ func Middleware(logger *slog.Logger, metrics *Metrics, allowedOrigins []string) 
 			ctx := context.WithValue(r.Context(), ctxKeyRequestID, reqID)
 			ctx = context.WithValue(ctx, ctxKeyTraceID, traceID)
 			rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
-			next.ServeHTTP(rec, r.WithContext(ctx))
+			request := r.WithContext(ctx)
+			// Authentication and share limits use the client address, not the local reverse proxy.
+			if proxy.IsValid() {
+				if peer, err := netip.ParseAddrPort(r.RemoteAddr); err == nil && peer.Addr().Unmap() == proxy.Unmap() {
+					if client, err := netip.ParseAddr(r.Header.Get("X-Real-IP")); err == nil {
+						request.RemoteAddr = netip.AddrPortFrom(client, 0).String()
+					}
+				}
+			}
+			next.ServeHTTP(rec, request)
 
 			durMs := time.Since(start).Milliseconds()
 			if metrics != nil {
