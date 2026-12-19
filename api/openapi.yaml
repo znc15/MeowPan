@@ -1465,7 +1465,7 @@ paths:
                   - $ref: '#/components/schemas/Envelope'
                   - type: object
                     properties:
-                      data: { type: array, items: { $ref: '#/components/schemas/Policy' } }
+                      data: { type: array, items: { $ref: '#/components/schemas/AdminPolicy' } }
         '400':
           $ref: '#/components/responses/ErrorResponse'
         '401':
@@ -1494,7 +1494,7 @@ paths:
                   - $ref: '#/components/schemas/Envelope'
                   - type: object
                     properties:
-                      data: { $ref: '#/components/schemas/Policy' }
+                      data: { $ref: '#/components/schemas/AdminPolicy' }
         '400':
           $ref: '#/components/responses/ErrorResponse'
         '401':
@@ -1528,7 +1528,7 @@ paths:
                   - $ref: '#/components/schemas/Envelope'
                   - type: object
                     properties:
-                      data: { $ref: '#/components/schemas/Policy' }
+                      data: { $ref: '#/components/schemas/AdminPolicy' }
         '400':
           $ref: '#/components/responses/ErrorResponse'
         '401':
@@ -1566,6 +1566,7 @@ paths:
       operationId: adminProbePolicy
       tags: [Admin]
       summary: 调用存储驱动探测连通性
+      description: 手动检测启用的策略并更新最近结果。读取 healthy 判断连通性。
       security:
         - sessionCookie: []
           csrfToken: []
@@ -8393,6 +8394,31 @@ components:
         options: { type: object }
         quota_used_bytes: { type: string, pattern: '^[0-9]+$' }
         file_count: { type: integer }
+    AdminPolicy:
+      allOf:
+        - $ref: '#/components/schemas/Policy'
+        - type: object
+          required:
+            [
+              file_count,
+              allowed_mime_types,
+              quota_reserved_bytes,
+              quota_available_bytes,
+              open_upload_count,
+            ]
+          properties:
+            quota_reserved_bytes:
+              { type: string, pattern: '^[0-9]+$', description: 所有 open 上传会话的声明总字节数 }
+            quota_available_bytes:
+              {
+                type: string,
+                pattern: '^[0-9]+$',
+                description: 策略总容量扣除占用和上传预留，最低为零,
+              }
+            open_upload_count: { type: integer, minimum: 0, description: 包含暂停待续传的会话 }
+            last_probe:
+              description: 当前服务进程中该配置的最近一次检测，未检测或结果已失效时省略
+              $ref: '#/components/schemas/Probe'
     CreatePolicy:
       type: object
       description: 驱动参数见 GET /storage/drivers。密钥只写入 options 或使用 secret_ref。

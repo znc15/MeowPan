@@ -78,6 +78,8 @@
 ## 浏览、写入与历史版本
 
 - `GET /browse` 按目录、搜索条件和排序取页。传 `page` 跳页，`cursor` 续查，或 `locate_id` 定位单项，三者任选其一。筛选条件变更后清空游标。`GET /files/{id}/policy` 读取策略来源，`PUT` 传 `{"policy_id":""}` 恢复继承。未手动指定策略时，写入依次尝试可用的最近目录首选、组内加权分配或组默认。
+- 自动选盘按策略及配置版本合并探测，同一服务进程内成功结果可复用 30 秒、失败结果可复用 5 秒。手动连接测试会发起新探测。权限、容量及 MIME 限制仍按当前数据判断。
+- 目录首选或加权策略初始化分片失败时，可在创建会话前继续尝试其他符合条件的策略。按响应中的 `policy_id`、`direct_upload`、`chunk_size_bytes` 执行上传。手动指定的策略和已创建的上传会话保持原目标。
 - `POST /uploads` 创建会话，普通失败后用 `GET /uploads/{id}` 找出待补分片。S3 直传先请求 `/uploads/{id}/parts/{part_no}/sign`，上传成功后调用 `confirm`。直传失败可在原会话使用代理。`DELETE /uploads/{id}` 放弃上传并释放预留。
 - `POST /policy-batches` 预演迁移或导入，`POST /policy-batches/{id}/run` 执行。`MEOWPAN_IMPORT_ROOTS` 指定挂载目录，按操作系统路径列表分隔符分隔，以目录末级名称选择。迁移旧对象保留 24 小时后进入回收流程。
 - `GET /auth/me/version-usage` 分列历史用量与其中的回收站历史。`GET/PUT /files/{id}/version-policy` 控制单文件历史保留数量，默认 10，可设 0 至 100。版本下载和还原分别使用 `GET /files/{id}/versions/{version_id}/download`、`POST /files/{id}/versions/{version_id}/restore`。
