@@ -9,8 +9,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -871,27 +873,32 @@ func (s *Service) handleDeleteFile(w http.ResponseWriter, r *http.Request) {
 	httpwrap.WriteNoContent(w, r)
 }
 
-type copyNodeRow struct {
-	Node     *domain.NodeDTO
-	ObjectID string
-}
-
 func (s *Service) handleCopyFile(w http.ResponseWriter, r *http.Request) {
-	p := domain.PrincipalFromContext(r.Context())
+	ctx := r.Context()
+	p := domain.PrincipalFromContext(ctx)
 	if p == nil {
 		httpwrap.WriteError(w, r, statusErr(http.StatusUnauthorized, domain.CodeSessionExpired, "登录已过期", false))
 		return
 	}
 	id := r.PathValue("id")
-	source, _, apiErr := s.loadOwnedNode(r.Context(), p.UserID, id, false)
+	source, _, apiErr := s.loadOwnedNode(ctx, p.UserID, id, false)
 	if apiErr != nil {
 		httpwrap.WriteError(w, r, apiErr)
 		return
 	}
+	value := strings.TrimSpace(r.Header.Get("If-Match"))
+	ifMatch := r.Method == http.MethodPost && value != ""
+	if ifMatch {
+		h := strings.Trim(strings.TrimPrefix(value, "W/"), "\" ")
+		if h != strings.Trim(source.ETag, "\" ") && h != strconv.Itoa(source.Version) {
+			httpwrap.WriteError(w, r, versionConflict())
+			return
+		}
+	}
 	var req struct {
-		TargetParentID string  `json:"target_parent_id"`
-		ParentID       string  `json:"parent_id"`
-		DisplayName    *string `json:"display_name"`
+		TargetParentID string `json:"target_parent_id"`
+		ParentID       string `json:"parent_id"`
+		DisplayName    string `json:"display_name"`
 	}
 	if apiErr := decodeOptionalJSON(r, &req); apiErr != nil {
 		httpwrap.WriteError(w, r, apiErr)
@@ -904,17 +911,17 @@ func (s *Service) handleCopyFile(w http.ResponseWriter, r *http.Request) {
 	if targetParent == "" {
 		targetParent = source.ParentID
 	}
-	targetParent, apiErr = s.validateParent(r.Context(), p.UserID, targetParent)
+	targetParent, apiErr = s.validateParent(ctx, p.UserID, targetParent)
 	if apiErr != nil {
 		httpwrap.WriteError(w, r, apiErr)
 		return
 	}
-	if ae := CheckDAVLock(r.Context(), s.database, p.UserID, targetParent, false); ae != nil {
+	if ae := CheckDAVLock(ctx, s.database, p.UserID, targetParent, false); ae != nil {
 		httpwrap.WriteError(w, r, ae)
 		return
 	}
 	if source.Kind == "folder" {
-		inside, err := s.isDescendantOrSelf(r.Context(), p.UserID, targetParent, source.ID)
+		inside, err := s.isDescendantOrSelf(ctx, p.UserID, targetParent, source.ID)
 		if err != nil {
 			httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "检查目标目录失败", true))
 			return
@@ -925,290 +932,385 @@ func (s *Service) handleCopyFile(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	rows, err := s.database.Query(r.Context(), `
-		WITH RECURSIVE sub(id) AS (
-			SELECT id FROM nodes WHERE id = ? AND owner_id = ? AND deleted_at IS NULL
-			UNION ALL
-			SELECT n.id FROM nodes n JOIN sub ON n.parent_id = sub.id
-			WHERE n.owner_id = ? AND n.deleted_at IS NULL
-		)
-		SELECT `+nodeSelectColumns+`, COALESCE(n.object_id, '')
-		FROM nodes n WHERE n.id IN (SELECT id FROM sub)
-		ORDER BY n.kind DESC, n.created_at ASC
-	`, id, p.UserID, p.UserID)
+	copiedID, total, err := s.copyNodes(ctx, p.UserID, source, targetParent, strings.TrimSpace(req.DisplayName), ifMatch)
 	if err != nil {
-		httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "查询复制范围失败", true))
+		ae := asAPIError(err, 500, domain.CodeInternalError, "复制失败")
+		if r.Method == "COPY" && ae.Code == domain.CodeNameConflict {
+			w.WriteHeader(http.StatusPreconditionFailed)
+			return
+		}
+		httpwrap.WriteError(w, r, ae)
 		return
 	}
-	byID := make(map[string]*copyNodeRow)
-	var rootRow *copyNodeRow
-	for rows.Next() {
-		var raw struct {
-			Node       domain.NodeDTO
-			Original   string
-			DeletedAt  sql.NullString
-			PurgeAt    sql.NullString
-			ObjectID   string
-			sizeRaw    int64
-			tagsRaw    string
-			metaRaw    string
-			starredInt int
-			lockedInt  int
-		}
-		if err := rows.Scan(
-			&raw.Node.ID, &raw.Node.ParentID, &raw.Node.DisplayName, &raw.Node.Kind, &raw.Node.FileType, &raw.Node.MediaKind,
-			&raw.Node.Version, &raw.Node.PolicyID, &raw.Node.PolicyName,
-			&raw.sizeRaw, &raw.Node.SHA256, &raw.Node.ETag, &raw.Node.MimeType, &raw.tagsRaw, &raw.metaRaw,
-			&raw.starredInt, &raw.lockedInt, &raw.Node.FolderColor, &raw.Node.FolderEmoji, &raw.Original,
-			&raw.DeletedAt, &raw.PurgeAt, &raw.Node.CreatedAt, &raw.Node.UpdatedAt, &raw.ObjectID,
-		); err != nil {
-			rows.Close()
-			httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "解析复制节点失败", true))
-			return
-		}
-		raw.Node.SizeBytes = domain.FormatBytesString(raw.sizeRaw)
-		raw.Node.Tags = []string{}
-		raw.Node.CustomMeta = map[string]string{}
-		raw.Node.Starred = raw.starredInt != 0
-		raw.Node.Locked = raw.lockedInt != 0
-		row := &copyNodeRow{Node: &raw.Node, ObjectID: raw.ObjectID}
-		byID[raw.Node.ID] = row
-		if raw.Node.ID == id {
-			rootRow = row
-		}
-	}
-	rowsErr := rows.Err()
-	rows.Close()
-	if rowsErr != nil || rootRow == nil || byID[id] == nil {
-		httpwrap.WriteError(w, r, errNotFound())
-		return
-	}
-	children := make(map[string][]*copyNodeRow)
-	for _, row := range byID {
-		if row.Node.ID != id {
-			children[row.Node.ParentID] = append(children[row.Node.ParentID], row)
-		}
-	}
-
-	var copyRootName string
-	if req.DisplayName != nil && strings.TrimSpace(*req.DisplayName) != "" {
-		copyRootName, _ = normalizeName(*req.DisplayName)
-		conflict, err := s.nameConflict(r.Context(), p.UserID, targetParent, copyRootName, "")
-		if err != nil {
-			httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "检查名称失败", true))
-			return
-		}
-		if conflict {
-			httpwrap.WriteError(w, r, errConflict("目标目录下已存在同名项目"))
-			return
-		}
-	} else {
-		base := source.DisplayName
-		candidate := base
-		if targetParent == source.ParentID {
-			candidate = base + " (副本)"
-		}
-		for i := 0; i < 1000; i++ {
-			conflict, err := s.nameConflict(r.Context(), p.UserID, targetParent, norm.NFC.String(candidate), "")
-			if err != nil {
-				httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "检查名称失败", true))
-				return
-			}
-			if !conflict {
-				break
-			}
-			if i == 0 && targetParent != source.ParentID {
-				candidate = base + " (副本)"
-			} else {
-				candidate = fmt.Sprintf("%s (副本 %d)", base, i+1)
-			}
-		}
-		copyRootName = candidate
-	}
-
-	type stagedCopy struct {
-		old          *copyNodeRow
-		newID        string
-		parentNewID  string
-		displayName  string
-		normName     string
-		isFolder     bool
-		policyID     string
-		nodePolicyID string
-		storageKey   string
-		mimeType     string
-		sha256       string
-		etag         string
-		sizeBytes    int64
-	}
-	rootDisplay, rootNorm := normalizeName(copyRootName)
-	rootSrc := &stagedCopy{
-		old: rootRow, newID: newID("node"), parentNewID: targetParent,
-		displayName: rootDisplay, normName: rootNorm,
-		isFolder: rootRow.Node.Kind == "folder" || rootRow.Node.FileType == "folder",
-	}
-	order := []*stagedCopy{rootSrc}
-	bySource := map[string]*stagedCopy{id: rootSrc}
-	queueIDs := []string{id}
-	for len(queueIDs) > 0 {
-		oldID := queueIDs[0]
-		queueIDs = queueIDs[1:]
-		parentSrc := bySource[oldID]
-		for _, ch := range children[oldID] {
-			disp, normName := normalizeName(ch.Node.DisplayName)
-			src := &stagedCopy{
-				old: ch, newID: newID("node"), parentNewID: parentSrc.newID,
-				displayName: disp, normName: normName,
-				isFolder: ch.Node.Kind == "folder" || ch.Node.FileType == "folder",
-			}
-			bySource[ch.Node.ID] = src
-			order = append(order, src)
-			queueIDs = append(queueIDs, ch.Node.ID)
-		}
-	}
-
-	type copiedBlobRef struct{ policyID, storageKey string }
-	var copiedBlobs []copiedBlobRef
-	cleanupCopied := func() {
-		for _, b := range copiedBlobs {
-			driver, apiErr := domain.DriverForIO(r.Context(), s.storageReg, b.policyID)
-			if apiErr == nil && driver != nil {
-				_ = driver.DeleteObject(r.Context(), b.storageKey)
-			}
-		}
-	}
-
-	now := nowString()
-	var totalBytes int64
-	for _, src := range order {
-		src.nodePolicyID = src.old.Node.PolicyID
-		if src.isFolder {
-			continue
-		}
-		var policyID, storageKey, mimeType, sha, etag string
-		var size int64
-		if err := s.database.QueryRow(r.Context(), `
-			SELECT policy_id, storage_key, size_bytes, sha256, etag, mime_type FROM objects WHERE id = ?
-		`, src.old.ObjectID).Scan(&policyID, &storageKey, &size, &sha, &etag, &mimeType); err != nil {
-			cleanupCopied()
-			httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "复制失败", true))
-			return
-		}
-		driver, apiErr := domain.DriverForIO(r.Context(), s.storageReg, policyID)
-		if apiErr != nil {
-			cleanupCopied()
-			httpwrap.WriteError(w, r, apiErr)
-			return
-		}
-		if driver == nil {
-			cleanupCopied()
-			httpwrap.WriteError(w, r, errStorageUnavailable("复制存储对象失败"))
-			return
-		}
-		dstKey := "c/" + p.UserID + "/" + src.newID
-		copiedBlobs = append(copiedBlobs, copiedBlobRef{policyID: policyID, storageKey: dstKey})
-		meta, err := driver.CopyObject(r.Context(), storageKey, dstKey)
-		if err != nil || meta == nil {
-			cleanupCopied()
-			httpwrap.WriteError(w, r, errStorageUnavailable("复制存储对象失败"))
-			return
-		}
-		if meta.SizeBytes == 0 && size != 0 {
-			meta.SizeBytes = size
-		}
-		if meta.SHA256 == "" {
-			meta.SHA256 = sha
-		}
-		if meta.ETag == "" {
-			meta.ETag = etag
-		}
-		if meta.StorageKey == "" {
-			meta.StorageKey = dstKey
-		}
-		src.policyID = policyID
-		src.storageKey = meta.StorageKey
-		src.mimeType = mimeType
-		src.sha256 = meta.SHA256
-		src.etag = meta.ETag
-		src.sizeBytes = meta.SizeBytes
-		totalBytes += meta.SizeBytes
-	}
-
-	if apiErr := s.authSvc.AdjustUsedQuota(r.Context(), p.UserID, totalBytes); apiErr != nil {
-		cleanupCopied()
-		httpwrap.WriteError(w, r, apiErr)
-		return
-	}
-
-	err = s.database.WithTx(r.Context(), func(tx *db.Tx) error {
-		if ae := CheckDAVLock(r.Context(), tx, p.UserID, targetParent, false); ae != nil {
-			return ae
-		}
-		for _, src := range order {
-			if src.isFolder {
-				etag := computeETag(src.newID, 1, now, src.displayName)
-				if _, err := tx.Exec(r.Context(), `
-					INSERT INTO nodes (id, space_id, owner_id, parent_id, display_name, normalized_name, kind, file_type, media_kind,
-						version, object_id, policy_id, size_bytes, sha256, etag, mime_type, tags_json, custom_meta_json,
-						starred, locked, folder_color, folder_emoji, original_parent_id, deleted_at, purge_at, created_at, updated_at)
-					VALUES (?, ?, ?, ?, ?, ?, 'folder', 'folder', '', 1, NULL, ?, 0, '', ?, '', '[]', '{}', 0, 0, ?, ?, '', NULL, NULL, ?, ?)
-				`, src.newID, p.UserID, p.UserID, src.parentNewID, src.displayName, src.normName, src.nodePolicyID, etag,
-					src.old.Node.FolderColor, src.old.Node.FolderEmoji, now, now); err != nil {
-					return err
-				}
-				continue
-			}
-			newObjID := newID("obj")
-			if ae := s.checkWritePolicyTx(r.Context(), tx, p.UserID, src.policyID, src.mimeType, src.sizeBytes, ""); ae != nil {
-				return ae
-			}
-			if _, err := tx.Exec(r.Context(), `
-				INSERT INTO objects (id, policy_id, storage_key, size_bytes, sha256, etag, mime_type, ref_count, created_at)
-				VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
-			`, newObjID, src.policyID, src.storageKey, src.sizeBytes, src.sha256, src.etag, src.mimeType, now); err != nil {
-				return err
-			}
-			nodeETag := src.etag
-			if nodeETag == "" {
-				nodeETag = computeETag(src.newID, 1, now, src.displayName)
-			}
-			if _, err := tx.Exec(r.Context(), `
-				INSERT INTO nodes (id, space_id, owner_id, parent_id, display_name, normalized_name, kind, file_type, media_kind,
-					version, object_id, policy_id, size_bytes, sha256, etag, mime_type, tags_json, custom_meta_json,
-					starred, locked, folder_color, folder_emoji, original_parent_id, deleted_at, purge_at, created_at, updated_at)
-				VALUES (?, ?, ?, ?, ?, ?, 'file', ?, ?, 1, ?, ?, ?, ?, ?, ?, '[]', '{}', 0, 0, '', '', '', NULL, NULL, ?, ?)
-			`, src.newID, p.UserID, p.UserID, src.parentNewID, src.displayName, src.normName,
-				normalizeFileType(src.old.Node.FileType), src.old.Node.MediaKind, newObjID, src.nodePolicyID,
-				src.sizeBytes, src.sha256, nodeETag, src.mimeType, now, now); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(r.Context(), `
-				INSERT INTO node_versions (id, node_id, version_no, object_id, size_bytes, sha256, etag, author_id, note, created_at)
-				VALUES (?, ?, 1, ?, ?, ?, ?, ?, 'copy', ?)
-			`, newID("ver"), src.newID, newObjID, src.sizeBytes, src.sha256, nodeETag, p.UserID, now); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		cleanupCopied()
-		if totalBytes > 0 {
-			_ = s.authSvc.AdjustUsedQuota(r.Context(), p.UserID, -totalBytes)
-		}
-		httpwrap.WriteError(w, r, asAPIError(err, 500, domain.CodeInternalError, "复制失败"))
-		return
-	}
-	newRootID := rootSrc.newID
-	copied, _, apiErr := s.loadOwnedNode(r.Context(), p.UserID, newRootID, false)
+	copied, _, apiErr := s.loadOwnedNode(ctx, p.UserID, copiedID, false)
 	if apiErr != nil {
 		httpwrap.WriteError(w, r, apiErr)
 		return
 	}
-	s.recordAudit(r.Context(), r, p, "file.copy", "node", newRootID, map[string]any{
-		"source_node_id": id, "target_parent_id": targetParent, "size_bytes": totalBytes,
+	s.recordAudit(ctx, r, p, "file.copy", "node", copiedID, map[string]any{
+		"source_node_id": id, "target_parent_id": targetParent, "size_bytes": total,
 	})
 	httpwrap.WriteJSON(w, r, http.StatusCreated, copied)
+}
+
+func copyCandidate(name string, folder bool, number int) string {
+	suffix := " (副本)"
+	if number > 1 {
+		suffix = fmt.Sprintf(" (副本 %d)", number)
+	}
+	if dot := strings.LastIndexByte(name, '.'); !folder && dot > 0 && dot < len(name)-1 {
+		return name[:dot] + suffix + name[dot:]
+	}
+	return name + suffix
+}
+
+func (s *Service) copyRootName(ctx context.Context, uid, parent string, source *domain.NodeDTO, requested string) (string, error) {
+	base, _ := normalizeName(source.DisplayName)
+	if requested != "" {
+		base, _ = normalizeName(requested)
+	}
+	if requested != "" || parent != source.ParentID {
+		exists, err := s.nameConflict(ctx, uid, parent, base, "")
+		if err != nil || !exists {
+			return base, err
+		}
+		if requested != "" {
+			return "", errConflict("目标目录下已存在同名项目")
+		}
+	}
+
+	return nextCopyName(ctx, s.database, uid, parent, base, source.Kind == "folder", nil)
+}
+
+// Probe the active-name index in growing batches, in candidate order.
+func nextCopyName(ctx context.Context, q db.Reader, uid, parent, base string, folder bool, reserved map[string]bool) (string, error) {
+	const limit = 1000
+	for first, batch := 1, 8; first <= limit; batch *= 4 {
+		count := min(batch, limit-first+1)
+		names := make([]string, 0, count)
+		args := []any{uid, parent}
+		for first <= limit && len(names) < count {
+			name := copyCandidate(base, folder, first)
+			first++
+			if !reserved[name] {
+				names = append(names, name)
+				args = append(args, name)
+			}
+		}
+		if len(names) == 0 {
+			break
+		}
+		rows, err := q.Query(ctx, `
+			SELECT normalized_name FROM nodes WHERE owner_id = ? AND parent_id = ?
+			AND deleted_at IS NULL AND normalized_name IN (`+placeholders(len(names))+`)`, args...)
+		if err != nil {
+			return "", err
+		}
+		taken := make(map[string]bool, count)
+		for rows.Next() {
+			var name string
+			if err := rows.Scan(&name); err != nil {
+				rows.Close()
+				return "", err
+			}
+			taken[name] = true
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return "", err
+		}
+		for _, name := range names {
+			if !taken[name] {
+				return name, nil
+			}
+		}
+	}
+	return "", errConflict("副本名称已用尽，请指定其他名称")
+}
+
+type copyNodeRow struct {
+	id, parent, name, normalized string
+	kind, fileType, mediaKind    string
+	nodePolicy, color, emoji     string
+	policy, sourceKey, mime      string
+	object                       domain.ObjectMeta
+}
+
+// Read the source tree and object metadata together. Parents come first so each
+// child can be assigned its new parent while scanning, before any storage I/O.
+func (s *Service) copyTree(ctx context.Context, uid, id, parent, name string) ([]*copyNodeRow, int64, error) {
+	rows, err := s.database.Query(ctx, `
+		WITH RECURSIVE sub(id, depth) AS (
+			SELECT id, 0 FROM nodes WHERE id = ? AND owner_id = ? AND deleted_at IS NULL
+			UNION ALL
+			SELECT n.id, sub.depth + 1 FROM nodes n JOIN sub ON n.parent_id = sub.id
+			WHERE n.owner_id = ? AND n.deleted_at IS NULL
+		)
+		SELECT n.id, n.parent_id, n.display_name, n.kind, n.file_type, n.media_kind,
+			n.policy_id, n.folder_color, n.folder_emoji, COALESCE(o.policy_id, ''), COALESCE(o.storage_key, ''),
+			COALESCE(o.mime_type, ''), COALESCE(NULLIF(o.size_bytes, 0), n.size_bytes), COALESCE(o.sha256, ''), COALESCE(o.etag, '')
+		FROM sub JOIN nodes n ON n.id = sub.id LEFT JOIN objects o ON o.id = n.object_id
+		ORDER BY sub.depth
+	`, id, uid, uid)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	var total int64
+	var tree []*copyNodeRow
+	folders := make(map[string]string)
+	for rows.Next() {
+		var oldID, oldParent, display string
+		n := &copyNodeRow{id: newID("node")}
+		if err := rows.Scan(&oldID, &oldParent, &display, &n.kind, &n.fileType, &n.mediaKind,
+			&n.nodePolicy, &n.color, &n.emoji, &n.policy, &n.sourceKey, &n.mime,
+			&n.object.SizeBytes, &n.object.SHA256, &n.object.ETag); err != nil {
+			return nil, 0, err
+		}
+		if oldID == id {
+			n.parent, display = parent, name
+		} else {
+			n.parent = folders[oldParent]
+		}
+		n.name, n.normalized = normalizeName(display)
+		if n.kind == "folder" || n.fileType == "folder" {
+			n.kind, n.fileType, n.mediaKind = "folder", "folder", ""
+			n.object, n.mime = domain.ObjectMeta{}, ""
+			folders[oldID] = n.id
+		} else {
+			if n.sourceKey == "" {
+				return nil, 0, errStorageUnavailable("源文件存储对象不可用")
+			}
+			n.fileType = normalizeFileType(n.fileType)
+			n.color, n.emoji = "", ""
+			total += n.object.SizeBytes
+		}
+		tree = append(tree, n)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	if len(tree) == 0 {
+		return nil, 0, errNotFound()
+	}
+	return tree, total, nil
+}
+
+func (n *copyNodeRow) insert(ctx context.Context, tx *db.Tx, uid, now, autoBase string) error {
+	var objectID any
+	if n.kind == "file" {
+		objectID = newID("obj")
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO objects (id, policy_id, storage_key, size_bytes, sha256, etag, mime_type, ref_count, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+		`, objectID, n.policy, n.object.StorageKey, n.object.SizeBytes, n.object.SHA256, n.object.ETag, n.mime, now); err != nil {
+			return err
+		}
+	}
+	var etag string
+	for {
+		etag = n.object.ETag
+		if etag == "" {
+			etag = computeETag(n.id, 1, now, n.name)
+		}
+		res, err := tx.Exec(ctx, `
+			INSERT INTO nodes (id, space_id, owner_id, parent_id, display_name, normalized_name, kind, file_type, media_kind,
+				object_id, policy_id, size_bytes, sha256, etag, mime_type, folder_color, folder_emoji, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT (owner_id, parent_id, normalized_name) WHERE deleted_at IS NULL DO NOTHING
+		`, n.id, uid, uid, n.parent, n.name, n.normalized, n.kind, n.fileType, n.mediaKind, objectID, n.nodePolicy,
+			n.object.SizeBytes, n.object.SHA256, etag, n.mime, n.color, n.emoji, now, now)
+		if err != nil {
+			return err
+		}
+		if changed, err := res.RowsAffected(); err != nil {
+			return err
+		} else if changed == 1 {
+			break
+		}
+		// Another copy may have claimed the name while the blobs were in flight.
+		if autoBase == "" {
+			return errConflict("目标目录下已存在同名项目")
+		}
+		name, err := nextCopyName(ctx, tx, uid, n.parent, autoBase, n.kind == "folder", nil)
+		if err != nil {
+			return err
+		}
+		n.name, n.normalized = normalizeName(name)
+		autoBase = ""
+	}
+	if objectID != nil {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO node_versions (id, node_id, version_no, object_id, size_bytes, sha256, etag, author_id, note, created_at)
+			VALUES (?, ?, 1, ?, ?, ?, ?, ?, 'copy', ?)
+		`, newID("ver"), n.id, objectID, n.object.SizeBytes, n.object.SHA256, etag, uid, now)
+		return err
+	}
+	return nil
+}
+
+// A policy lock protects the capacity snapshot for all files using that policy.
+func (s *Service) checkCopyPolicies(ctx context.Context, tx *db.Tx, uid string, files map[string][]*copyNodeRow) error {
+	for _, policy := range slices.Sorted(maps.Keys(files)) {
+		var locked string
+		err := tx.QueryRow(ctx, s.forUpdate("SELECT id FROM storage_policies WHERE id=? AND enabled=1"), policy).Scan(&locked)
+		if err == sql.ErrNoRows {
+			return policyDenied()
+		}
+		if err != nil {
+			return errStorageUnavailable("锁定存储策略失败")
+		}
+		rules, ae := s.writeRules(ctx, tx, uid, policy, "", false)
+		if ae != nil {
+			return ae
+		}
+		for _, n := range files[policy] {
+			if ae := rules[0].Check(n.mime, n.object.SizeBytes); ae != nil {
+				return ae
+			}
+			rules[0].Free -= n.object.SizeBytes
+		}
+	}
+	return nil
+}
+
+func (s *Service) copyNodes(ctx context.Context, uid string, source *domain.NodeDTO, parent, requested string, ifMatch bool) (string, int64, error) {
+	name, err := s.copyRootName(ctx, uid, parent, source, requested)
+	if err != nil {
+		return "", 0, err
+	}
+	tree, total, err := s.copyTree(ctx, uid, source.ID, parent, name)
+	if err != nil {
+		return "", 0, err
+	}
+	op := newID("copy")
+	if total > 0 {
+		if ae := s.authSvc.ReserveQuota(ctx, uid, op, total); ae != nil {
+			return "", 0, ae
+		}
+	}
+
+	drivers := make(map[string]domain.StorageDriver)
+	staged := make(map[string][]*copyNodeRow)
+	committed := false
+	defer func() {
+		if committed {
+			return
+		}
+		cleanup := context.WithoutCancel(ctx)
+		if total > 0 {
+			_ = s.authSvc.ReleaseQuota(cleanup, uid, op)
+		}
+		for policy, files := range staged {
+			for _, n := range files {
+				_ = drivers[policy].DeleteObject(cleanup, n.object.StorageKey)
+			}
+		}
+	}()
+
+	for _, n := range tree {
+		if n.kind == "folder" {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return "", 0, err
+		}
+		driver := drivers[n.policy]
+		if driver == nil {
+			var ae *domain.APIError
+			driver, ae = domain.DriverForIO(ctx, s.storageReg, n.policy)
+			if ae != nil {
+				return "", 0, ae
+			}
+			if driver == nil {
+				return "", 0, errStorageUnavailable("复制存储对象失败")
+			}
+			drivers[n.policy] = driver
+		}
+		// A failed or canceled copy may already have written the destination.
+		n.object.StorageKey = "c/" + uid + "/" + n.id
+		staged[n.policy] = append(staged[n.policy], n)
+		meta, err := driver.CopyObject(ctx, n.sourceKey, n.object.StorageKey)
+		if meta != nil && meta.StorageKey != "" {
+			n.object.StorageKey = meta.StorageKey
+		}
+		if err != nil || meta == nil {
+			return "", 0, errStorageUnavailable("复制存储对象失败")
+		}
+		// Server-side copies on S3 and WebDAV omit the size.
+		if meta.SizeBytes != 0 && meta.SizeBytes != n.object.SizeBytes {
+			return "", 0, errStorageUnavailable("复制对象大小不一致")
+		}
+		if meta.SHA256 != "" {
+			n.object.SHA256 = meta.SHA256
+		}
+		if meta.ETag != "" {
+			n.object.ETag = meta.ETag
+		}
+	}
+
+	now := nowString()
+	var quotaHandled bool
+	err = s.database.WithTx(ctx, func(tx *db.Tx) error {
+		var free int64
+		if err := tx.QueryRow(ctx, s.forUpdate("SELECT quota_limit_bytes-quota_used_bytes-quota_reserved_bytes FROM users WHERE id=? AND status='active'"), uid).Scan(&free); err != nil {
+			return err
+		}
+		if total > 0 && free < 0 {
+			return errQuota("可用空间不足")
+		}
+		if ae := CheckDAVLock(ctx, tx, uid, parent, false); ae != nil {
+			return ae
+		}
+		if err := s.checkCopyPolicies(ctx, tx, uid, staged); err != nil {
+			return err
+		}
+		if ifMatch {
+			var version int
+			err := tx.QueryRow(ctx, s.forUpdate("SELECT version FROM nodes WHERE id=? AND owner_id=? AND deleted_at IS NULL"), source.ID, uid).Scan(&version)
+			if err == sql.ErrNoRows || err == nil && version != source.Version {
+				return versionConflict()
+			}
+			if err != nil {
+				return err
+			}
+		}
+		if parent != "root" {
+			var check string
+			err := tx.QueryRow(ctx, s.forUpdate("SELECT id FROM nodes WHERE id=? AND owner_id=? AND kind='folder' AND deleted_at IS NULL"), parent, uid).Scan(&check)
+			if err == sql.ErrNoRows {
+				return errInvalid("目标目录已变化")
+			}
+			if err != nil {
+				return err
+			}
+		}
+		for _, n := range tree {
+			var autoBase string
+			if n == tree[0] && requested == "" {
+				autoBase, _ = normalizeName(source.DisplayName)
+			}
+			if err := n.insert(ctx, tx, uid, now, autoBase); err != nil {
+				return err
+			}
+		}
+		if total > 0 {
+			var err error
+			quotaHandled, err = s.commitQuotaInTx(ctx, tx, uid, op, total, now)
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		return "", 0, err
+	}
+	committed = true
+	if total > 0 && !quotaHandled {
+		if ae := s.authSvc.CommitQuota(context.WithoutCancel(ctx), uid, op, total); ae != nil {
+			return "", 0, ae
+		}
+	}
+	return tree[0].id, total, nil
 }
 
 func normalizeFileType(ft string) string {
