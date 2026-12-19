@@ -2,9 +2,11 @@ import { useCallback, useState } from 'react';
 import ShareAccess from '../../features/ShareAccess';
 import { money } from '../../lib/resources';
 import type { AdminShare } from '../../lib/api';
+import { formatDateTime } from '../../lib/i18n';
 import { useApp } from '../../lib/store';
-import { admin, changed, useQuery, useResource, value, when } from './data';
+import { admin, changed, useQuery, useResource, value } from './data';
 import { Check, Editor, Input } from './forms';
+import { collectionLabel } from './shareTarget';
 import {
   Action,
   Badge,
@@ -17,6 +19,7 @@ import {
   Select,
   Table,
 } from './ui';
+import './shares.css';
 
 type ManagedShare = AdminShare & {
   price_cents: number;
@@ -24,19 +27,31 @@ type ManagedShare = AdminShare & {
   derived: boolean;
   rule_count: number;
 };
-function summary(s: ManagedShare) {
+function summary(s: ManagedShare, en: boolean) {
+  const code = s.has_password ? (en ? 'Code required' : '提取码') : '';
+  if (s.is_collection) return [collectionLabel(s, en), code].filter(Boolean).join(' / ');
+  const access = en
+    ? { derived: 'Reshared', public: 'Anyone with the link', private: 'Restricted' }
+    : { derived: '再分享', public: '持链接者可读', private: '指定授权' };
   return [
-    s.derived ? '再分享' : s.public_read ? '持链接者可读' : '指定授权',
-    s.has_password ? '提取码' : '',
+    s.derived ? access.derived : s.public_read ? access.public : access.private,
+    code,
     s.price_cents ? money(s.price_cents) : '',
-    s.rule_count ? s.rule_count + ' 条授权' : '',
+    s.rule_count ? (en ? `Rules: ${s.rule_count}` : s.rule_count + ' 条授权') : '',
   ]
     .filter(Boolean)
     .join(' / ');
 }
-const status = { active: '有效', expired: '已过期', revoked: '已撤销' };
 export default function Shares() {
-  const { refreshShares } = useApp();
+  const {
+    refreshShares,
+    state: { locale },
+  } = useApp();
+  const en = locale === 'en-US';
+  const status = en
+    ? { active: 'Active', expired: 'Expired', revoked: 'Revoked' }
+    : { active: '有效', expired: '已过期', revoked: '已撤销' };
+  const pricing = en ? 'Access and pricing' : '权限与定价';
   const filters = useQuery();
   const source = useResource(admin.listShares, filters.params);
   const [id, edit] = useState('');
@@ -46,36 +61,58 @@ export default function Shares() {
     void refreshShares();
   };
   return (
-    <div className="adm-panel">
+    <div className="adm-panel adm-shares">
       <div className="adm-tools">
-        <SearchBox label="搜索分享" filters={filters} />
+        <SearchBox label={en ? 'Share or item name' : '分享名称或合集成员'} filters={filters} />
         <OwnerFilter filters={filters} />
-        <Select name="status" label="全部状态" filters={filters} items={status} />
+        <Select
+          name="status"
+          label={en ? 'All statuses' : '全部状态'}
+          filters={filters}
+          items={status}
+        />
         <Select
           name="has_password"
-          label="提取码"
+          label={en ? 'Access code' : '提取码'}
           filters={filters}
-          items={{ true: '有提取码', false: '无提取码' }}
+          items={
+            en
+              ? { true: 'Code required', false: 'No code' }
+              : { true: '有提取码', false: '无提取码' }
+          }
         />
         <Reload reload={source.reload} />
       </div>
       <Results source={source} filters={filters}>
-        {({ items }) => (
-          <Table head={['分享目标', '分享者', '访问 / 下载', '有效期', '状态', '操作']}>
+        {({ items, page }) => (
+          <Table
+            page={page}
+            head={
+              en
+                ? ['Shared content', 'Owner', 'Views / Downloads', 'Expires', 'Status', 'Actions']
+                : ['分享目标', '分享者', '访问 / 下载', '有效期', '状态', '操作']
+            }
+          >
             {items.map((s) => (
               <tr key={s.id}>
                 <td>
                   <strong>{s.node_name}</strong>
-                  <small>{summary(s as ManagedShare)}</small>
+                  <small>{summary(s as ManagedShare, en)}</small>
                 </td>
                 <td>
                   {s.owner_name}
                   <small>{s.owner_email}</small>
                 </td>
                 <td>
+                  <span className="share-stat-label">
+                    {en ? 'Views / Downloads' : '访问 / 下载'}{' '}
+                  </span>
                   {s.views} / {s.downloads}
                 </td>
-                <td>{s.expires_at ? when(s.expires_at) : '永久'}</td>
+                <td>
+                  <span className="share-stat-label">{en ? 'Expires' : '有效期'} </span>
+                  {s.expires_at ? formatDateTime(locale, s.expires_at) : en ? 'Never' : '永久'}
+                </td>
                 <td>
                   <Badge
                     tone={
@@ -88,34 +125,43 @@ export default function Shares() {
                 <td>
                   <div className="adm-row">
                     <button className="adm-link" onClick={() => edit(s.id)}>
-                      详情与编辑
+                      {en ? 'Details and settings' : '详情与编辑'}
                     </button>
-                    {s.status === 'active' && !(s as ManagedShare).derived && (
+                    {s.status === 'active' && !s.is_collection && !(s as ManagedShare).derived && (
                       <button className="adm-link" onClick={() => configure(s as ManagedShare)}>
-                        权限与定价
+                        {pricing}
                       </button>
                     )}
-                    {s.status === 'revoked' ? (
+                    {s.status === 'revoked' && !(s.is_collection && s.item_count === 0) && (
                       <Action
-                        label="恢复分享"
+                        label={en ? 'Restore link' : '恢复分享'}
                         action={() => admin.updateShare(s.id, { revoked: false })}
-                        message="已恢复授权"
+                        message={en ? 'Link restored' : '已恢复授权'}
                         done={done}
                       />
-                    ) : (
+                    )}
+                    {s.status !== 'revoked' && (
                       <Action
-                        label="撤销分享"
-                        confirm={'撤销「' + s.node_name + '」的分享链接？'}
+                        label={en ? 'Revoke link' : '撤销分享'}
+                        confirm={
+                          en
+                            ? `Revoke the link to “${s.node_name}”?`
+                            : `撤销「${s.node_name}」的分享链接？`
+                        }
                         action={() => admin.updateShare(s.id, { revoked: true })}
-                        message="已撤销分享"
+                        message={en ? 'Link revoked' : '已撤销分享'}
                         done={done}
                       />
                     )}
                     <Action
-                      label="彻底删除"
-                      confirm={'永久删除「' + s.node_name + '」的分享链接和记录？'}
+                      label={en ? 'Delete permanently' : '彻底删除'}
+                      confirm={
+                        en
+                          ? `Permanently delete the link and history for “${s.node_name}”?`
+                          : `永久删除「${s.node_name}」的分享链接和记录？`
+                      }
                       action={() => admin.deleteShare(s.id)}
-                      message="已删除分享"
+                      message={en ? 'Link deleted' : '已删除分享'}
                       done={done}
                     />
                   </div>
@@ -126,7 +172,7 @@ export default function Shares() {
         )}
       </Results>
       {access && (
-        <Modal title="权限与定价" close={() => configure(null)}>
+        <Modal title={pricing} close={() => configure(null)}>
           <ShareAccess
             id={access.id}
             root={{ id: access.node_id, display_name: access.node_name, kind: access.node_kind }}
@@ -147,28 +193,34 @@ function localDate(raw: string | null) {
   return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 }
 function ShareEditor({ id, close, done }: { id: string; close: () => void; done: () => void }) {
+  const {
+    state: { locale },
+  } = useApp();
+  const en = locale === 'en-US';
   const load = useCallback(() => admin.getShare(id), [id]);
   const source = useResource(load);
   return (
-    <Modal title="分享详情" close={close}>
+    <Modal title={en ? 'Share details' : '分享详情'} close={close}>
       <Resource source={source}>
         {(s) => (
           <>
             <dl className="adm-detail">
-              <dt>目标</dt>
-              <dd>{s.node_path}</dd>
-              <dt>分享者</dt>
+              <dt>{collectionLabel(s, en) || (en ? 'Target' : '目标')}</dt>
+              <dd>{s.is_collection ? s.node_name : s.node_path}</dd>
+              <dt>{en ? 'Owner' : '分享者'}</dt>
               <dd>{s.owner_email}</dd>
-              <dt>创建时间</dt>
-              <dd>{when(s.created_at)}</dd>
-              <dt>提取码</dt>
-              <dd>{s.has_password ? '已设置' : '未设置'}</dd>
-              <dt>访问 / 下载</dt>
+              <dt>{en ? 'Created' : '创建时间'}</dt>
+              <dd>{formatDateTime(locale, s.created_at)}</dd>
+              <dt>{en ? 'Access code' : '提取码'}</dt>
+              <dd>{s.has_password ? (en ? 'Required' : '已设置') : en ? 'None' : '未设置'}</dd>
+              <dt>{en ? 'Views / Downloads' : '访问 / 下载'}</dt>
               <dd>
                 {s.views} / {s.downloads}
               </dd>
             </dl>
             <Editor
+              submit={en ? 'Save' : '保存'}
+              message={en ? 'Saved' : '已保存'}
               done={done}
               close={close}
               save={async (data) => {
@@ -185,13 +237,21 @@ function ShareEditor({ id, close, done }: { id: string; close: () => void; done:
             >
               <Input
                 type="datetime-local"
-                label="到期时间（留空为永久）"
+                label={en ? 'Expires (leave blank for no expiry)' : '到期时间（留空为永久）'}
                 wide
                 name="expires_at"
                 defaultValue={localDate(s.expires_at)}
               />
-              <Check name="allow_preview" label="允许预览" initial={s.allow_preview} />
-              <Check name="allow_download" label="允许下载" initial={s.allow_download} />
+              <Check
+                name="allow_preview"
+                label={en ? 'Allow preview' : '允许预览'}
+                initial={s.allow_preview}
+              />
+              <Check
+                name="allow_download"
+                label={en ? 'Allow download' : '允许下载'}
+                initial={s.allow_download}
+              />
             </Editor>
           </>
         )}

@@ -6,10 +6,11 @@ import { useApp } from '../../lib/store';
 import { useQuery, useResource, value } from './data';
 import { Modal, Badge, Reload, Results, SearchBox, Select, Table } from './ui';
 import { Editor, Field } from './forms';
+import { collectionLabel, type CollectionInfo } from './shareTarget';
 import Picker from '../../components/ui/Select';
 import './report-appeals.css';
 
-interface Report extends Omit<OwnerReport, 'status' | 'appeal'> {
+interface Report extends Omit<OwnerReport, 'status' | 'appeal'>, CollectionInfo {
   share_id: string;
   owner_id: string;
   owner_name: string;
@@ -54,7 +55,7 @@ export default function Reports() {
       <div className="adm-tools">
         <SearchBox
           filters={filters}
-          label={en ? 'Search by case, file or owner' : '搜索单号、文件或分享者'}
+          label={en ? 'Report ID, share or owner' : '单号、分享名称或分享者'}
         />
         <Select
           filters={filters}
@@ -85,8 +86,8 @@ export default function Reports() {
             head={[
               showAppealTime ? (en ? 'Appealed' : '申诉时间') : en ? 'Reported' : '举报时间',
               ...(en
-                ? ['Target', 'File / Owner', 'Reason', 'Status', 'Action']
-                : ['举报对象', '文件 / 分享者', '原因', '状态', '操作']),
+                ? ['Target', 'Content / Owner', 'Reason', 'Status', 'Action']
+                : ['举报对象', '分享内容 / 分享者', '原因', '状态', '操作']),
             ]}
           >
             {items.map((item) => (
@@ -100,7 +101,11 @@ export default function Reports() {
                 <td>{targets[item.target]}</td>
                 <td>
                   <strong>{item.file_name || removed}</strong>
-                  <small>{item.owner_name || item.owner_id}</small>
+                  <small>
+                    {[collectionLabel(item, en), item.owner_name || item.owner_id]
+                      .filter(Boolean)
+                      .join(' / ')}
+                  </small>
                 </td>
                 <td>{reasons[item.reason]}</td>
                 <td>
@@ -172,7 +177,9 @@ function Review({ item, close, reload }: { item: Report; close: () => void; relo
       <dd>{formatDateTime(locale, item.created_at)}</dd>
       <dt>{targets[item.target]}</dt>
       <dd>
-        {reasons[item.reason]} / {item.file_name || removed}
+        {[reasons[item.reason], item.file_name || removed, collectionLabel(item, en)]
+          .filter(Boolean)
+          .join(' / ')}
       </dd>
       <dt>{en ? 'Report details' : '情况说明'}</dt>
       <dd>{item.description}</dd>
