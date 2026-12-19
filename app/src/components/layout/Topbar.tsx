@@ -1,6 +1,6 @@
 import ThemeButton from '../ui/ThemeButton';
 import Notifications from '../../features/Notifications';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { Icon } from '../ui/Icon';
 import { useApp, type AppState } from '../../lib/store';
 import { MobileCreatePanel } from '../../features/FileCreateDialogs';
@@ -8,6 +8,7 @@ import { usePolicyHint } from '../../features/policyApi';
 import { messages } from '../../lib/i18n';
 import { LanguageButton } from '../../lib/i18n/AppearanceButtons';
 import { driverName } from '../../lib/i18n/errors';
+import './Topbar.css';
 
 type PopoverKey = 'search-filter' | 'policy' | 'palette' | 'account';
 
@@ -65,22 +66,24 @@ export default function Topbar() {
   };
 
   const hasAdv = state.advType !== 'all' || state.advPolicy !== 'all' || state.advSize !== 'all';
-  const { hint, error } = usePolicyHint(state.authenticated ? state.currentFolderId : '');
+  const uploadFolder = state.nav === 'files' ? state.currentFolderId : 'root';
+  const { hint, error } = usePolicyHint(state.authenticated ? uploadFolder : '');
   const manual = state.policies.find((p) => p.id === state.manualPolicyId && p.enabled);
+  const policyLabel = manual ? manual.label || manual.value : bar.automatic;
   const suggested = state.policies.find((p) => p.id === hint?.effective_policy_id);
-  const curPolicy = manual ?? suggested;
-  const automatic = (() => {
-    if (!hint) return error || bar.automatic;
-    if (hint.source === 'weighted') return bar.weighted;
-    if (!suggested?.label) return bar.automatic;
-    const source =
-      hint.source === 'ancestor'
-        ? bar.inherited(hint.folder_name)
-        : hint.source === 'folder'
-          ? bar.folderPolicy
-          : bar.groupPolicy;
-    return suggested.label + ' / ' + source;
-  })();
+  const source =
+    hint &&
+    {
+      ancestor: bar.inherited(hint.folder_name),
+      folder: bar.folderPolicy,
+      default: bar.groupPolicy,
+      weighted: bar.weighted,
+      file: '',
+    }[hint.source];
+  const automatic =
+    error || [suggested?.label || suggested?.value, source].filter(Boolean).join(' / ');
+  const policyButton = useRef<HTMLButtonElement>(null);
+  const policyOpen = state.activePopover === 'policy';
   const activeTransferCount = state.transfers.filter(
     (t) => t.status === 'queued' || t.status === 'uploading',
   ).length;
@@ -96,16 +99,17 @@ export default function Topbar() {
       manualPolicyId: id,
       activePopover: null,
     });
-    toast(policy ? bar.policyChanged(policy.label) : bar.automaticRestored);
+    policyButton.current?.focus({ preventScroll: true });
+    toast(policy ? bar.policyChanged(policy.label || policy.value) : bar.automaticRestored);
   };
 
   return (
-    <header className="group/workspace-header relative flex h-14 sm:h-16 shrink-0 items-center justify-between gap-1 sm:gap-2.5 px-2 sm:px-3 lg:px-0">
-      <div className="flex min-w-0 flex-1 items-center gap-1 sm:gap-2">
+    <header className="group/workspace-header relative flex shrink-0 flex-col gap-1.5 px-2 py-2 sm:px-3 md:h-16 md:flex-row md:items-center md:justify-between lg:px-0 xl:gap-2.5">
+      <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
         <button
           id="mobile-new-btn"
           type="button"
-          className="md-btn-filled md-ripple flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-[11px] group-has-[input:focus]/workspace-header:hidden lg:hidden"
+          className="md-btn-filled md-ripple flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-[11px] md:group-has-[input:focus]/workspace-header:hidden lg:hidden"
           aria-label={bar.create}
           title={bar.create}
           onClick={() => openModal(<MobileCreatePanel />)}
@@ -113,11 +117,10 @@ export default function Topbar() {
           <Icon name="plus" className="h-5 w-5" />
         </button>
 
-        {/* Search Bar: expands cleanly on <lg focus so text keeps >=120px width (R1) */}
-        <div className="relative min-w-0 flex-1 max-w-xl max-lg:has-[input:focus]:max-w-none">
+        <div className="relative min-w-0 flex-1 md:max-w-xl md:max-lg:has-[input:focus]:max-w-none">
           <Icon
             name="search"
-            className="pointer-events-none absolute hidden min-[380px]:block left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 md-text-variant"
+            className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 md-text-variant md:max-xl:hidden"
           />
           <input
             id="search-input"
@@ -125,7 +128,7 @@ export default function Topbar() {
             aria-label={bar.search}
             title={bar.search}
             placeholder={en ? 'Search files' : '搜索文件'}
-            className="md-container-high md-text md-ctrl h-9 sm:h-10 w-full pl-2 min-[380px]:pl-9 sm:pl-10 pr-10 text-[13px] placeholder:opacity-70"
+            className="md-container-high md-text md-ctrl h-9 sm:h-10 w-full pl-9 pr-10 text-[13px] placeholder:opacity-70 md:max-xl:pl-3"
             value={state.search}
             onChange={(e) => set('search', e.target.value)}
           />
@@ -250,41 +253,66 @@ export default function Topbar() {
         </div>
       </div>
 
-      {/* Right Controls */}
-      <div className="flex shrink-0 items-center gap-1 sm:gap-2 max-lg:group-has-[input:focus]/workspace-header:hidden">
-        {/* Storage Policy Switcher (available policies) */}
-        <div className="relative">
+      <div className="flex min-w-0 shrink-0 items-center gap-1 md:max-lg:group-has-[input:focus]/workspace-header:hidden xl:gap-2">
+        <div
+          className="relative mr-auto min-w-0"
+          onKeyDown={(e) => {
+            if (policyOpen && (e.key === 'Escape' || e.key === 'Tab')) {
+              policyButton.current?.focus();
+              set('activePopover', null);
+              return;
+            }
+            if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) return;
+            e.preventDefault();
+            const options = Array.from(
+              e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="option"]:enabled'),
+            );
+            if (!policyOpen) set('activePopover', 'policy');
+            const index = options.indexOf(e.target as HTMLButtonElement);
+            const next =
+              index < 0
+                ? options.find((option) => option.getAttribute('aria-selected') === 'true')
+                : options[
+                    (index + (e.key === 'ArrowUp' ? -1 : 1) + options.length) % options.length
+                  ];
+            const target = e.key === 'Home' ? options[0] : e.key === 'End' ? options.at(-1) : next;
+            requestAnimationFrame(() => target?.focus());
+          }}
+        >
           <button
             id="policy-dropdown-btn"
+            ref={policyButton}
             type="button"
-            className="md-container-high md-text md-ripple md-ctrl flex h-9 w-9 justify-center sm:h-10 sm:w-auto items-center gap-1 sm:gap-2 sm:px-3 text-[13px] font-medium leading-none"
-            aria-label={bar.switchPolicy}
+            className="md-container-high md-text md-ripple md-ctrl flex h-9 max-w-full items-center gap-1.5 px-2.5 text-[13px] font-medium leading-none sm:h-10 md:max-w-[172px] xl:max-w-[208px]"
+            aria-label={`${bar.switchPolicy}: ${policyLabel}`}
             aria-haspopup="listbox"
-            aria-expanded={state.activePopover === 'policy'}
-            title={manual?.label ?? automatic}
+            aria-controls="policy-dropdown-menu"
+            aria-expanded={policyOpen}
+            title={policyLabel}
             onClick={(e) => {
               e.stopPropagation();
               togglePopover('policy');
             }}
           >
-            <span
-              id="policy-dot"
-              className={`h-2.5 w-2.5 shrink-0 rounded-full ${curPolicy?.dot ?? 'bg-[var(--rx-blue-9)]'}`}
-            />
-            <span id="policy-current-label" className="hidden max-w-[144px] truncate xl:inline">
-              {manual?.label ?? automatic}
+            {manual ? (
+              <span id="policy-dot" className={`h-2 w-2 shrink-0 rounded-full ${manual.dot}`} />
+            ) : (
+              <Icon name="database" className="h-4 w-4 text-[var(--md-primary)]" />
+            )}
+            <span id="policy-current-label" className="truncate">
+              {policyLabel}
             </span>
             <Icon
               name="chevron-down"
               className={`md-chevron h-4 w-4 shrink-0 md-text-variant${
-                state.activePopover === 'policy' ? ' rotated' : ''
+                policyOpen ? ' rotated' : ''
               }`}
             />
           </button>
           <div
             id="policy-dropdown-menu"
-            className={`md-dropdown-menu fixed inset-x-3 top-14 max-h-[70dvh] overflow-y-auto sm:absolute sm:left-auto sm:right-0 sm:top-12 z-50 sm:w-72 rounded-[16px] p-1.5${
-              state.activePopover === 'policy' ? ' open' : ''
+            className={`md-dropdown-menu absolute left-0 top-11 z-50 w-[min(19rem,calc(100vw-16px))] overflow-y-auto overscroll-contain p-1.5 sm:top-12${
+              policyOpen ? ' open' : ''
             }`}
             role="listbox"
             aria-label={bar.switchPolicy}
@@ -294,23 +322,15 @@ export default function Topbar() {
               role="option"
               aria-selected={!manual}
               type="button"
-              className="md-btn-text md-ripple flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left"
-              style={
-                !manual
-                  ? {
-                      backgroundColor: 'var(--md-secondary-container)',
-                      color: 'var(--md-on-secondary-container)',
-                    }
-                  : undefined
-              }
+              className="md-btn-text md-ripple"
+              tabIndex={-1}
               onClick={() => handlePolicyPick('')}
             >
-              <span className="min-w-0">
+              <Icon name="database" className="h-4 w-4 text-[var(--md-primary)]" />
+              <span className="min-w-0 flex-1">
                 <span className="block text-[13px] font-semibold">{bar.automatic}</span>
-                {automatic !== bar.automatic && (
-                  <span className="block break-words text-[12px] md-text-variant" title={automatic}>
-                    {automatic}
-                  </span>
+                {automatic && (
+                  <span className="mt-0.5 block text-[12px] md-text-variant">{automatic}</span>
                 )}
               </span>
               {!manual && <Icon name="check" className="h-4 w-4 shrink-0" />}
@@ -325,28 +345,19 @@ export default function Topbar() {
                   aria-selected={active}
                   data-policy-option={p.value}
                   disabled={p.enabled === false}
-                  className="md-btn-text md-ripple flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left disabled:opacity-50"
-                  style={
-                    active
-                      ? {
-                          backgroundColor: 'var(--md-secondary-container)',
-                          color: 'var(--md-on-secondary-container)',
-                        }
-                      : undefined
-                  }
+                  className="md-btn-text md-ripple disabled:opacity-50"
+                  tabIndex={-1}
                   onClick={() => handlePolicyPick(p.id ?? '')}
                 >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 text-[13px] font-semibold">
-                      <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${p.dot}`} />
-                      <span className="truncate">{p.label || p.value}</span>
-                    </div>
-                    <div className="mt-0.5 pl-4 text-[12px] md-text-variant">
+                  <span className={`mx-1 h-2 w-2 shrink-0 rounded-full ${p.dot}`} />
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[13px] font-semibold">{p.label || p.value}</span>
+                    <span className="mt-0.5 block text-[12px] md-text-variant">
                       {en
                         ? [driverName(locale, p.driver), p.region].filter(Boolean).join(' ')
                         : p.meta}
-                    </div>
-                  </div>
+                    </span>
+                  </span>
                   {active ? <Icon name="check" className="h-4 w-4 shrink-0" /> : null}
                 </button>
               );
@@ -380,7 +391,7 @@ export default function Topbar() {
               onClick={() => set('viewMode', 'grid')}
             >
               <Icon name="layout-grid" className="h-3.5 w-3.5" />
-              <span className="hidden md:inline">{bar.grid}</span>
+              <span className="hidden xl:inline">{bar.grid}</span>
             </button>
             <button
               id="view-list-btn"
@@ -400,7 +411,7 @@ export default function Topbar() {
               onClick={() => set('viewMode', 'list')}
             >
               <Icon name="list" className="h-3.5 w-3.5" />
-              <span className="hidden md:inline">{bar.list}</span>
+              <span className="hidden xl:inline">{bar.list}</span>
             </button>
           </div>
         ) : null}
@@ -550,7 +561,15 @@ export default function Topbar() {
 
         <Notifications />
 
-        {/* Theme Toggle */}
+        <LanguageButton
+          locale={locale}
+          onChange={(next) => set('locale', next)}
+          className="md-btn-organic-sq md-container-high md-text md-ripple md-ctrl flex h-9 w-9 shrink-0 items-center justify-center sm:h-10 sm:w-10"
+        />
+        <ThemeButton
+          id="mobile-theme-toggle-btn"
+          className="md-btn-organic-sq md-container-high md-text md-ripple md-ctrl flex h-9 w-9 shrink-0 items-center justify-center sm:hidden"
+        />
         <ThemeButton
           id="theme-toggle-btn"
           className="md-btn-organic-sq md-container-high md-text md-ripple md-ctrl hidden sm:flex h-10 w-10 shrink-0 items-center justify-center"
@@ -564,8 +583,8 @@ export default function Topbar() {
             className="md-avatar-organic relative flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center text-[13px] font-bold text-white shadow-sm active:scale-95"
             style={{ backgroundColor: state.user.avatarBg }}
             aria-label={bar.account}
-            title={nav.profile}
-            aria-haspopup="menu"
+            title={bar.account}
+            aria-controls="account-menu"
             aria-expanded={state.activePopover === 'account'}
             onClick={(e) => {
               e.stopPropagation();
@@ -582,12 +601,12 @@ export default function Topbar() {
           </button>
           <div
             id="account-menu"
-            className={`md-dropdown-menu absolute right-0 top-12 z-50 w-64 rounded-[16px] p-2.5${
+            className={`md-dropdown-menu absolute right-0 top-11 z-50 w-64 overscroll-contain rounded-[16px] p-1.5 sm:top-12${
               state.activePopover === 'account' ? ' open' : ''
             }`}
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="md-container mb-2 rounded-[12px] p-2.5">
+            <div className="md-container mb-1 rounded-[10px] p-2.5">
               <div className="flex items-center gap-3">
                 <div
                   id="menu-avatar-circle"
@@ -611,7 +630,7 @@ export default function Topbar() {
                   </div>
                 </div>
               </div>
-              <div className="mt-1 flex items-center gap-1.5">
+              <div className="mt-2 flex items-center gap-1.5">
                 <span className="mp-status-info shrink-0 rounded-[6px] px-2 py-0.5 text-[12px] font-semibold">
                   {roleLabel}
                 </span>
@@ -620,16 +639,42 @@ export default function Topbar() {
                     {group}
                   </span>
                 )}
-                <div className="ml-auto flex shrink-0 items-center">
-                  <ThemeButton
-                    id="mobile-theme-toggle-btn"
-                    className="md-btn-text md-ripple flex h-10 w-10 items-center justify-center rounded-full sm:hidden"
-                  />
-                  <LanguageButton locale={locale} onChange={(next) => set('locale', next)} />
-                </div>
               </div>
             </div>
             <div className="space-y-0.5">
+              <button
+                id="acc-go-profile"
+                data-nav="profile"
+                type="button"
+                className="md-btn-text md-ripple flex w-full items-center gap-2.5 rounded-[10px] px-3 py-2 text-[13px] font-medium"
+                onClick={() => goNav('profile')}
+              >
+                <Icon name="user-round" className="h-4 w-4" />
+                <span>{nav.profile}</span>
+              </button>
+              <button
+                id="acc-go-settings"
+                data-nav="settings"
+                type="button"
+                className="md-btn-text md-ripple flex w-full items-center gap-2.5 rounded-[10px] px-3 py-2 text-[13px] font-medium"
+                onClick={() => goNav('settings')}
+              >
+                <Icon name="sliders-horizontal" className="h-4 w-4" />
+                <span>{nav.settings}</span>
+              </button>
+              {isAdmin && (
+                <button
+                  id="acc-go-admin"
+                  data-nav="admin"
+                  type="button"
+                  className="md-btn-text md-ripple flex w-full items-center gap-2.5 rounded-[10px] px-3 py-2 text-[13px] font-medium"
+                  onClick={() => goNav('admin')}
+                >
+                  <Icon name="shield" className="h-4 w-4" />
+                  <span>{nav.admin}</span>
+                </button>
+              )}
+              <div className="my-1 mp-hairline-t" />
               <button
                 id="acc-go-home"
                 type="button"
@@ -668,44 +713,6 @@ export default function Topbar() {
                 <Icon name="book-open-text" className="h-4 w-4" />
                 <span>{bar.docs}</span>
               </button>
-              <button
-                id="acc-go-profile"
-                type="button"
-                className="md-btn-text md-ripple flex w-full items-center gap-2.5 rounded-[10px] px-3 py-2 text-[13px] font-medium"
-                onClick={() => {
-                  set('activePopover', null);
-                  goNav('profile');
-                }}
-              >
-                <Icon name="user-round" className="h-4 w-4" />
-                <span>{nav.profile}</span>
-              </button>
-              <button
-                id="acc-go-settings"
-                type="button"
-                className="md-btn-text md-ripple flex w-full items-center gap-2.5 rounded-[10px] px-3 py-2 text-[13px] font-medium"
-                onClick={() => {
-                  set('activePopover', null);
-                  goNav('settings');
-                }}
-              >
-                <Icon name="sliders-horizontal" className="h-4 w-4" />
-                <span>{nav.settings}</span>
-              </button>
-              {isAdmin ? (
-                <button
-                  id="acc-go-admin"
-                  type="button"
-                  className="md-btn-text md-ripple flex w-full items-center gap-2.5 rounded-[10px] px-3 py-2 text-[13px] font-medium"
-                  onClick={() => {
-                    set('activePopover', null);
-                    goNav('admin');
-                  }}
-                >
-                  <Icon name="shield" className="h-4 w-4" />
-                  <span>{nav.admin}</span>
-                </button>
-              ) : null}
               <button
                 id="acc-go-trash"
                 type="button"

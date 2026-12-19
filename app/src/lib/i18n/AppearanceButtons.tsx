@@ -7,16 +7,18 @@ const buttonClass =
 export function LanguageButton({
   locale,
   onChange,
+  className = buttonClass,
 }: {
   locale: Locale;
   onChange: (locale: Locale) => void;
+  className?: string;
 }) {
   const next = locale === 'zh-CN' ? 'en-US' : 'zh-CN';
   const label = next === 'en-US' ? 'English' : '简体中文';
   return (
     <button
       type="button"
-      className={buttonClass}
+      className={className}
       aria-label={label}
       title={label}
       lang={next}
@@ -33,11 +35,13 @@ export function ThemeSwitch({
   locale,
   dark,
   onClick,
+  className = buttonClass,
 }: {
-  id: string;
+  id?: string;
   locale: Locale;
   dark: boolean;
   onClick: () => void;
+  className?: string;
 }) {
   const t = messages[locale].appearance;
   const label = dark ? t.toLight : t.toDark;
@@ -45,7 +49,7 @@ export function ThemeSwitch({
     <button
       type="button"
       id={id}
-      className={buttonClass}
+      className={className}
       aria-label={label}
       title={label}
       aria-pressed={dark}

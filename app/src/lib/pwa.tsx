@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from 'react';
 import { Icon } from '../components/ui/Icon';
-import { loadPrefs, paint, resolved, savePrefs } from './appearance';
+import { loadPrefs, paint, resolved, savePrefs, scheme } from './appearance';
 import { messages, type Locale } from './i18n';
 import { LanguageButton, ThemeSwitch } from './i18n/AppearanceButtons';
 
@@ -74,12 +74,19 @@ export function InstallButton({ locale }: { locale: Locale }) {
   );
 }
 
+function subscribeScheme(listener: () => void) {
+  scheme.addEventListener('change', listener);
+  return () => scheme.removeEventListener('change', listener);
+}
+
 export function OfflineShell() {
   const [prefs, setPrefs] = useState(loadPrefs);
   const t = messages[prefs.locale].pwa;
-  const dark = resolved(prefs.themeMode) === 'dark';
+  const dark = useSyncExternalStore(subscribeScheme, () => resolved(prefs.themeMode) === 'dark');
   useLayoutEffect(() => {
     paint(prefs);
+  }, [prefs, dark]);
+  useEffect(() => {
     savePrefs(prefs);
   }, [prefs]);
 

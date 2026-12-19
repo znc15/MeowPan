@@ -1,0 +1,31 @@
+@media (prefers-reduced-motion: no-preference) {
+  html.mp-theme-fade {
+    view-transition-name: none;
+  }
+
+  html.mp-theme-fade::view-transition,
+  html.mp-theme-fade::view-transition-group(root),
+  html.mp-theme-fade::view-transition-old(root) {
+    pointer-events: none;
+    animation-duration: 220ms;
+    animation-timing-function: ease-out;
+  }
+
+  html.mp-theme-colors,
+  html.mp-theme-colors
+    :is(
+      body,
+      .md-shell,
+      .md-sheet,
+      .md-container,
+      .md-container-high,
+      .adm,
+      .adm-panel,
+      .adm-sidebar,
+      .adm-top
+    ) {
+    transition:
+      background-color 220ms ease-out,
+      color 220ms ease-out;
+  }
+}

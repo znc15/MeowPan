@@ -5,6 +5,25 @@ export function prefersReducedMotion(): boolean {
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
+export function animateLocale() {
+  const timing = { duration: 220, easing: 'ease-out' };
+  for (const icon of document.querySelectorAll('[data-set-locale] svg')) {
+    icon.animate(
+      [
+        { transform: 'rotate(-18deg) scale(0.8)', opacity: 0.5 },
+        { transform: 'rotate(0) scale(1)', opacity: 1 },
+      ],
+      timing,
+    );
+  }
+  const content = document.querySelectorAll(
+    '#home-page-overlay main, #offline-shell main, #sidebar nav, #main-content, #breadcrumb-bar, #policy-current-label',
+  );
+  for (const section of content) {
+    section.animate([{ opacity: 0.65 }, { opacity: 1 }], timing);
+  }
+}
+
 /**
  * Installs the prototype Material ripple on every `.md-ripple` host.
  * Returns a cleanup function so React effects can unmount it cleanly.
