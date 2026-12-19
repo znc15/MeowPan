@@ -46,6 +46,8 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 	csrf := s.authSvc.RequireCSRF
 	mux.Handle("GET /api/v1/shares", auth(http.HandlerFunc(s.handleListShares)))
 	mux.Handle("POST /api/v1/shares", auth(csrf(http.HandlerFunc(s.handleCreateShare))))
+	mux.Handle("GET /api/v1/shares/{id}/collection", auth(httpwrap.Endpoint(200, s.collection)))
+	mux.Handle("PUT /api/v1/shares/{id}/collection", auth(csrf(httpwrap.Endpoint(200, s.collection))))
 	mux.Handle("DELETE /api/v1/shares/{id}", auth(csrf(http.HandlerFunc(s.handleRevokeShare))))
 	mux.Handle("POST /api/v1/shares/{id}/reset-code", auth(csrf(http.HandlerFunc(s.handleResetCode))))
 
@@ -75,6 +77,7 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/public/shares/{token}", optional(http.HandlerFunc(s.handlePublicShare)))
 	mux.Handle("POST /api/v1/public/shares/{token}/unlock", optional(origin(http.HandlerFunc(s.handleUnlock))))
 	mux.Handle("GET /api/v1/public/shares/{token}/children", optional(http.HandlerFunc(s.handlePublicChildren)))
+	mux.Handle("GET /api/v1/public/shares/{token}/archive", optional(http.HandlerFunc(s.downloadCollection)))
 	mux.Handle("GET /api/v1/public/shares/{token}/download", optional(http.HandlerFunc(s.handlePublicDownload)))
 	mux.Handle("GET /api/v1/public/shares/{token}/preview", optional(http.HandlerFunc(s.handlePublicPreview)))
 	mux.Handle("PUT /api/v1/public/shares/{token}/content", write(s.putContent))
@@ -211,6 +214,7 @@ func verifyArgon2id(hash, password string) bool {
 }
 
 type shareRow struct {
+	Collection    string
 	ID            string
 	OwnerID       string
 	NodeID        string
@@ -240,7 +244,7 @@ func scanShare(sc rowScanner) (*shareRow, error) {
 	var expires, revoked sql.NullString
 	err := sc.Scan(&sh.ID, &sh.OwnerID, &sh.NodeID, &sh.TokenHash, &sh.TokenPrefix, &sh.TokenEnc, &sh.PasswordHash,
 		&hasPw, &allowPrev, &allowDl, &expires, &revoked, &sh.Views, &sh.Downloads, &sh.AuthVersion,
-		&sh.CreatedAt, &sh.UpdatedAt, &sh.PublicRead, &sh.SourceID, &sh.SourceVersion, &sh.Price)
+		&sh.CreatedAt, &sh.UpdatedAt, &sh.PublicRead, &sh.SourceID, &sh.SourceVersion, &sh.Price, &sh.Collection)
 	if err != nil {
 		return nil, err
 	}
@@ -261,7 +265,7 @@ func scanShare(sc rowScanner) (*shareRow, error) {
 const shareSelectColumns = `id, owner_id, node_id, token_hash, token_prefix, token_enc, password_hash, has_password,
 	allow_preview, allow_download, expires_at, revoked_at, views, downloads, auth_version, created_at, updated_at,
 	public_read, COALESCE(source_share_id,''), COALESCE(source_version,0),
-	COALESCE((SELECT price_cents FROM share_prices WHERE share_id=shares.id),0)`
+	COALESCE((SELECT price_cents FROM share_prices WHERE share_id=shares.id),0), collection_name`
 
 func (s *Service) loadOwnedShare(ctx context.Context, ownerID, shareID string) (*shareRow, *domain.APIError) {
 	sh, err := scanShare(s.database.QueryRow(ctx, `SELECT `+shareSelectColumns+` FROM shares WHERE id = ? AND owner_id = ?`, shareID, ownerID))
@@ -453,33 +457,45 @@ func (s *Service) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		NodeID        string  `json:"node_id"`
-		Password      string  `json:"password"`
-		AutoPassword  bool    `json:"auto_password"`
-		ExpiresInDays *int    `json:"expires_in_days"`
-		ExpiresAt     *string `json:"expires_at"`
-		AllowPreview  *bool   `json:"allow_preview"`
-		AllowDownload *bool   `json:"allow_download"`
+		NodeID        string   `json:"node_id"`
+		IDs           []string `json:"node_ids"`
+		Collection    string   `json:"collection_name"`
+		Password      string   `json:"password"`
+		AutoPassword  bool     `json:"auto_password"`
+		ExpiresInDays *int     `json:"expires_in_days"`
+		ExpiresAt     *string  `json:"expires_at"`
+		AllowPreview  *bool    `json:"allow_preview"`
+		AllowDownload *bool    `json:"allow_download"`
 	}
 	if apiErr := httpwrap.DecodeJSON(r, &req); apiErr != nil {
 		httpwrap.WriteError(w, r, apiErr)
 		return
 	}
-	if strings.TrimSpace(req.NodeID) == "" {
-		httpwrap.WriteError(w, r, errInvalid("node_id 不能为空"))
-		return
-	}
-	node, err := scanNode(s.database.QueryRow(r.Context(), `
-		SELECT `+nodeSelectColumns+` FROM nodes n
-		WHERE n.id = ? AND n.owner_id = ? AND n.deleted_at IS NULL
-	`, req.NodeID, p.UserID))
-	if err == sql.ErrNoRows {
-		httpwrap.WriteError(w, r, errNotFound())
-		return
-	}
-	if err != nil {
-		httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "查询分享节点失败", true))
-		return
+	var node *domain.NodeDTO
+	if req.IDs != nil {
+		if req.NodeID != "" {
+			httpwrap.WriteError(w, r, errInvalid("请选择单项分享或分享合集"))
+			return
+		}
+		if strings.TrimSpace(req.Collection) == "" {
+			req.Collection = "分享合集"
+		}
+		name, ae := collectionName(req.Collection, req.IDs)
+		if ae != nil {
+			httpwrap.WriteError(w, r, ae)
+			return
+		}
+		req.Collection = name
+	} else {
+		if strings.TrimSpace(req.NodeID) == "" || req.Collection != "" {
+			httpwrap.WriteError(w, r, errInvalid("请选择要分享的项目"))
+			return
+		}
+		node, err = loadNode(r.Context(), s.database, p.UserID, req.NodeID)
+		if err != nil {
+			httpwrap.WriteError(w, r, asError(err))
+			return
+		}
 	}
 	token, err := generateShareToken()
 	if err != nil {
@@ -556,24 +572,37 @@ func (s *Service) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 	if len(prefix) > 8 {
 		prefix = prefix[:8]
 	}
-	b2i := func(b bool) int {
-		if b {
-			return 1
+	ctx := r.Context()
+	var members []domain.NodeDTO
+	err = s.database.WithTx(ctx, func(tx *db.Tx) error {
+		if req.IDs != nil {
+			var err error
+			members, err = s.selectedRoots(ctx, tx, p.UserID, req.IDs)
+			if err != nil {
+				return err
+			}
+			node = &members[0]
 		}
-		return 0
-	}
-	_, err = s.database.Exec(r.Context(), `
-		INSERT INTO shares (id, owner_id, node_id, token_hash, token_prefix, token_enc, password_hash, has_password,
-			allow_preview, allow_download, expires_at, revoked_at, views, downloads, auth_version, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, 0, 1, ?, ?)
-	`, shareID, p.UserID, node.ID, hashToken(token), prefix, tokenEnc, passwordHash, b2i(hasPassword),
-		b2i(allowPreview), b2i(allowDownload), expiresAt, now, now)
+		_, err := tx.Exec(ctx, `
+   INSERT INTO shares (id, owner_id, node_id, token_hash, token_prefix, token_enc, password_hash, has_password,
+    allow_preview, allow_download, expires_at, revoked_at, views, downloads, auth_version, created_at, updated_at, collection_name)
+   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, 0, 1, ?, ?, ?)
+  `, shareID, p.UserID, node.ID, hashToken(token), prefix, tokenEnc, passwordHash, flag(hasPassword),
+			flag(allowPreview), flag(allowDownload), expiresAt, now, now, req.Collection)
+		if err != nil {
+			return err
+		}
+		if len(members) > 0 {
+			return insertMembers(ctx, tx, shareID, members)
+		}
+		return nil
+	})
 	if err != nil {
-		httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "创建分享失败", true))
+		httpwrap.WriteError(w, r, asError(err))
 		return
 	}
 	s.recordAudit(r, p, "share.create", shareID, map[string]any{
-		"node_id": node.ID, "has_password": hasPassword, "allow_preview": allowPreview, "allow_download": allowDownload,
+		"node_id": node.ID, "item_count": max(1, len(members)), "has_password": hasPassword, "allow_preview": allowPreview, "allow_download": allowDownload,
 	})
 	dto := domain.ShareDTO{
 		ID:            shareID,
@@ -593,6 +622,9 @@ func (s *Service) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		Views:         0,
 		Downloads:     0,
 		CreatedAt:     now,
+	}
+	if len(members) > 0 {
+		markCollection(&dto, req.Collection, len(members))
 	}
 	httpwrap.WriteJSON(w, r, http.StatusCreated, dto)
 }
@@ -704,6 +736,10 @@ func (s *Service) listChildren(ctx context.Context, ownerID, parentID string) ([
 	if err != nil {
 		return nil, err
 	}
+	return readNodes(rows)
+}
+
+func readNodes(rows *sql.Rows) ([]domain.NodeDTO, error) {
 	defer rows.Close()
 	children := make([]domain.NodeDTO, 0)
 	for rows.Next() {
@@ -740,10 +776,14 @@ type guestNodeDTO struct {
 	UpdatedAt   string            `json:"updated_at"`
 }
 
-func toGuestNodeDTO(n *domain.NodeDTO, actions mask) guestNodeDTO {
-	if actions&(read|download) == 0 {
-		return guestNodeDTO{ID: n.ID, ParentID: n.ParentID, DisplayName: n.DisplayName, Kind: n.Kind, FileType: n.FileType,
+func (sc *publicShareContext) guestNode(n *domain.NodeDTO, actions mask) guestNodeDTO {
+	if sc.Share.Collection != "" || actions&(read|download) == 0 {
+		v := guestNodeDTO{ID: n.ID, ParentID: n.ParentID, DisplayName: n.DisplayName, Kind: n.Kind, FileType: n.FileType,
 			Version: n.Version, SizeBytes: n.SizeBytes, Actions: actions.names(), Tags: []string{}, CustomMeta: map[string]string{}}
+		if actions&(read|download) != 0 {
+			v.MimeType, v.MediaKind, v.UpdatedAt = n.MimeType, n.MediaKind, n.UpdatedAt
+		}
+		return v
 	}
 	return guestNodeDTO{
 		Actions:     actions.names(),
@@ -865,11 +905,21 @@ func (s *Service) handlePublicChildren(w http.ResponseWriter, r *http.Request) {
 	}
 	parentID := strings.TrimSpace(r.URL.Query().Get("parent_id"))
 	if parentID == "" {
-		parentID = sc.Share.NodeID
+		parentID = sc.Root.node.ID
 	}
 	parent, ae := sc.resolve(r.Context(), s.database, parentID)
 	if ae != nil {
 		httpwrap.WriteError(w, r, ae)
+		return
+	}
+	if sc.Share.Collection != "" && r.URL.Query().Has("page") {
+		page, err := s.collectionPage(r, sc, parent)
+		if err != nil {
+			httpwrap.WriteError(w, r, asError(err))
+			return
+		}
+		w.Header().Set("Cache-Control", "private, no-store")
+		httpwrap.WriteJSON(w, r, 200, page)
 		return
 	}
 	guestChildren, ae := s.visibleChildren(r.Context(), sc, parent)
@@ -1004,12 +1054,20 @@ func (s *Service) handlePublicDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	nodeID := strings.TrimSpace(r.URL.Query().Get("node_id"))
 	if nodeID == "" {
-		nodeID = sc.Share.NodeID
+		nodeID = sc.Root.node.ID
 	}
 	node, policyID, storageKey, total, mimeType, apiErr := s.resolveShareFile(r.Context(), sc, nodeID, download)
 	if apiErr != nil {
 		httpwrap.WriteError(w, r, apiErr)
 		return
+	}
+	if sc.Share.Collection != "" {
+		name, err := collectionDownloadName(r.Context(), s.database, sc.Share, node)
+		if err != nil {
+			httpwrap.WriteError(w, r, asError(err))
+			return
+		}
+		node.DisplayName = name
 	}
 	driver, apiErr := domain.DriverForIO(r.Context(), s.storageReg, policyID)
 	if apiErr != nil {
@@ -1068,7 +1126,7 @@ func (s *Service) handlePublicPreview(w http.ResponseWriter, r *http.Request) {
 	}
 	nodeID := strings.TrimSpace(r.URL.Query().Get("node_id"))
 	if nodeID == "" {
-		nodeID = sc.Share.NodeID
+		nodeID = sc.Root.node.ID
 	}
 	node, policyID, storageKey, total, mimeType, apiErr := s.resolveShareFile(r.Context(), sc, nodeID, read)
 	if apiErr != nil {
@@ -1113,7 +1171,6 @@ func (s *Service) handlePublicPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer rc.Close()
-	_, _ = s.database.Exec(r.Context(), `UPDATE shares SET downloads = downloads + 1 WHERE id = ?`, sc.Share.ID)
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'")
 	w.Header().Set("X-Content-Type-Options", "nosniff")

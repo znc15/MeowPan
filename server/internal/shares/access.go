@@ -213,6 +213,23 @@ func openShare(ctx context.Context, q db.Reader, sh *shareRow, st db.SiteSetting
 	if sh.PublicRead {
 		base.allow = browse
 	}
+	if sh.Collection != "" {
+		// An owner-selected collection is a read-only public tree, never an ACL grant on its first member.
+		if !sh.PublicRead {
+			return nil, errForbidden("分享未公开")
+		}
+		if !sh.AllowPreview {
+			base.deny |= read
+		}
+		if !sh.AllowDownload || !st.DownloadEnabled {
+			base.deny |= download
+		}
+		sc.Root = resource{node: &domain.NodeDTO{
+			ID: sh.ID, ParentID: "root", DisplayName: sh.Collection, Kind: "folder", FileType: "folder", SizeBytes: "0", Version: sh.AuthVersion,
+			CreatedAt: sh.CreatedAt, UpdatedAt: sh.UpdatedAt,
+		}, grant: base}
+		return sc, nil
+	}
 	if sh.SourceID != "" {
 		// Derived links are read-only. Re-evaluate the delegating member's live
 		// group and subtree on every access, including direct file requests.
@@ -318,6 +335,13 @@ func (sc *publicShareContext) resolve(ctx context.Context, q db.Reader, id strin
 	if id == "" || id == sc.Root.node.ID {
 		return sc.Root, nil
 	}
+	if sc.Share.Collection != "" {
+		n, err := collectionNode(ctx, q, sc.Share, id)
+		if err != nil {
+			return resource{}, asError(err)
+		}
+		return sc.child(sc.Root, n), nil
+	}
 	g, err := inherit(ctx, q, sc.Share.OwnerID, sc.Root.node.ID, id, sc.Rules, sc.Root.grant)
 	if err != nil {
 		return resource{}, asError(err)
@@ -333,7 +357,17 @@ func (s *Service) visibleChildren(ctx context.Context, sc *publicShareContext, p
 	if parent.node.Kind != "folder" || !parent.rights().has(list) {
 		return nil, errForbidden("无权列出该目录")
 	}
-	children, e := s.listChildren(ctx, sc.Share.OwnerID, parent.node.ID)
+	var children []domain.NodeDTO
+	var e error
+	if sc.Share.Collection != "" && parent.node.ID == sc.Share.ID {
+		children, e = collectionMembers(ctx, s.database, sc.Share)
+		nameCollectionRoots(children)
+		for i := range children {
+			children[i].ParentID = sc.Share.ID
+		}
+	} else {
+		children, e = s.listChildren(ctx, sc.Share.OwnerID, parent.node.ID)
+	}
 	if e != nil {
 		return nil, asError(e)
 	}
@@ -344,8 +378,8 @@ func (s *Service) visibleChildren(ctx context.Context, sc *publicShareContext, p
 			continue
 		}
 		listOnly := child.node.Kind == "file" && child.grant.deny&(read|download) == 0
-		if child.visible() || listOnly {
-			out = append(out, toGuestNodeDTO(child.node, child.rights()))
+		if child.visible() || listOnly || sc.Share.Collection != "" {
+			out = append(out, sc.guestNode(child.node, child.rights()))
 		}
 	}
 	return out, nil
@@ -353,31 +387,38 @@ func (s *Service) visibleChildren(ctx context.Context, sc *publicShareContext, p
 
 func (s *Service) showShare(w http.ResponseWriter, r *http.Request, sc *publicShareContext, unlocked bool) {
 	ctx := r.Context()
-	v, ae := sc.resolve(ctx, s.database, r.URL.Query().Get("node_id"))
+	focus := r.URL.Query().Get("node_id")
+	if !unlocked && sc.Share.Collection != "" {
+		focus = ""
+	}
+	v, ae := sc.resolve(ctx, s.database, focus)
 	if ae != nil {
 		httpwrap.WriteError(w, r, ae)
 		return
 	}
 	// A public link with both content switches off still exposes its own title.
-	metadataOnly := sc.Share.PublicRead && !v.derived && len(sc.Rules) == 0 && v.node.ID == sc.Share.NodeID
+	metadataOnly := sc.Share.PublicRead && !v.derived && len(sc.Rules) == 0 && v.node.ID == sc.Root.node.ID
 	if !v.visible() && !metadataOnly {
 		httpwrap.WriteError(w, r, errForbidden("无权访问该资源"))
 		return
 	}
 	n := v.node
-	if (!unlocked || sc.PaymentRequired) && n.ID != sc.Share.NodeID && sc.Rules[n.ID].allow == 0 {
+	if (!unlocked || sc.PaymentRequired) && n.ID != sc.Root.node.ID && sc.Rules[n.ID].allow == 0 {
 		httpwrap.WriteError(w, r, errForbidden("请先解锁分享"))
 		return
 	}
 	data := map[string]any{"share_id": sc.Share.ID, "owner_name": sc.OwnerName, "expires_at": sc.Share.ExpiresAt, "locked": !unlocked,
 		"node_name": n.DisplayName, "node_kind": n.Kind, "file_type": n.FileType}
+	if sc.Share.Collection != "" {
+		data["is_collection"] = true
+	}
 	if unlocked {
 		if sc.PaymentRequired {
 			data["payment_required"] = true
 			data["price_cents"] = sc.Share.Price
 		} else {
 			actions := v.rights()
-			dto := toGuestNodeDTO(n, actions)
+			dto := sc.guestNode(n, actions)
 			dto.ParentID = "root"
 			data["node"] = dto
 			data["allow_preview"] = actions.has(read)
@@ -390,6 +431,9 @@ func (s *Service) showShare(w http.ResponseWriter, r *http.Request, sc *publicSh
 					return
 				}
 				data["children"] = children
+				if sc.Share.Collection != "" && n.ID == sc.Share.ID {
+					data["item_count"] = len(children)
+				}
 			}
 			_, _ = s.database.Exec(ctx, "UPDATE shares SET views=views+1 WHERE id=?", sc.Share.ID)
 		}

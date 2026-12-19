@@ -81,7 +81,8 @@ func (s *Service) CountVisible(ctx context.Context, uid string) (int, error) {
 
 const shareColumns = `SELECT s.id, s.node_id, s.token_enc, s.has_password, s.allow_preview, s.allow_download, s.expires_at, s.revoked_at,
 	s.views, s.downloads, s.created_at, n.display_name, n.kind, n.file_type, n.size_bytes,
-	COALESCE(p.label, ''),s.source_share_id IS NOT NULL
+	COALESCE(p.label, ''),s.source_share_id IS NOT NULL,s.collection_name,
+ CASE WHEN s.collection_name<>'' THEN (SELECT COUNT(*) FROM share_items i WHERE i.share_id=s.id) ELSE 0 END
 	FROM shares s JOIN nodes n ON n.id = s.node_id
 	LEFT JOIN storage_policies p ON p.id = n.policy_id WHERE `
 const shareOrder = " ORDER BY s.created_at DESC, s.id DESC"
@@ -157,8 +158,14 @@ func (s *Service) listSharePage(r *http.Request, uid string) (sharePage, error) 
 	if term := strings.TrimSpace(params.Get("q")); term != "" {
 		from += " JOIN nodes n ON n.id=s.node_id"
 		// Revoked delegated links retain only a placeholder in the list.
-		filters = append(filters, "(s.source_share_id IS NULL OR s.revoked_at IS NULL) AND "+s.database.NameMatch())
-		values = append(values, db.ContainsPattern(term))
+		matchName := s.database.NameMatch()
+		title := strings.Replace(matchName, "n.display_name", "COALESCE(NULLIF(s.collection_name,''),n.display_name)", 1)
+		member := strings.Replace(matchName, "n.display_name", "m.display_name", 1)
+		filters = append(filters, `(s.source_share_id IS NULL OR s.revoked_at IS NULL) AND (`+title+` OR
+    (s.collection_name<>'' AND EXISTS(SELECT 1 FROM share_items i JOIN nodes m ON m.id=i.node_id
+     WHERE i.share_id=s.id AND m.deleted_at IS NULL AND `+member+`)))`)
+		pat := db.ContainsPattern(term)
+		values = append(values, pat, pat)
 	}
 	match := strings.Join(filters, " AND ")
 	scope, args, err := s.visibleScope(ctx, uid)
@@ -199,12 +206,17 @@ func (s *Service) readShareRows(rows *sql.Rows, err error) ([]domain.ShareDTO, e
 		var size int64
 		var tokenEnc string
 		var fromSource bool
+		var collection string
+		var count int
 		if err := rows.Scan(&dto.ID, &dto.NodeID, &tokenEnc, &hasPw, &allowPrev, &allowDl, &expires, &revoked,
 			&dto.Views, &dto.Downloads, &dto.CreatedAt,
-			&dto.NodeName, &dto.NodeKind, &dto.FileType, &size, &dto.PolicyName, &fromSource); err != nil {
+			&dto.NodeName, &dto.NodeKind, &dto.FileType, &size, &dto.PolicyName, &fromSource, &collection, &count); err != nil {
 			return nil, err
 		}
 		dto.SizeBytes = domain.FormatBytesString(size)
+		if collection != "" {
+			markCollection(&dto, collection, count)
+		}
 		if fromSource && revoked.Valid {
 			dto.NodeName = "原授权已失效"
 			dto.SizeBytes = "0"

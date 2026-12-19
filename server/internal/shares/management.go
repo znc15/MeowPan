@@ -37,6 +37,9 @@ func (s *Service) managed(r *http.Request) (*shareRow, *domain.APIError) {
 	if sh.OwnerID != p.UserID && p.Role != domain.RoleAdmin {
 		return nil, errNotFound()
 	}
+	if sh.Collection != "" {
+		return nil, errForbidden("请在合集内容中管理预览和下载")
+	}
 	return sh, nil
 }
 
