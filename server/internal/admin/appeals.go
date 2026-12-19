@@ -49,7 +49,7 @@ func (s *Service) ownerReports(r *http.Request) (any, error) {
 	var f filters
 	f.add("owner_id=?", domain.PrincipalFromContext(r.Context()).UserID)
 	f.equal("id", r.URL.Query().Get("id"))
-	return paginate(r.Context(), s.db, r, `SELECT a.id,a.owner_id,a.target,COALESCE(n.display_name,'') AS file_name,
+	return paginate(r.Context(), s.db, r, `SELECT a.id,a.owner_id,a.target,`+shareTitle+` AS file_name,
         a.status,a.owner_message,a.reviewed_at,`+appealColumns+`
         FROM abuse_reports a LEFT JOIN shares s ON s.id=a.share_id AND s.owner_id=a.owner_id
         LEFT JOIN nodes n ON n.id=s.node_id AND n.owner_id=a.owner_id

@@ -86,7 +86,8 @@ func (s *Service) getFile(r *http.Request) (any, error) {
 	var d fileDetail
 	row := s.db.QueryRow(r.Context(), pathsCTE+"SELECT "+fileColumns+`,COALESCE(n.object_id,''),COALESCE(o.storage_key,''),COALESCE(NULLIF(n.sha256,''),o.sha256,''),
  (SELECT COUNT(*) FROM node_versions WHERE node_id=n.id),
- (SELECT COUNT(*) FROM shares WHERE node_id=n.id),
+ (SELECT COUNT(*) FROM shares WHERE node_id=n.id AND collection_name='')
+ + (SELECT COUNT(*) FROM share_items WHERE node_id=n.id),
  (SELECT COUNT(*) FROM nodes c WHERE c.parent_id=n.id AND c.owner_id=n.owner_id AND c.deleted_at IS NULL)`+
 		fileFrom+" LEFT JOIN objects o ON n.object_id=o.id WHERE n.id=? AND n.deleted_at IS NULL", r.PathValue("id"))
 	err := row.Scan(append(d.fields(), &d.ObjectID, &d.StorageKey, &d.SHA256, &d.Versions, &d.Shares, &d.Children)...)

@@ -63,6 +63,8 @@ type abuseReport struct {
 	Owner        string        `json:"owner_id"`
 	OwnerName    string        `json:"owner_name"`
 	File         string        `json:"file_name"`
+	IsCollection bool          `json:"is_collection,omitempty"`
+	ItemCount    *int          `json:"item_count,omitempty"`
 	Reason       string        `json:"reason"`
 	Description  string        `json:"description"`
 	Status       string        `json:"status"`
@@ -129,14 +131,14 @@ func (s *Service) listReports(r *http.Request) (any, error) {
 	q := r.URL.Query()
 	f.equal("status", q.Get("status"))
 	f.equal("target", q.Get("target"))
-	f.search(q.Get("q"), "id", "share_id", "owner_id", "owner_name", "file_name")
+	s.searchShareTargets(&f, q.Get("q"), "share_id", "id", "share_id", "owner_id", "owner_name", "file_name")
 	order := "created_at"
 	if status := q.Get("appeal_status"); status != "" {
 		f.equal("appeal_status", status)
 		order = "appeal_created_at"
 	}
 	return paginate(r.Context(), s.db, r, `SELECT a.id,a.target,a.share_id,a.owner_id,COALESCE(u.name,'') AS owner_name,
-        COALESCE(n.display_name,'') AS file_name,a.reason,a.description,a.status,a.resolution,a.reviewer_id,a.created_at,a.reviewed_at,
+        `+shareTitle+` AS file_name,`+shareItemCount+`,a.reason,a.description,a.status,a.resolution,a.reviewer_id,a.created_at,a.reviewed_at,
         a.owner_message,COALESCE(p.reviewer_id,'') AS appeal_reviewer_id,`+appealColumns+`
         FROM abuse_reports a LEFT JOIN users u ON a.owner_id=u.id LEFT JOIN shares s ON a.share_id=s.id LEFT JOIN nodes n ON n.id=s.node_id
         LEFT JOIN report_appeals p ON p.report_id=a.id`, f, order, nil,
@@ -144,7 +146,8 @@ func (s *Service) listReports(r *http.Request) (any, error) {
 			var v abuseReport
 			var reviewer string
 			var err error
-			v.Appeal, err = scanAppeal(row, &v.ID, &v.Target, &v.Share, &v.Owner, &v.OwnerName, &v.File, &v.Reason, &v.Description, &v.Status, &v.Resolution, &v.Reviewer, &v.Created, &v.Reviewed, &v.OwnerMessage, &reviewer)
+			v.Appeal, err = scanAppeal(row, &v.ID, &v.Target, &v.Share, &v.Owner, &v.OwnerName, &v.File, &v.ItemCount, &v.Reason, &v.Description, &v.Status, &v.Resolution, &v.Reviewer, &v.Created, &v.Reviewed, &v.OwnerMessage, &reviewer)
+			v.IsCollection = v.ItemCount != nil
 			if v.Appeal != nil {
 				v.Appeal.Reviewer = reviewer
 			}
