@@ -104,11 +104,12 @@ export function TextPreview({ file }: { file: FileItem }) {
 }
 export function DirectLinks({ file }: { file: FileItem }) {
   const { state } = useApp();
+  const en = state.locale === 'en-US';
   const links = useResource(useCallback(() => api.files.directLinks.list(file.id), [file.id]));
   const action = useAction();
   return (
-    <Popup title="获取直链">
-      <h3>{file.name}</h3>
+    <Popup title={en ? 'Direct link' : '获取直链'}>
+      <h3 className="select-text [overflow-wrap:anywhere]">{file.name}</h3>
       {state.features.public_share_enabled !== false && state.features.download_enabled && (
         <form
           className="mp-stack"
@@ -121,20 +122,20 @@ export function DirectLinks({ file }: { file: FileItem }) {
                   max_downloads: Number(value(data, 'limit')),
                   expires_at: expiry(data),
                 }),
-              '直链已创建',
+              en ? 'Direct link created' : '直链已创建',
               links.reload,
             );
           }}
         >
           <div className="mp-grid sm:!grid-cols-2">
             <label className="mp-field">
-              最大下载次数
-              <input type="number" name="limit" min={0} placeholder="不限" />
+              {en ? 'Download limit' : '最大下载次数'}
+              <input type="number" name="limit" min={0} placeholder={en ? 'Unlimited' : '不限'} />
             </label>
-            <Expiration />
+            <Expiration label={en ? 'Expires (optional)' : undefined} />
           </div>
           <button disabled={action.busy} className="mp-button">
-            创建直链
+            {en ? 'Create direct link' : '创建直链'}
           </button>
         </form>
       )}
@@ -147,8 +148,16 @@ export function DirectLinks({ file }: { file: FileItem }) {
                 <CopyValue text={location.origin + new URL(l.url, location.origin).pathname} />
                 <div className="mp-split">
                   <small>
-                    已下载 {l.downloads} / {l.max_downloads || '不限'} 次{' '}
-                    {l.expires_at ? when(l.expires_at) + ' 到期' : '长期有效'}
+                    {en
+                      ? `Downloads: ${l.downloads} / ${l.max_downloads || 'Unlimited'}`
+                      : `已下载 ${l.downloads} / ${l.max_downloads || '不限'} 次`}{' '}
+                    {l.expires_at
+                      ? en
+                        ? 'Expires ' + when(l.expires_at)
+                        : when(l.expires_at) + ' 到期'
+                      : en
+                        ? 'No expiry'
+                        : '长期有效'}
                   </small>
                   <button
                     className="mp-danger"
@@ -156,18 +165,18 @@ export function DirectLinks({ file }: { file: FileItem }) {
                     onClick={() =>
                       void action.run(
                         () => api.files.directLinks.revoke(l.id),
-                        '直链已撤销',
+                        en ? 'Direct link revoked' : '直链已撤销',
                         links.reload,
                       )
                     }
                   >
-                    撤销
+                    {en ? 'Revoke' : '撤销'}
                   </button>
                 </div>
               </div>
             ))
           ) : (
-            <div className="mp-empty">暂无直链</div>
+            <div className="mp-empty">{en ? 'No direct links' : '暂无直链'}</div>
           )
         }
       </Readout>

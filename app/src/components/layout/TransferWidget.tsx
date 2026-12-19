@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { Icon } from '../ui/Icon';
 import { useApp } from '../../lib/store';
 import { formatBytes } from '../../lib/format';
+import { messages } from '../../lib/i18n';
 import type { Transfer } from '../../lib/types';
 import {
   cancelOrphanUploads,
@@ -11,14 +12,57 @@ import {
   watchUploadConnection,
   type UploadTransfer,
 } from '../../features/upload';
+import './transfer-widget.css';
 
-const STATUS_LABEL: Record<Transfer['status'], string> = {
-  queued: '排队中',
-  uploading: '进行中',
-  paused: '已暂停',
-  done: '已完成',
-  failed: '失败',
-  canceled: '已取消',
+const zh = {
+  status: {
+    queued: '排队中',
+    uploading: '进行中',
+    paused: '已暂停',
+    done: '完成',
+    failed: '失败',
+    canceled: '已取消',
+  } satisfies Record<Transfer['status'], string>,
+  active: '正在传输',
+  done: '传输完成',
+  expand: '展开传输队列',
+  collapse: '折叠传输队列',
+  clear: '取消并清空传输队列',
+  close: '关闭传输队列',
+  cancelAll: '取消全部',
+  empty: '暂无上传任务',
+  canceling: '待取消',
+  cancel: '取消上传',
+  retryCancel: '重试取消',
+  retry: '重试上传',
+  resume: '继续上传',
+  remove: '移除传输项',
+  usage: '查看用量',
+};
+const en: typeof zh = {
+  status: {
+    queued: 'Queued',
+    uploading: 'Uploading',
+    paused: 'Paused',
+    done: 'Done',
+    failed: 'Failed',
+    canceled: 'Canceled',
+  },
+  active: 'Uploading',
+  done: 'Completed',
+  expand: 'Expand transfer queue',
+  collapse: 'Collapse transfer queue',
+  clear: 'Cancel and clear all transfers',
+  close: 'Close transfer queue',
+  cancelAll: 'Cancel all',
+  empty: 'No uploads in the queue',
+  canceling: 'Canceling',
+  cancel: 'Cancel upload',
+  retryCancel: 'Retry cancellation',
+  retry: 'Retry upload',
+  resume: 'Resume upload',
+  remove: 'Remove transfer',
+  usage: 'View usage',
 };
 
 function formatSize(bytes: number): string {
@@ -52,42 +96,38 @@ export default function TransferWidget() {
   ).length;
   const allDone = !isEmpty && state.transfers.every((t) => t.status === 'done');
   const pending = state.transfers.some((t) => !['done', 'canceled'].includes(t.status));
-  const title = isEmpty
-    ? '传输队列'
-    : active > 0
-      ? `正在传输 (${active})`
-      : allDone
-        ? `传输完成 (${state.transfers.length})`
-        : `传输队列 (${state.transfers.length})`;
+  const labels = state.locale === 'en-US' ? en : zh;
+  const queue = messages[state.locale].topbar.transfers;
+  const title = active ? labels.active : allDone ? labels.done : queue;
+  const toggleLabel = state.transferMinimized ? labels.expand : labels.collapse;
+  const closeLabel = pending ? labels.clear : labels.close;
   const selectionBarVisible =
     ['files', 'images', 'docs', 'media'].includes(state.nav) && state.selectedIds.size > 0;
 
   return (
     <div
       id="transfer-widget"
-      className={`md-dialog fixed left-3 right-3 z-30 overflow-hidden rounded-[18px] sm:left-auto sm:right-5 sm:w-80 ${
-        selectionBarVisible ? 'bottom-[144px] lg:bottom-24' : 'bottom-[86px] lg:bottom-6'
-      }`}
+      role="region"
+      aria-label={queue}
+      className="mp-transfer md-dialog fixed z-30"
+      data-selected={selectionBarVisible}
+      data-minimized={state.transferMinimized}
     >
-      <div
-        className="flex items-center justify-between px-4 py-3"
-        style={{
-          backgroundColor: 'var(--md-primary-container)',
-          color: 'var(--md-on-primary-container)',
-        }}
-      >
-        <div className="flex min-w-0 items-center gap-2 text-[13px] font-semibold">
-          <Icon name="arrow-up-down" className="h-4 w-4 shrink-0" />
+      <div className="mp-transfer-heading">
+        <div className="flex min-w-0 items-center gap-2 text-[14px] font-semibold">
+          <Icon name="arrow-up-down" className="h-[18px] w-[18px]" />
           <span id="transfer-title" className="truncate">
             {title}
+            {!isEmpty && ' (' + (active || state.transfers.length) + ')'}
           </span>
         </div>
         <div className="flex shrink-0 items-center gap-1">
           <button
             id="transfer-minimize-btn"
             type="button"
-            className="flex h-7 w-7 items-center justify-center rounded-[8px] hover:bg-black/10"
-            aria-label={state.transferMinimized ? '展开传输队列' : '折叠传输队列'}
+            aria-label={toggleLabel}
+            title={toggleLabel}
+            aria-controls="transfer-list"
             aria-expanded={!state.transferMinimized}
             onClick={() => set('transferMinimized', (prev) => !prev)}
           >
@@ -100,14 +140,14 @@ export default function TransferWidget() {
             <button
               id="transfer-close-btn"
               type="button"
-              className="flex h-7 min-w-7 items-center justify-center rounded-[8px] px-1 text-[12px] font-semibold hover:bg-black/10"
-              aria-label={pending ? '取消并清空传输队列' : '关闭传输队列'}
+              aria-label={closeLabel}
+              title={closeLabel}
               onClick={() => {
                 state.transfers.forEach((t) => dismissTransfer(t.id));
                 if (!pending) set('transferForceVisible', false);
               }}
             >
-              {pending ? '取消全部' : <Icon name="x" className="h-4 w-4" />}
+              {pending ? labels.cancelAll : <Icon name="x" className="h-4 w-4" />}
             </button>
           )}
         </div>
@@ -115,11 +155,13 @@ export default function TransferWidget() {
       <div
         id="transfer-list"
         aria-live="polite"
-        className={`max-h-[min(16rem,calc(100dvh-14rem))] divide-y md-border-subtle overflow-y-auto${state.transferMinimized ? ' hidden' : ''}`}
+        hidden={state.transferMinimized}
+        className="mp-transfer-list"
       >
         {isEmpty ? (
-          <div className="px-4 py-6 text-center text-[12px] md-text-variant">
-            暂无进行中的上传任务
+          <div className="mp-transfer-empty">
+            <Icon name="upload-cloud" className="h-8 w-8" strokeWidth={1.6} />
+            <span>{labels.empty}</span>
           </div>
         ) : (
           state.transfers.map((t: UploadTransfer) => {
@@ -129,9 +171,12 @@ export default function TransferWidget() {
             const isDone = t.status === 'done';
             const quotaError = Boolean(t.errorMessage?.includes('空间不足'));
             return (
-              <div key={t.id} className="px-4 py-3 text-[12px]">
+              <div key={t.id} className="mp-transfer-item">
                 <div className="flex items-center gap-2">
-                  <span className="min-w-0 flex-1 truncate font-semibold md-text" title={t.name}>
+                  <span
+                    className="line-clamp-2 min-w-0 flex-1 select-text text-[13px] font-semibold md-text"
+                    title={t.name}
+                  >
                     {t.name}
                   </span>
                   <span
@@ -145,56 +190,60 @@ export default function TransferWidget() {
                             : ' mp-status-info'
                     }`}
                   >
-                    {isDone
-                      ? '完成'
-                      : t.cancelPending && !isFailed
-                        ? '待取消'
-                        : STATUS_LABEL[t.status]}
+                    {t.cancelPending && !isFailed ? labels.canceling : labels.status[t.status]}
                   </span>
                   {isActive ? (
                     !t.cancelPending && (
                       <button
                         type="button"
-                        className="md-btn-text flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px]"
-                        aria-label={`取消上传 ${t.name}`}
-                        title="取消上传"
+                        className="mp-transfer-action md-btn-text"
+                        aria-label={labels.cancel + ' ' + t.name}
+                        title={labels.cancel}
                         onClick={() => cancelUpload(t.id)}
                       >
-                        <Icon name="x" className="h-3.5 w-3.5" />
+                        <Icon name="x" className="h-4 w-4" />
                       </button>
                     )
                   ) : isFailed ? (
                     <>
                       <button
                         type="button"
-                        className="md-btn-text flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px]"
-                        aria-label={`${t.cancelPending ? '重试取消' : '重试上传'} ${t.name}`}
-                        title={t.cancelPending ? '重试取消' : t.uploadId ? '继续上传' : '重试上传'}
+                        className="mp-transfer-action md-btn-text"
+                        aria-label={
+                          (t.cancelPending ? labels.retryCancel : labels.retry) + ' ' + t.name
+                        }
+                        title={
+                          t.cancelPending
+                            ? labels.retryCancel
+                            : t.uploadId
+                              ? labels.resume
+                              : labels.retry
+                        }
                         onClick={() => retryUpload(t.id)}
                       >
-                        <Icon name="rotate-ccw" className="h-3.5 w-3.5" />
+                        <Icon name="rotate-ccw" className="h-4 w-4" />
                       </button>
                       {!t.cancelPending && (
                         <button
                           type="button"
-                          className="md-btn-text flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px]"
-                          aria-label={`移除传输项 ${t.name}`}
-                          title="移除"
+                          className="mp-transfer-action md-btn-text"
+                          aria-label={labels.remove + ' ' + t.name}
+                          title={labels.remove}
                           onClick={() => dismissTransfer(t.id)}
                         >
-                          <Icon name="trash-2" className="h-3.5 w-3.5" />
+                          <Icon name="trash-2" className="h-4 w-4" />
                         </button>
                       )}
                     </>
                   ) : (
                     <button
                       type="button"
-                      className="md-btn-text flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px]"
-                      aria-label={`移除传输项 ${t.name}`}
-                      title="移除"
+                      className="mp-transfer-action md-btn-text"
+                      aria-label={labels.remove + ' ' + t.name}
+                      title={labels.remove}
                       onClick={() => dismissTransfer(t.id)}
                     >
-                      <Icon name="x" className="h-3.5 w-3.5" />
+                      <Icon name="x" className="h-4 w-4" />
                     </button>
                   )}
                 </div>
@@ -217,9 +266,11 @@ export default function TransferWidget() {
                   />
                 </div>
                 <div className="mt-1.5 flex items-center justify-between gap-2 text-[12px] md-text-variant">
-                  <span className="tabular-nums truncate">
-                    {formatSize(t.confirmedBytes ?? 0)} / {formatSize(t.size)}
-                    {t.status === 'uploading' && t.speed ? `  ${t.speed}` : ''}
+                  <span className="tabular-nums flex flex-wrap gap-x-3">
+                    <span>
+                      {formatSize(t.confirmedBytes ?? 0)} / {formatSize(t.size)}
+                    </span>
+                    {t.status === 'uploading' && t.speed && <span>{t.speed}</span>}
                   </span>
                   <span className="tabular-nums shrink-0 font-mono font-semibold">
                     {isDone ? '100%' : `${Math.round(t.progress)}%`}
@@ -242,12 +293,12 @@ export default function TransferWidget() {
                     {quotaError ? (
                       <button
                         type="button"
-                        className="md-btn-tonal shrink-0 rounded-[8px] px-2.5 py-1 text-[12px] font-semibold leading-none"
+                        className="md-btn-tonal min-h-8 shrink-0 rounded-[8px] px-2.5 text-[12px] font-semibold"
                         onClick={() => {
                           goNav(state.features.billing_enabled ? 'billing' : 'profile');
                         }}
                       >
-                        查看用量
+                        {labels.usage}
                       </button>
                     ) : null}
                   </div>

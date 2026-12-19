@@ -224,7 +224,13 @@ function Shell() {
                     <Icon name="upload-cloud" className="h-8 w-8" />
                   </div>
                   <p className="text-base font-semibold">松开鼠标，上传到当前目录</p>
-                  <p className="mt-1 text-xs opacity-80">将上传至「{state.defaultPolicy}」</p>
+                  <p className="mt-1 text-xs opacity-80">
+                    {state.manualPolicyId
+                      ? state.policies.find((p) => p.id === state.manualPolicyId)?.label
+                      : state.locale === 'en-US'
+                        ? 'Automatic'
+                        : '自动选择'}
+                  </p>
                 </div>
 
                 {selectable ? <SelectionBar /> : null}
@@ -235,13 +241,13 @@ function Shell() {
                   id="inspector"
                   aria-hidden={!showInspector}
                   inert={!showInspector}
-                  className={`md-sheet hidden w-[320px] shrink-0 flex-col overflow-y-auto xl:flex${
+                  className={`md-sheet hidden w-[clamp(344px,24vw,420px)] shrink-0 flex-col overflow-y-auto xl:flex${
                     showInspector ? '' : ' inspector-collapsed'
                   }`}
                 >
                   <div
                     id="inspector-content"
-                    className="flex w-[320px] shrink-0 flex-1 flex-col p-5"
+                    className="flex w-[clamp(344px,24vw,420px)] shrink-0 flex-1 flex-col p-5"
                   >
                     <Suspense fallback={null}>
                       <InspectorPanel />

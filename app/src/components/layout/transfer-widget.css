@@ -1,0 +1,118 @@
+.mp-transfer {
+  --queue-gap: clamp(16px, 1.4vw, 24px);
+  --queue-bottom: calc(88px + env(safe-area-inset-bottom));
+  bottom: var(--queue-bottom);
+  right: 12px;
+  width: min(calc(100vw - 24px), clamp(368px, 31vw, 520px));
+  max-height: min(54dvh, 680px, calc(100dvh - var(--queue-bottom) - 76px));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 0.5px solid var(--md-outline-variant);
+  border-radius: var(--md-radius-card);
+  color: var(--md-on-surface);
+}
+.mp-transfer[data-selected='true'] {
+  --queue-bottom: calc(148px + env(safe-area-inset-bottom));
+}
+.mp-transfer[data-minimized='true'] {
+  max-width: 292px;
+}
+.mp-transfer-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex: none;
+  padding: 10px 10px 10px var(--queue-gap);
+  color: var(--md-on-primary-container);
+  background: var(--md-primary-container);
+}
+.mp-transfer-heading button,
+.mp-transfer-action {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-width: 34px;
+  height: 34px;
+  border-radius: var(--md-radius-ctrl-sm);
+  font-size: 12px;
+  font-weight: 600;
+}
+.mp-transfer-heading button {
+  padding-inline: 6px;
+}
+.mp-transfer-heading button:hover {
+  background: var(--md-ripple);
+}
+.mp-transfer-heading .md-chevron {
+  transition: transform 200ms ease-out;
+}
+.mp-transfer-list {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--md-surface-sheet);
+}
+.mp-transfer-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  min-height: clamp(136px, 21dvh, 240px);
+  font-size: 14px;
+  color: var(--md-on-surface-variant);
+}
+.mp-transfer-empty svg {
+  color: var(--md-primary);
+}
+.mp-transfer-item {
+  margin-inline: var(--queue-gap);
+  padding: 12px 0 16px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.mp-transfer-item + .mp-transfer-item {
+  border-top: 0.5px solid var(--md-outline-variant);
+}
+.mp-transfer-item > :first-child {
+  min-height: 34px;
+  margin-right: -8px;
+}
+.mp-transfer-item .mp-transfer-action + .mp-transfer-action {
+  margin-left: -6px;
+}
+@media (min-width: 1024px) {
+  .mp-transfer {
+    --queue-bottom: 24px;
+    right: 24px;
+  }
+  .mp-transfer[data-selected='true'] {
+    --queue-bottom: 88px;
+  }
+}
+@media (min-width: 1280px) {
+  #app:has(#inspector[aria-hidden='false']) .mp-transfer {
+    right: calc(clamp(344px, 24vw, 420px) + 36px);
+  }
+}
+@media (max-height: 480px) {
+  .mp-transfer {
+    max-height: min(54dvh, calc(100dvh - var(--queue-bottom) - 16px));
+  }
+  .mp-transfer-heading {
+    padding-block: 5px;
+  }
+  .mp-transfer-empty {
+    gap: 8px;
+    min-height: 92px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mp-transfer .md-chevron,
+  .mp-transfer button {
+    transition: none;
+  }
+}

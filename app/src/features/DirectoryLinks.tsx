@@ -11,6 +11,7 @@ function localMinute(date: Date) {
 }
 
 function LinkAddress({ link }: { link: DirectLink }) {
+  const en = useApp().state.locale === 'en-US';
   const [path, setPath] = useState('');
   const parts = path.normalize('NFC').split('/');
   const invalid =
@@ -28,9 +29,9 @@ function LinkAddress({ link }: { link: DirectLink }) {
   return (
     <div className="grid min-w-0 gap-2">
       <label className="mp-field">
-        文件相对路径
+        {en ? 'Relative file path' : '文件相对路径'}
         <input
-          placeholder="例如 图片/封面.png"
+          placeholder={en ? 'e.g. images/cover.png' : '例如 图片/封面.png'}
           value={path}
           onChange={(e) => setPath(e.target.value)}
           spellCheck={false}
@@ -40,12 +41,26 @@ function LinkAddress({ link }: { link: DirectLink }) {
       </label>
       {invalid ? (
         <span role="alert" className="text-xs text-[var(--rx-red-11)]">
-          请输入目录内的文件路径，用 / 分隔各级名称
+          {en
+            ? 'Enter a file path within this folder, using / between names.'
+            : '请输入目录内的文件路径，用 / 分隔各级名称'}
         </span>
       ) : (
         <div className="mp-copy flex-wrap">
           <code className="break-all !text-xs">{address}</code>
-          <CopyButton key={address} text={address} label={path ? '复制文件直链' : '复制目录前缀'} />
+          <CopyButton
+            key={address}
+            text={address}
+            label={
+              path
+                ? en
+                  ? 'Copy file link'
+                  : '复制文件直链'
+                : en
+                  ? 'Copy folder prefix'
+                  : '复制目录前缀'
+            }
+          />
         </div>
       )}
     </div>
@@ -54,13 +69,14 @@ function LinkAddress({ link }: { link: DirectLink }) {
 
 function DirectoryLinkDialog({ file }: { file: FileItem }) {
   const { state } = useApp();
+  const en = state.locale === 'en-US';
   const links = useResource(useCallback(() => api.files.directLinks.list(file.id), [file.id]));
   const action = useAction();
   const [now] = useState(() => Date.now());
   const enabled = state.features.public_share_enabled !== false && state.features.download_enabled;
   return (
-    <Popup title="目录直链">
-      <h3 className="break-all font-semibold">{file.name}</h3>
+    <Popup title={en ? 'Folder link' : '目录直链'}>
+      <h3 className="select-text font-semibold [overflow-wrap:anywhere]">{file.name}</h3>
       {enabled ? (
         <form
           className="mp-stack"
@@ -73,24 +89,24 @@ function DirectoryLinkDialog({ file }: { file: FileItem }) {
                   max_downloads: Number(value(data, 'limit')),
                   expires_at: expiry(data),
                 }),
-              '目录直链已创建',
+              en ? 'Folder link created' : '目录直链已创建',
               links.reload,
             );
           }}
         >
           <div className="mp-grid sm:!grid-cols-[2fr_3fr]">
             <label className="mp-field">
-              全目录下载上限
+              {en ? 'Folder download limit' : '全目录下载上限'}
               <input
                 type="number"
                 name="limit"
                 min={1}
                 max={Number.MAX_SAFE_INTEGER}
-                placeholder="不限次数"
+                placeholder={en ? 'Unlimited' : '不限次数'}
               />
             </label>
             <label className="mp-field">
-              到期时间
+              {en ? 'Expires' : '到期时间'}
               <input
                 type="datetime-local"
                 name="expires_at"
@@ -101,11 +117,13 @@ function DirectoryLinkDialog({ file }: { file: FileItem }) {
             </label>
           </div>
           <button className="mp-button" disabled={action.busy}>
-            创建目录直链
+            {en ? 'Create folder link' : '创建目录直链'}
           </button>
         </form>
       ) : (
-        <p className="mp-sub">公开分享或下载已关闭</p>
+        <p className="mp-sub">
+          {en ? 'Public sharing or downloads are disabled' : '公开分享或下载已关闭'}
+        </p>
       )}
       <Notice error={action.error} />
       <Readout source={links}>
@@ -119,14 +137,22 @@ function DirectoryLinkDialog({ file }: { file: FileItem }) {
                   <div className="mp-split">
                     <div>
                       <div className="font-medium tabular-nums">
-                        已下载 {link.downloads} / {link.max_downloads || '不限'} 次
+                        {en
+                          ? `Downloads: ${link.downloads} / ${link.max_downloads || 'Unlimited'}`
+                          : `已下载 ${link.downloads} / ${link.max_downloads || '不限'} 次`}
                       </div>
                       <small>
                         {expired
-                          ? '已过期'
+                          ? en
+                            ? 'Expired'
+                            : '已过期'
                           : exhausted
-                            ? '已达上限'
-                            : when(link.expires_at) + ' 到期'}
+                            ? en
+                              ? 'Limit reached'
+                              : '已达上限'
+                            : en
+                              ? 'Expires ' + when(link.expires_at)
+                              : when(link.expires_at) + ' 到期'}
                       </small>
                     </div>
                     <button
@@ -136,12 +162,12 @@ function DirectoryLinkDialog({ file }: { file: FileItem }) {
                       onClick={() =>
                         void action.run(
                           () => api.files.directLinks.revoke(link.id),
-                          '目录直链已撤销',
+                          en ? 'Folder link revoked' : '目录直链已撤销',
                           links.reload,
                         )
                       }
                     >
-                      撤销
+                      {en ? 'Revoke' : '撤销'}
                     </button>
                   </div>
                   {enabled && !expired && !exhausted && <LinkAddress link={link} />}
@@ -149,7 +175,7 @@ function DirectoryLinkDialog({ file }: { file: FileItem }) {
               );
             })
           ) : (
-            <div className="mp-empty">暂无目录直链</div>
+            <div className="mp-empty">{en ? 'No folder links' : '暂无目录直链'}</div>
           )
         }
       </Readout>
@@ -158,16 +184,12 @@ function DirectoryLinkDialog({ file }: { file: FileItem }) {
 }
 
 export default function DirectoryLinks({ file }: { file: FileItem }) {
-  const { openModal } = useApp();
+  const { openModal, state } = useApp();
   if (file.type !== 'folder') return null;
   return (
-    <button
-      type="button"
-      className="md-btn-tonal md-ripple mt-1.5 flex h-9 w-full items-center justify-center gap-1.5 rounded-[10px] text-xs font-semibold"
-      onClick={() => openModal(<DirectoryLinkDialog file={file} />)}
-    >
+    <button type="button" onClick={() => openModal(<DirectoryLinkDialog file={file} />)}>
       <Link2 size={16} aria-hidden="true" />
-      目录直链
+      {state.locale === 'en-US' ? 'Folder link' : '目录直链'}
     </button>
   );
 }

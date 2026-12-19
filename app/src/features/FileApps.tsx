@@ -30,7 +30,15 @@ export function ArchiveDialog({
   const { state, set, refreshJobs, goNav, closeModal } = useApp();
   const a = useAction();
   const first = files[0];
-  const title = extract ? '在线解压' : '在线压缩';
+  const en = state.locale === 'en-US';
+  const title = extract
+    ? en
+      ? 'Extract archive'
+      : '在线解压'
+    : en
+      ? 'Create archive'
+      : '在线压缩';
+  const policyLabel = en ? 'Storage policy' : '存储策略';
   const name =
     files.length > 1
       ? extract
@@ -49,36 +57,39 @@ export function ArchiveDialog({
         onSubmit={(e) => {
           e.preventDefault();
           const data = new FormData(e.currentTarget);
-          void a.run(async () => {
-            await requestData<{ job_id: string }>(
-              '/api/v1/files/' + (extract ? 'extract' : 'compress'),
-              {
-                method: 'POST',
-                body: {
-                  node_ids: files.map((file) => file.id),
-                  name: value(data, 'name'),
-                  parent_id: target,
-                  policy_id: value(data, 'policy'),
+          void a.run(
+            async () => {
+              await requestData<{ job_id: string }>(
+                '/api/v1/files/' + (extract ? 'extract' : 'compress'),
+                {
+                  method: 'POST',
+                  body: {
+                    node_ids: files.map((file) => file.id),
+                    name: value(data, 'name'),
+                    parent_id: target,
+                    policy_id: value(data, 'policy'),
+                  },
                 },
-              },
-            );
-            set('selectedIds', new Set<string>());
-            set('taskFilter', 'all');
-            closeModal();
-            goNav('tasks');
-            await refreshJobs();
-          }, '已加入任务中心');
+              );
+              set('selectedIds', new Set<string>());
+              set('taskFilter', 'all');
+              closeModal();
+              goNav('tasks');
+              await refreshJobs();
+            },
+            en ? 'Added to tasks' : '已加入任务中心',
+          );
         }}
       >
         <div className="mp-row">
           {extract ? <PackageOpen size={18} /> : <Archive size={18} />}
-          <span className="min-w-0 flex-1 truncate" title={first.name}>
-            {first.name}
-          </span>
-          {files.length > 1 && <small>共 {files.length} 项</small>}
+          <span className="min-w-0 flex-1 select-text [overflow-wrap:anywhere]">{first.name}</span>
+          {files.length > 1 && (
+            <small>{en ? 'Items: ' + files.length : '共 ' + files.length + ' 项'}</small>
+          )}
         </div>
         <label className="mp-field">
-          {extract ? '新文件夹名称' : '压缩包名称'}
+          {extract ? (en ? 'New folder name' : '新文件夹名称') : en ? 'Archive name' : '压缩包名称'}
           <input
             name="name"
             required
@@ -89,17 +100,17 @@ export function ArchiveDialog({
           />
         </label>
         <div className="mp-field">
-          保存到
+          {en ? 'Save to' : '保存到'}
           <FolderPicker value={target} onChange={setTarget} disabled={a.busy} />
         </div>
         <label className="mp-field">
-          存储策略
+          {policyLabel}
           <Select
             name="policy"
-            label="存储策略"
+            label={policyLabel}
             defaultValue=""
             options={{
-              '': '自动选择',
+              '': en ? 'Automatic' : '自动选择',
               ...Object.fromEntries(
                 state.policies.filter((p) => p.enabled && p.id).map((p) => [p.id, p.label]),
               ),
@@ -109,10 +120,10 @@ export function ArchiveDialog({
         <Notice error={a.error} />
         <div className="mp-end">
           <button type="button" className="mp-text" onClick={closeModal}>
-            取消
+            {en ? 'Cancel' : '取消'}
           </button>
           <button className="mp-button" disabled={a.busy}>
-            {extract ? '解压' : '压缩'}
+            {extract ? (en ? 'Extract' : '解压') : en ? 'Compress' : '压缩'}
           </button>
         </div>
       </form>
@@ -121,14 +132,15 @@ export function ArchiveDialog({
 }
 
 function ArchivePreview({ file }: FileProps) {
-  const { openModal } = useApp();
+  const { openModal, state } = useApp();
+  const en = state.locale === 'en-US';
   const [query, search] = useState('');
   const source = useResource(
     useCallback(() => requestData<ArchiveContents>(filePath(file) + '/archive'), [file]),
   );
   return (
-    <Popup title="压缩包内容">
-      <div className="font-semibold">{file.name}</div>
+    <Popup title={en ? 'Archive contents' : '压缩包内容'}>
+      <div className="select-text font-semibold [overflow-wrap:anywhere]">{file.name}</div>
       <Readout source={source}>
         {(data) => {
           const matches = data.entries.filter((e) =>
@@ -140,8 +152,8 @@ function ArchivePreview({ file }: FileProps) {
                 <input
                   type="search"
                   className="mp-input"
-                  aria-label="查找压缩包内容"
-                  placeholder="查找文件或文件夹"
+                  aria-label={en ? 'Search archive' : '查找压缩包内容'}
+                  placeholder={en ? 'Find files or folders' : '查找文件或文件夹'}
                   value={query}
                   onChange={(e) => search(e.target.value)}
                 />
@@ -150,25 +162,37 @@ function ArchivePreview({ file }: FileProps) {
                 {matches.map((e) => (
                   <li key={e.path} className="mp-line flex items-start gap-3 py-2">
                     {e.folder && <Folder size={16} className="mt-0.5 shrink-0" />}
-                    <span className="flex-1 break-all">{e.path}</span>
+                    <span className="min-w-0 flex-1 select-text [overflow-wrap:anywhere]">
+                      {e.path}
+                    </span>
                     {!e.folder && (
                       <small className="shrink-0 tabular-nums">{bytes(e.size_bytes)}</small>
                     )}
                   </li>
                 ))}
                 {!matches.length && (
-                  <li className="mp-empty">{query ? '没有匹配项' : '压缩包为空'}</li>
+                  <li className="mp-empty">
+                    {query
+                      ? en
+                        ? 'No matches'
+                        : '没有匹配项'
+                      : en
+                        ? 'Empty archive'
+                        : '压缩包为空'}
+                  </li>
                 )}
               </ul>
               <div className="mp-split">
                 <small>
-                  共 {data.entries.length} 项 / 解压后 {bytes(data.total_bytes)}
+                  {en
+                    ? `Items: ${data.entries.length} / Extracted: ${bytes(data.total_bytes)}`
+                    : `共 ${data.entries.length} 项 / 解压后 ${bytes(data.total_bytes)}`}
                 </small>
                 <button
                   className="mp-button"
                   onClick={() => openModal(<ArchiveDialog files={[file]} extract />)}
                 >
-                  解压到…
+                  {en ? 'Extract to…' : '解压到…'}
                 </button>
               </div>
             </>
@@ -341,24 +365,29 @@ function Media({ file }: FileProps) {
 
 export default function FileApps({ file }: FileProps) {
   const { openModal, state } = useApp();
+  const en = state.locale === 'en-US';
   if (file.type === 'folder') return null;
   if (isZip(file))
     return (
-      <div className="mp-row">
+      <div className="mp-archive-actions">
         <button
-          className="mp-tonal"
+          className="md-btn-filled"
+          data-action="preview"
+          data-id={file.id}
+          title={en ? 'Preview ZIP' : '预览压缩包'}
           type="button"
           onClick={() => openModal(<ArchivePreview file={file} />)}
         >
-          <Archive size={16} />
-          查看内容
+          <Archive size={16} aria-hidden="true" />
+          {en ? 'View contents' : '查看内容'}
         </button>
         <button
-          className="mp-text"
+          className="md-btn-tonal"
           type="button"
           onClick={() => openModal(<ArchiveDialog files={[file]} extract />)}
         >
-          解压到…
+          <PackageOpen size={16} aria-hidden="true" />
+          {en ? 'Extract to…' : '解压到…'}
         </button>
       </div>
     );
@@ -366,7 +395,7 @@ export default function FileApps({ file }: FileProps) {
     return (
       <button className="mp-tonal" type="button" onClick={() => openModal(<Ebook file={file} />)}>
         <BookOpen size={16} />
-        阅读电子书
+        {en ? 'Read book' : '阅读电子书'}
       </button>
     );
   if (/\.obj$/i.test(file.name) && file.size <= 8 * 1024 * 1024)
@@ -377,7 +406,7 @@ export default function FileApps({ file }: FileProps) {
         onClick={() => openModal(<ModelViewer file={file} />)}
       >
         <Box size={16} />
-        预览 3D 模型
+        {en ? 'View 3D model' : '预览 3D 模型'}
       </button>
     );
   if (officeFile.test(file.name))

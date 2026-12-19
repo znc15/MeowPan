@@ -17,3 +17,19 @@
 .mp-book {
   padding-inline: 4px 12px;
 }
+.mp-archive-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.mp-archive-actions > button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 40px;
+  padding: 6px;
+  border-radius: var(--md-radius-ctrl-sm);
+  font-weight: 600;
+}
