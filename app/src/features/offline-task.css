@@ -1,0 +1,64 @@
+#modal-box:has(.mp-offline-form) .mp-popup {
+  max-height: calc(100dvh - 32px);
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.mp-offline-form {
+  min-height: 0;
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+.mp-offline-form:has(> [role='alert']) {
+  grid-template-rows: minmax(0, 1fr) auto auto;
+}
+.mp-offline-body {
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+  margin: -4px;
+}
+.mp-offline-tabs {
+  display: flex;
+  padding: 4px;
+  gap: 4px;
+  background: var(--md-surface-container-low);
+  border-radius: calc(var(--md-radius-inner) + 4px);
+}
+.mp-offline-tabs button,
+.mp-torrent {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  border-radius: var(--md-radius-inner);
+  font-size: 14px;
+  color: var(--md-on-surface-variant);
+}
+.mp-offline-tabs button {
+  flex: 1;
+  font-weight: 550;
+  min-height: 38px;
+  padding: 4px;
+}
+.mp-offline-tabs button:hover {
+  background: var(--md-surface-container-high);
+}
+.mp-offline-tabs button[aria-pressed='true'] {
+  color: var(--md-on-secondary-container);
+  background: var(--md-secondary-container);
+}
+.mp-torrent {
+  cursor: pointer;
+  padding: 16px 12px;
+  border: 0.5px dashed var(--md-outline);
+}
+.mp-torrent:hover,
+.mp-torrent:focus-within {
+  border-color: var(--md-primary);
+  color: var(--md-primary);
+}
+.mp-offline-body .mp-torrent input {
+  padding: 0;
+  width: 1px;
+  height: 1px;
+  min-height: 0;
+}

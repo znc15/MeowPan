@@ -1333,12 +1333,15 @@ export const api = {
     redeem: (code: string) => post<Catalog>(billingBase + '/redeem', { code }),
   },
   jobs: {
-    createOffline: (body: {
-      url: string;
-      parent_id?: string;
-      policy_id?: string;
-      filename?: string;
-    }) => post<JobDTO>('/api/v1/jobs/offline', body),
+    createOffline: (
+      body: ({ url: string } | { torrent_base64: string }) & {
+        parent_id?: string;
+        policy_id?: string;
+        filename?: string;
+        node_id?: string;
+        mode?: 'drive' | 'node';
+      },
+    ) => post<JobDTO>('/api/v1/jobs/offline', body),
     list(all = false) {
       return requestData<JobDTO[]>(`/api/v1/jobs${all ? '?all=true' : ''}`);
     },

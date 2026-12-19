@@ -3,6 +3,7 @@ import Spinner from '../ui/Spinner';
 import { useEffect, useState } from 'react';
 import { formatApiErrorMessage } from '../../lib/api';
 import { folderPageSize, folderPath, listChildFolders } from '../../lib/browse';
+import { useApp } from '../../lib/store';
 import { Icon } from '../ui/Icon';
 
 interface FolderPickerProps {
@@ -22,6 +23,7 @@ export default function FolderPicker({
   disabled,
   name,
 }: FolderPickerProps) {
+  const en = useApp().state.locale === 'en-US';
   const [request, setRequest] = useState({ parent: value, page: 1 });
   const [result, setResult] = useState<{
     request: typeof request;
@@ -45,12 +47,13 @@ export default function FolderPicker({
   const current = result?.request === request ? result : undefined;
   const page = current?.data?.page;
   const path = folderPath(value, page ?? null);
+  if (en) path[0].name = 'My files';
   const excluded = new Set(excludeIds);
   const blocked = path.some((p) => excluded.has(p.id));
   const options = current?.data?.data.filter((f) => !excluded.has(f.id)) ?? [];
   return (
     <fieldset
-      aria-label="选择目录"
+      aria-label={en ? 'Select folder' : '选择目录'}
       disabled={disabled}
       className="md-container-low min-w-0 rounded-xl p-2 text-[13px] md-text"
     >
@@ -89,12 +92,12 @@ export default function FolderPicker({
               className="shrink-0 underline"
               onClick={() => setRequest({ ...request })}
             >
-              重试
+              {en ? 'Retry' : '重试'}
             </button>
           </div>
         ) : blocked ? (
           <div role="alert" className="p-2 text-[12px] text-[var(--rx-red-11)]">
-            请选择其他目录
+            {en ? 'Select another folder' : '请选择其他目录'}
           </div>
         ) : options.length ? (
           options.map((f) => (
@@ -111,7 +114,9 @@ export default function FolderPicker({
             </button>
           ))
         ) : (
-          <p className="p-2 text-[12px] md-text-variant">没有可选的子目录</p>
+          <p className="p-2 text-[12px] md-text-variant">
+            {en ? 'No subfolders' : '没有可选的子目录'}
+          </p>
         )}
       </div>
       {page && (

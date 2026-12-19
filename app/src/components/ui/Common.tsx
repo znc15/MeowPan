@@ -89,14 +89,17 @@ export function CollectionError({ error, retry }: { error: string; retry: () => 
 }
 
 export function Popup({ title, children }: { title: string; children: ReactNode }) {
-  const { closeModal } = useApp();
+  const {
+    closeModal,
+    state: { locale },
+  } = useApp();
   return (
     <div className="mp-popup">
       <header className="mp-split">
         <h2>{title}</h2>
         <button
           className="md-btn-text rounded-full p-2"
-          aria-label="关闭"
+          aria-label={locale === 'en-US' ? 'Close' : '关闭'}
           type="button"
           onClick={closeModal}
         >
