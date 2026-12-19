@@ -88,28 +88,33 @@ func (s *Service) changeJob(r *http.Request, cancel bool) (any, error) {
 }
 
 type overview struct {
-	Users       int            `json:"total_users"`
-	Active      int            `json:"active_users"`
-	Disabled    int            `json:"disabled_users"`
-	Groups      int            `json:"total_groups"`
-	Policies    int            `json:"total_policies"`
-	Enabled     int            `json:"enabled_policies"`
-	Files       int            `json:"total_files"`
-	Folders     int            `json:"total_folders"`
-	Used        int64          `json:"used_bytes,string"`
-	Shares      int            `json:"active_shares"`
-	Trash       int            `json:"trash_count"`
-	Reclaimable int64          `json:"reclaimable_bytes,string"`
-	Jobs        map[string]int `json:"jobs"`
-	Audit       int            `json:"audit_events_24h"`
-	Free        *string        `json:"free_disk_bytes"`
-	Dialect     db.Dialect     `json:"database_dialect"`
-	UpdatedAt   string         `json:"updated_at"`
+	PendingReports         int            `json:"pending_reports"`
+	PendingAppeals         int            `json:"pending_appeals"`
+	ActiveAnnouncements    int            `json:"active_announcements"`
+	ScheduledAnnouncements int            `json:"scheduled_announcements"`
+	Users                  int            `json:"total_users"`
+	Active                 int            `json:"active_users"`
+	Disabled               int            `json:"disabled_users"`
+	Groups                 int            `json:"total_groups"`
+	Policies               int            `json:"total_policies"`
+	Enabled                int            `json:"enabled_policies"`
+	Files                  int            `json:"total_files"`
+	Folders                int            `json:"total_folders"`
+	Used                   int64          `json:"used_bytes,string"`
+	Shares                 int            `json:"active_shares"`
+	Trash                  int            `json:"trash_count"`
+	Reclaimable            int64          `json:"reclaimable_bytes,string"`
+	Jobs                   map[string]int `json:"jobs"`
+	Audit                  int            `json:"audit_events_24h"`
+	Free                   *string        `json:"free_disk_bytes"`
+	Dialect                db.Dialect     `json:"database_dialect"`
+	UpdatedAt              string         `json:"updated_at"`
 }
 
 func (s *Service) overview(r *http.Request) (any, error) {
 	ctx := r.Context()
 	now := time.Now().UTC()
+	announcementNow := now.Format(db.AnnouncementTimeLayout)
 	o := overview{Dialect: s.db.Dialect, UpdatedAt: now.Format(time.RFC3339Nano), Jobs: map[string]int{"queued": 0, "running": 0, "paused": 0, "succeeded": 0, "failed": 0, "canceled": 0}}
 	err := s.db.QueryRow(ctx, `SELECT
  (SELECT COUNT(*) FROM users),(SELECT COUNT(*) FROM users WHERE status='active'),(SELECT COUNT(*) FROM users WHERE status='disabled'),
@@ -120,8 +125,15 @@ func (s *Service) overview(r *http.Request) (any, error) {
  (SELECT COUNT(*) FROM nodes n WHERE `+trashRoots+`),
  (SELECT COALESCE(SUM(size_bytes),0) FROM nodes WHERE kind='file' AND deleted_at IS NOT NULL)
  + (SELECT COALESCE(SUM(h.size_bytes),0) FROM file_history h JOIN nodes n ON n.id=h.node_id WHERE n.deleted_at IS NOT NULL),
- (SELECT COUNT(*) FROM audit_logs WHERE occurred_at>=?)`, o.UpdatedAt, now.Add(-24*time.Hour).Format(time.RFC3339Nano)).Scan(
-		&o.Users, &o.Active, &o.Disabled, &o.Groups, &o.Policies, &o.Enabled, &o.Files, &o.Folders, &o.Used, &o.Shares, &o.Trash, &o.Reclaimable, &o.Audit)
+ (SELECT COUNT(*) FROM audit_logs WHERE occurred_at>=?),
+ (SELECT COUNT(*) FROM abuse_reports WHERE status='pending'),
+ (SELECT COUNT(*) FROM report_appeals WHERE status='pending'),
+ (SELECT COUNT(*) FROM announcements WHERE status='published' AND (starts_at IS NULL OR starts_at<=?) AND (ends_at IS NULL OR ends_at>?)),
+ (SELECT COUNT(*) FROM announcements WHERE status='published' AND starts_at>?)`,
+		o.UpdatedAt, now.Add(-24*time.Hour).Format(time.RFC3339Nano),
+		announcementNow, announcementNow, announcementNow).Scan(
+		&o.Users, &o.Active, &o.Disabled, &o.Groups, &o.Policies, &o.Enabled, &o.Files, &o.Folders, &o.Used, &o.Shares, &o.Trash, &o.Reclaimable, &o.Audit,
+		&o.PendingReports, &o.PendingAppeals, &o.ActiveAnnouncements, &o.ScheduledAnnouncements)
 	if err != nil {
 		return nil, err
 	}

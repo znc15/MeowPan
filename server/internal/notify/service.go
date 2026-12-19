@@ -61,11 +61,14 @@ type event struct {
 	Type     string  `json:"type"`
 	Title    string  `json:"title"`
 	Detail   string  `json:"detail"`
+	ReportID string  `json:"report_id,omitempty"`
 	Occurred string  `json:"occurred_at"`
 	Read     *string `json:"read_at"`
 }
 
 var titles = map[string]string{
+	"report.reviewed":      "分享处理结果",
+	"appeal.reviewed":      "申诉处理结果",
 	"file.uploaded":        "文件上传完成",
 	"offline.succeeded":    "离线下载完成",
 	"offline.failed":       "离线下载失败",
@@ -101,7 +104,9 @@ func (s *Service) list(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, apiErr)
 		return
 	}
-	stmt := "SELECT seq,event_type,detail,occurred_at,read_at FROM notify_events WHERE user_id=?"
+	stmt := `SELECT seq,event_type,detail,occurred_at,read_at,
+		CASE WHEN event_type IN ('report.reviewed','appeal.reviewed') THEN resource_id ELSE '' END
+		FROM notify_events WHERE user_id=?`
 	args := []any{uid}
 	if before > 0 {
 		stmt += " AND seq<?"
@@ -122,7 +127,7 @@ func (s *Service) list(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		var e event
-		if err = rows.Scan(&e.Seq, &e.Type, &e.Detail, &e.Occurred, &e.Read); err != nil {
+		if err = rows.Scan(&e.Seq, &e.Type, &e.Detail, &e.Occurred, &e.Read, &e.ReportID); err != nil {
 			httpwrap.WriteError(w, r, nil)
 			return
 		}
@@ -138,9 +143,21 @@ func (s *Service) list(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) unread(r *http.Request) (any, error) {
 	ctx := r.Context()
+	uid := domain.PrincipalFromContext(ctx).UserID
 	var count int
-	err := s.db.QueryRow(ctx, "SELECT COUNT(*) FROM notify_events WHERE user_id=? AND read_at IS NULL", domain.PrincipalFromContext(ctx).UserID).Scan(&count)
-	return map[string]int{"unread": count}, err
+	if err := s.db.QueryRow(ctx, "SELECT COUNT(*) FROM notify_events WHERE user_id=? AND read_at IS NULL", uid).Scan(&count); err != nil {
+		return nil, err
+	}
+	result := map[string]any{"unread": count}
+	if r.URL.Query().Get("announcements") == "1" {
+		summary, err := db.AnnouncementSummary(ctx, s.db, uid)
+		if err != nil {
+			return nil, err
+		}
+		result["announcements"] = summary
+		result["server_time"] = domain.NowUTC()
+	}
+	return result, nil
 }
 
 func (s *Service) markRead(r *http.Request) (any, error) {

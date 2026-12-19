@@ -120,6 +120,48 @@ func (f *fixture) dispatchOne() {
 	}
 }
 
+func TestInboxAnnouncementsAndReportLinks(t *testing.T) {
+	f := setup(t)
+	f.exec(`INSERT INTO announcements(id,title,content,status,group_ids_json,popup,created_at,updated_at) VALUES
+	('notice','维护','仅成员可见','published','["grp-user"]',1,'2026-01-01','2026-01-01'),
+	('private','内部','admin-only','published','["grp-admin"]',1,'2026-01-01','2026-01-01')`)
+	f.exec(`INSERT INTO notify_events(user_id,event_key,event_type,resource_id,detail,occurred_at)
+		VALUES('alice','a','report.reviewed','report-1','revoked',?),
+		('alice','b','appeal.reviewed','report-1','accepted',?),
+		('bob','c','file.uploaded','private-id','example.txt',?)`, domain.NowUTC(), domain.NowUTC(), domain.NowUTC())
+	if s := f.call(f.alice, "GET", "/unread", "", 200); strings.Contains(s, "announcements") || !strings.Contains(s, `"unread":2`) {
+		t.Fatal("unread count must remain inbox-only")
+	}
+	var response struct {
+		Data struct {
+			Unread        int
+			Announcements db.AnnouncementSummaryDTO
+			ServerTime    string `json:"server_time"`
+		}
+	}
+	raw := f.call(f.alice, "GET", "/unread?announcements=1", "", 200)
+	if err := json.Unmarshal([]byte(raw), &response); err != nil {
+		t.Fatal(err)
+	}
+	v := response.Data
+	if v.Unread != 2 || v.Announcements.Unread != 1 || v.Announcements.Popup == nil || v.Announcements.Popup.ID != "notice" || v.ServerTime == "" || strings.Contains(raw, "admin-only") {
+		t.Fatal("announcement scope or count")
+	}
+	raw = f.call(f.alice, "GET", "", "", 200)
+	if strings.Count(raw, `"report_id":"report-1"`) != 2 || !strings.Contains(raw, "申诉处理结果") || !strings.Contains(raw, "分享处理结果") {
+		t.Fatal("missing decision links")
+	}
+	raw = f.call(f.bob, "GET", "", "", 200)
+	if strings.Contains(raw, "report_id") || strings.Contains(raw, "private-id") {
+		t.Fatal("unexpected notification resource")
+	}
+	f.call(f.alice, "PUT", "/read", `{"through":"2"}`, 204)
+	raw = f.call(f.alice, "GET", "/unread?announcements=1", "", 200)
+	if err := json.Unmarshal([]byte(raw), &response); err != nil || response.Data.Unread != 0 || response.Data.Announcements.Unread != 1 {
+		t.Fatal("marking inbox read must not mark announcements")
+	}
+}
+
 func TestInboxAuthorizationAndStableReadBoundary(t *testing.T) {
 	f := setup(t)
 	f.call(session{}, "GET", "", "", 401)

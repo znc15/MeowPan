@@ -59,6 +59,14 @@ func TestAllRoutesEnforceSessionRoleAndCSRF(t *testing.T) {
 	NewService(e.db, e.cfg, a, e.registry, nil).RegisterRoutes(mux)
 	routes := []string{
 		"GET overview",
+		"GET reports",
+		"PATCH reports/sample",
+		"PATCH reports/sample/appeal",
+		"GET announcements",
+		"GET announcements/sample",
+		"POST announcements",
+		"PATCH announcements/sample",
+		"DELETE announcements/sample",
 		"GET billing/orders",
 		"PATCH billing/orders/sample",
 		"GET billing/plans",
@@ -154,6 +162,26 @@ func TestAllRoutesEnforceSessionRoleAndCSRF(t *testing.T) {
 				t.Fatalf("%s as %q: got %d want %d", route, role, w.Code, want)
 			}
 		}
+	}
+}
+
+func TestOverviewModerationAndPublicationCounts(t *testing.T) {
+	e := newAdminEnv(t)
+	e.exec(`INSERT INTO abuse_reports(id,share_id,owner_id,target,reason,description,status,created_at) VALUES
+	('one','s','owner','share','other','a','pending','2026-01-01'),
+	('two','s2','owner','share','other','b','resolved','2026-01-01'),
+	('three','s3','owner','share','other','c','revoked','2026-01-01')`)
+	e.exec(`INSERT INTO report_appeals(report_id,status,reason,created_at) VALUES
+	('two','pending','text','2026-01-01'),('three','accepted','text','2026-01-01')`)
+	e.exec(`INSERT INTO announcements(id,title,content,status,starts_at,ends_at,created_at,updated_at) VALUES
+	('active','a','a','published',NULL,NULL,'',''),
+	('draft','b','b','draft',NULL,NULL,'',''),
+	('expired','c','c','published',NULL,'2001-10-15T10:00:00Z','',''),
+	('scheduled','d','d','published','2090-01-01T00:00:00Z',NULL,'','')`)
+	var o overview
+	e.call("GET", "overview", "", 200, &o)
+	if o.ActiveAnnouncements != 1 || o.ScheduledAnnouncements != 1 || o.PendingReports != 1 || o.PendingAppeals != 1 {
+		t.Fatalf("published=%d scheduled=%d reports=%d appeals=%d", o.ActiveAnnouncements, o.ScheduledAnnouncements, o.PendingReports, o.PendingAppeals)
 	}
 }
 
