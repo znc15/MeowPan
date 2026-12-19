@@ -11,7 +11,7 @@
 
 | 方法和相对路径 | 查询或 JSON 请求 | 响应 |
 | --- | --- | --- |
-| GET /overview | 无 | Overview：用户、组、策略、文件、目录、分享、回收站、详细任务状态、24h 审计数、可用磁盘字节与数据库方言 |
+| GET /overview | 无 | Overview：用户、组、策略、文件、目录、分享、回收站、待处理举报和申诉数、展示中和待发布公告数、详细任务状态、24h 审计数、可用磁盘字节与数据库方言 |
 | GET /users | q、role、status、group_id、sort、order、page、limit | `Page<AdminUser>` |
 | POST /users | email、name、password 必填；可传 bio、role、status、group_id、quota_limit_bytes | 201 AdminUser |
 | PATCH /users/{id} | 上述字段中除 password 外的变更项 | AdminUser |
@@ -66,15 +66,25 @@ Group 可写字段：`name, default_policy_id, policy_ids, balance_weights, bala
 | POST /jobs/{id}/retry | 无，允许 failed、paused、canceled | AdminJob |
 | POST /jobs/{id}/cancel | 无，允许 queued、running、paused | AdminJob |
 | GET /audit-logs | since（默认 1h）、service、storage_backend、level、request_id、cursor、limit（默认 50） | `{data: AuditEvent[], page: {has_more, next_cursor}, request_id}` |
-| GET /reports | q、status、target、page、limit | 举报及处理记录 |
-| PATCH /reports/{id} | status 为 resolved、dismissed 或 revoked，附 resolution | revoked 同时撤销关联分享 |
+| GET /announcements | q、status、page、limit | `Page<AdminAnnouncement>`，含当前版本的 read_count |
+| POST /announcements | title、content 必填，按需传 group_ids、starts_at、ends_at、pinned、popup、status | 201，AdminAnnouncement |
+| GET /announcements/{id} | 无 | AdminAnnouncement |
+| PATCH /announcements/{id} | revision 及改动字段 | AdminAnnouncement，版本冲突返回 409 |
+| DELETE /announcements/{id} | 查询参数 revision | 204，删除公告与阅读记录 |
+| GET /reports | q、status、target、appeal_status、page、limit | 举报及处理记录，含申诉和处理人 |
+| PATCH /reports/{id} | status 为 resolved、dismissed 或 revoked，附内部记录 resolution，可另填 owner_message 给分享者 | revoked 同时撤销关联分享；dismissed 清空对外结论 |
+| PATCH /reports/{id}/appeal | status 为 accepted 或 rejected，result 填写分享者可见的处理结果 | 返回单号和申诉状态，保留原分享状态 |
 | GET /audit-archives | page、limit | 归档批次及事件数 |
 | POST /audit-archives | `{"before_date":"2026-12-01"}` | 归档所选 UTC 日期零点之前的未归档事件 |
 | GET /audit-archives/{id} | 无 | NDJSON 下载 |
 | DELETE /audit-archives/{id} | 无 | 204，永久删除该批次及所含事件 |
 | GET /metrics | 无 | Metrics：latency_p95_ms、error_rate、total_requests、oldest_queued_wait_seconds、policies、free_disk_bytes、updated_at |
 
-站点设置包括名称、副标题、公告、注册默认组、上传与回收站限制、分享、离线下载、计费和下载开关。`site_announcement` 更新后按版本展示，用户确认后通过 `/api/v1/announcement/read` 记录已读。
+在“公告管理”发布定向公告：`group_ids` 为空数组时面向所有组。`status` 默认为 draft，改成 published 后按开始和结束时间展示，改成 withdrawn 可提前撤下。`state` 将已发布公告分为 scheduled、active、expired，可用于查询。保存实际变更时版本递增，阅读人数按新版本统计。
+
+概览的 `pending_reports`、`pending_appeals` 分别对应 `/reports?status=pending` 和 `/reports?appeal_status=pending`；`active_announcements`、`scheduled_announcements` 按公告条数统计。提交申诉结果后，分享者从站内通知进入对应记录。
+
+站点设置包括名称、副标题、全站登录提示、注册默认组、上传与回收站限制、分享、离线下载、计费和下载开关。`site_announcement` 更新后按版本展示，用户确认后通过 `/api/v1/announcement/read` 记录已读。
 
 - 登录服务：`GET /settings/oauth-login`，`PATCH /settings/oauth-login/{provider_key}`。`GET/PUT /settings/registration-domains` 配置注册域名和发件服务。前台按 `oauth_providers[].enabled` 展示入口。
 - 下载节点：`GET/POST /offline-nodes`，`PUT/DELETE /offline-nodes/{id}`，`POST /offline-nodes/{id}/probe`。

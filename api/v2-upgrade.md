@@ -84,6 +84,9 @@
 
 - `POST /shares` 可传 `expires_at` 指定带时区的 RFC 3339 到期时间，或传 `expires_in_days` 指定天数（0 表示永久有效）。两项都省略时默认 7 天。
 - `GET/PUT /shares/{id}/access` 读取或更新 `auth_version,public_read,price_cents,rules`。`GET /shares/incoming` 返回授权项目和组默认分享；`/share-submissions` 供所有者检查及处理匿名投稿。目录直链以 `/d/{token}/` 为前缀，按路径段编码，默认 7 天有效。
-- 登录后读取 `GET /announcement`，确认后 `POST /announcement/read` 传回该次 `revision`。收件箱及订阅、邮件验证和 Webhook 配置使用 `/notifications` 下的接口。
+- 全站登录提示使用 `GET /announcement`，确认后 `POST /announcement/read` 传回该次 `revision`。收件箱及订阅、邮件验证和 Webhook 配置使用 `/notifications` 下的接口。
+- 通知中心使用 `GET /notifications/unread?announcements=1`。`unread` 仍为收件箱未读数；`announcements` 单独返回未读数、优先级最高的未读弹窗和 `next_change_at`。客户端以 `server_time` 为基准，在下次生效或到期时刷新。
+- `GET /announcements?page=1&limit=10` 只返回当前组已生效的公告。确认时向 `POST /announcements/{id}/read` 提交整数 `revision`，重复确认保留首次阅读时间。公告变更或失效时返回 409，刷新后查看最新内容。
 - `POST /public/reports` 传 `share_id,target,reason,description`，凭返回的单号查询 `GET /public/reports/{id}`。网页查询地址为 `/reports/{id}`，可在原分享撤销后查看状态和时间。管理员在 `/admin/reports` 处理。
+- 分享者在“我的分享 → 处理记录”通过 `GET /reports` 查看本人的 resolved、revoked 记录，`?id=` 精确定位单号。每单可向 `POST /reports/{id}/appeal` 提交一次 `{"reason":"已补充授权证明"}`。分享者只看到单独填写的结论和自己的申诉；举报原文和内部意见仅供后台查看。处理结果只发站内通知。申诉通过后，已撤销的链接仍不可访问。
 - `GET /desktop/windows` 提供 Windows 客户端，入口由 `features.windows_sync_available` 控制。同步与按需取回见 [Windows 客户端](../desktop/README.md)。

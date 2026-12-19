@@ -3268,14 +3268,65 @@ paths:
                           created_at: { type: string, format: date-time }
                           reviewed_at: { type: [string, 'null'], format: date-time }
         '404': { $ref: '#/components/responses/ErrorResponse' }
+  /reports:
+    get:
+      operationId: listReportDecisions
+      tags: [Shares]
+      summary: 分享者查看本人的处理记录
+      security: [{ sessionCookie: [] }, { bearerAuth: [] }]
+      parameters:
+        - { in: query, name: id, schema: { type: string }, description: 精确匹配单号 }
+        - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+        - {
+            in: query,
+            name: limit,
+            schema: { type: integer, minimum: 1, maximum: 100, default: 20 },
+          }
+      responses:
+        '200':
+          description: 已处理或已撤销，按处理时间倒序
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/ReportDecisionPage' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+  /reports/{id}/appeal:
+    post:
+      operationId: submitReportAppeal
+      tags: [Shares]
+      summary: 对本人已处理或已撤销的分享记录提交一次申诉
+      security: [{ sessionCookie: [], csrfToken: [] }, { bearerAuth: [] }]
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, minLength: 1, maxLength: 1000 }
+      responses:
+        '201':
+          description: 返回举报单号 id 和 pending 状态
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '404': { $ref: '#/components/responses/ErrorResponse' }
+        '409': { $ref: '#/components/responses/ErrorResponse' }
   /admin/reports:
     get:
       operationId: adminListReports
       tags: [Admin]
-      summary: 分页查询举报及处理意见
+      summary: 分页查询举报、处理意见及申诉
       security: [{ sessionCookie: [] }, { bearerAuth: [] }]
       parameters:
         - { in: query, name: status, schema: { enum: [pending, resolved, dismissed, revoked] } }
+        - { in: query, name: appeal_status, schema: { enum: [pending, accepted, rejected] } }
         - { in: query, name: target, schema: { enum: [share, user] } }
         - { in: query, name: q, schema: { type: string } }
         - { in: query, name: page, schema: { type: integer, minimum: 1 } }
@@ -3283,7 +3334,7 @@ paths:
       responses:
         '200':
           {
-            description: data.items 含单号、对象、分享及用户 ID、文件名、原因、说明、状态、处理人和时间,
+            description: data.items 含单号、对象、分享及用户 ID、文件名、原因、说明、状态、处理人、时间、owner_message、appeal（含申诉处理人 reviewer_id）,
           }
   /admin/reports/{id}:
     patch:
@@ -3302,9 +3353,35 @@ paths:
               required: [status, resolution]
               properties:
                 status: { enum: [resolved, dismissed, revoked] }
-                resolution: { type: string, minLength: 1, maxLength: 1000 }
+                resolution:
+                  { type: string, minLength: 1, maxLength: 1000, description: 管理员内部处理记录 }
+                owner_message:
+                  { type: string, maxLength: 1000, description: 给分享者的结论，dismissed 时清空 }
       responses:
         '200': { description: 返回 id 和新状态 status }
+        '409': { $ref: '#/components/responses/ErrorResponse' }
+  /admin/reports/{id}/appeal:
+    patch:
+      operationId: adminReviewAppeal
+      tags: [Admin]
+      summary: 处理待办申诉，保留原分享的撤销状态
+      security: [{ sessionCookie: [], csrfToken: [] }, { bearerAuth: [] }]
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status, result]
+              properties:
+                status: { enum: [accepted, rejected] }
+                result: { type: string, minLength: 1, maxLength: 1000, description: 分享者可见 }
+      responses:
+        '200':
+          description: 返回举报单号 id 和新的申诉状态 status
+        '400': { $ref: '#/components/responses/ErrorResponse' }
         '409': { $ref: '#/components/responses/ErrorResponse' }
   /admin/audit-archives:
     get:
@@ -3357,6 +3434,177 @@ paths:
         - { in: path, name: id, required: true, schema: { type: string } }
       responses:
         '204': { description: 已删除 }
+  /announcements:
+    get:
+      operationId: listAnnouncements
+      tags: [Auth]
+      summary: 当前用户组生效中的公告
+      security: [{ sessionCookie: [] }, { bearerAuth: [] }]
+      parameters:
+        - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+        - {
+            in: query,
+            name: limit,
+            schema: { type: integer, minimum: 1, maximum: 100, default: 10 },
+          }
+      responses:
+        '200':
+          description: 置顶优先，其次按更新时间倒序
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/AnnouncementPage' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+  /announcements/{id}/read:
+    post:
+      operationId: markScheduledAnnouncementRead
+      tags: [Auth]
+      summary: 标记当前可见的公告版本为已读
+      security: [{ sessionCookie: [], csrfToken: [] }, { bearerAuth: [] }]
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [revision]
+              properties:
+                revision: { type: integer, minimum: 1 }
+      responses:
+        '204':
+          description: 保留首次已读时间
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '409': { $ref: '#/components/responses/ErrorResponse' }
+  /admin/announcements:
+    get:
+      operationId: adminListAnnouncements
+      tags: [Admin]
+      summary: 按标题、正文或状态查询公告
+      security: [{ sessionCookie: [] }, { bearerAuth: [] }]
+      parameters:
+        - { in: query, name: q, schema: { type: string } }
+        - {
+            in: query,
+            name: status,
+            schema: { enum: [draft, published, withdrawn, scheduled, active, expired] },
+          }
+        - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+        - {
+            in: query,
+            name: limit,
+            schema: { type: integer, minimum: 1, maximum: 100, default: 20 },
+          }
+      responses:
+        '200':
+          description: 全部公告及各自的当前版本阅读人数
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/AdminAnnouncementPage' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+    post:
+      operationId: adminCreateAnnouncement
+      tags: [Admin]
+      summary: 新建公告，默认保存为草稿
+      security: [{ sessionCookie: [], csrfToken: [] }, { bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/AnnouncementInput'
+                - type: object
+                  required: [title, content]
+      responses:
+        '201':
+          description: 返回创建的公告
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/AdminAnnouncement' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+  /admin/announcements/{id}:
+    get:
+      operationId: adminGetAnnouncement
+      tags: [Admin]
+      summary: 查看公告详情
+      security: [{ sessionCookie: [] }, { bearerAuth: [] }]
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 返回当前版本
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/AdminAnnouncement' }
+        '404': { $ref: '#/components/responses/ErrorResponse' }
+    patch:
+      operationId: adminUpdateAnnouncement
+      tags: [Admin]
+      summary: 编辑、发布或撤下公告
+      security: [{ sessionCookie: [], csrfToken: [] }, { bearerAuth: [] }]
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/AnnouncementInput'
+                - type: object
+                  required: [revision]
+                  properties:
+                    revision: { type: integer, minimum: 1 }
+      responses:
+        '200':
+          description: 保存有变化时递增版本并重新统计已读
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/AdminAnnouncement' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '409': { $ref: '#/components/responses/ErrorResponse' }
+    delete:
+      operationId: adminDeleteAnnouncement
+      tags: [Admin]
+      summary: 删除指定版本的公告及其已读记录
+      security: [{ sessionCookie: [], csrfToken: [] }, { bearerAuth: [] }]
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+        - { in: query, name: revision, required: true, schema: { type: integer, minimum: 1 } }
+      responses:
+        '204':
+          description: 已删除
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '409': { $ref: '#/components/responses/ErrorResponse' }
   /announcement:
     get:
       operationId: unreadAnnouncement
@@ -5009,12 +5257,15 @@ paths:
                                   token.create,
                                   email.failed,
                                   webhook.failed,
+                                  report.reviewed,
+                                  appeal.reviewed,
                                 ]
                             title: { type: string }
+                            report_id: { type: string, description: 仅分享处理结果和申诉通知返回 }
                             detail:
                               {
                                 type: string,
-                                description: 上传文件名、会员到期时间、失败提示或空字符串,
+                                description: 上传文件名、会员到期时间、失败提示、处理结果（resolved、revoked、accepted、rejected）或空字符串,
                               }
                             occurred_at: { type: string, format: date-time }
                             read_at: { type: [string, 'null'], format: date-time }
@@ -5031,11 +5282,18 @@ paths:
       operationId: getUnreadNotificationCount
       tags: [Auth]
       summary: 读取本人的未读通知数
+      parameters:
+        - {
+            in: query,
+            name: announcements,
+            schema: { enum: ['1'] },
+            description: 附带公告摘要和服务器时间,
+          }
       security:
         - sessionCookie: []
       responses:
         '200':
-          description: 未读总数
+          description: unread 仅计算收件箱，公告独立计数
           content:
             application/json:
               schema:
@@ -5048,6 +5306,17 @@ paths:
                         required: [unread]
                         properties:
                           unread: { type: integer, minimum: 0 }
+                          server_time: { type: string, format: date-time }
+                          announcements:
+                            type: object
+                            required: [unread, next_change_at, popup]
+                            properties:
+                              unread: { type: integer, minimum: 0 }
+                              next_change_at: { type: [string, 'null'], format: date-time }
+                              popup:
+                                oneOf:
+                                  - $ref: '#/components/schemas/Bulletin'
+                                  - type: 'null'
         '401':
           $ref: '#/components/responses/ErrorResponse'
         '403':
@@ -8690,6 +8959,106 @@ components:
         succeeded: { type: integer }
         failed: { type: integer }
         canceled: { type: integer }
+    AnnouncementFields:
+      type: object
+      properties:
+        title: { type: string, minLength: 1, maxLength: 120, description: 单行纯文本 }
+        content: { type: string, minLength: 1, maxLength: 10000, description: 纯文本 }
+        pinned: { type: boolean }
+        popup: { type: boolean }
+        starts_at:
+          {
+            type: [string, 'null'],
+            format: date-time,
+            description: 含开始时刻，null 表示发布后立即生效,
+          }
+        ends_at:
+          {
+            type: [string, 'null'],
+            format: date-time,
+            description: 不含结束时刻，null 表示无截止时间,
+          }
+    AnnouncementInput:
+      allOf:
+        - $ref: '#/components/schemas/AnnouncementFields'
+        - type: object
+          properties:
+            group_ids: { type: array, items: { type: string }, description: 空数组表示全部用户组 }
+            status: { enum: [draft, published, withdrawn] }
+    AnnouncementRecord:
+      type: object
+      required:
+        [id, title, content, pinned, popup, revision, starts_at, ends_at, created_at, updated_at]
+      properties:
+        id: { type: string }
+        revision: { type: integer, minimum: 1 }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    Bulletin:
+      allOf:
+        - $ref: '#/components/schemas/AnnouncementFields'
+        - $ref: '#/components/schemas/AnnouncementRecord'
+        - type: object
+          required: [read_at]
+          properties:
+            read_at: { type: [string, 'null'], format: date-time }
+    AdminAnnouncement:
+      allOf:
+        - $ref: '#/components/schemas/AnnouncementInput'
+        - $ref: '#/components/schemas/AnnouncementRecord'
+        - type: object
+          required: [group_ids, status, state, read_count]
+          properties:
+            state: { enum: [draft, scheduled, active, expired, withdrawn] }
+            read_count: { type: integer, minimum: 0 }
+    ReportDecision:
+      type: object
+      required: [id, target, file_name, status, owner_message, reviewed_at, appeal]
+      properties:
+        id: { type: string }
+        target: { enum: [share, user] }
+        file_name: { type: string, description: 仅显示本人拥有的文件名 }
+        status: { enum: [resolved, revoked] }
+        owner_message: { type: string }
+        reviewed_at: { type: [string, 'null'], format: date-time }
+        appeal:
+          type: [object, 'null']
+          required: [status, reason, result, created_at, reviewed_at]
+          properties:
+            status: { enum: [pending, accepted, rejected] }
+            reason: { type: string }
+            result: { type: string }
+            created_at: { type: string, format: date-time }
+            reviewed_at: { type: [string, 'null'], format: date-time }
+    AnnouncementPage:
+      type: object
+      required: [items, total, page, limit, total_pages, unread, next_change_at]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/Bulletin' } }
+        total: { type: integer }
+        page: { type: integer }
+        limit: { type: integer }
+        total_pages: { type: integer }
+        unread: { type: integer, minimum: 0 }
+        next_change_at: { type: [string, 'null'], format: date-time }
+    AdminAnnouncementPage:
+      type: object
+      required: [items, total, page, limit, total_pages]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/AdminAnnouncement' } }
+        total: { type: integer }
+        page: { type: integer }
+        limit: { type: integer }
+        total_pages: { type: integer }
+    ReportDecisionPage:
+      type: object
+      required: [items, total, page, limit, total_pages]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/ReportDecision' } }
+        total: { type: integer }
+        page: { type: integer }
+        limit: { type: integer }
+        total_pages: { type: integer }
     Overview:
       type: object
       description: 文件、目录和 used_bytes 按未删除节点统计，回收站根项目与可回收逻辑字节单列。
@@ -8705,6 +9074,10 @@ components:
           total_folders,
           used_bytes,
           active_shares,
+          pending_reports,
+          pending_appeals,
+          active_announcements,
+          scheduled_announcements,
           trash_count,
           reclaimable_bytes,
           jobs,
@@ -8724,6 +9097,10 @@ components:
         total_folders: { type: integer }
         used_bytes: { type: string, pattern: '^[0-9]+$' }
         active_shares: { type: integer }
+        pending_reports: { type: integer, minimum: 0 }
+        pending_appeals: { type: integer, minimum: 0 }
+        active_announcements: { type: integer, minimum: 0 }
+        scheduled_announcements: { type: integer, minimum: 0 }
         trash_count: { type: integer }
         reclaimable_bytes: { type: string, pattern: '^[0-9]+$' }
         jobs: { $ref: '#/components/schemas/JobCounts' }
