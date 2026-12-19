@@ -75,21 +75,21 @@ type rowScanner interface {
 	Scan(dest ...any) error
 }
 
-func scanNode(sc rowScanner) (*domain.NodeDTO, string, error) {
+func scanNode(sc rowScanner, extra ...any) (*domain.NodeDTO, string, error) {
 	var n domain.NodeDTO
 	var tagsJSON, metaJSON string
 	var starred, locked int
 	var deletedAt, purgeAt sql.NullString
 	var originalParentID string
 	var size int64
-	err := sc.Scan(
+	columns := []any{
 		&n.ID, &n.ParentID, &n.DisplayName, &n.Kind, &n.FileType, &n.MediaKind,
 		&n.Version, &n.PolicyID, &n.PolicyName,
 		&size, &n.SHA256, &n.ETag, &n.MimeType, &tagsJSON, &metaJSON,
 		&starred, &locked, &n.FolderColor, &n.FolderEmoji, &originalParentID,
 		&deletedAt, &purgeAt, &n.CreatedAt, &n.UpdatedAt,
-	)
-	if err != nil {
+	}
+	if err := sc.Scan(append(columns, extra...)...); err != nil {
 		return nil, "", err
 	}
 	n.SizeBytes = domain.FormatBytesString(size)

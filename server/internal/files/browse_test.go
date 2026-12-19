@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/meowpan/server/internal/domain"
@@ -81,6 +82,59 @@ func TestBrowseLargeDirectory(t *testing.T) {
 	back := browseAsOwner(t, h, query+"&cursor="+*last.Page.Cursor)
 	if len(back.Data) != 50 || back.Page.Offset != 9900 || back.Page.HasMore {
 		t.Fatal(back.Page)
+	}
+}
+
+func TestBrowsePageOrderAndLocation(t *testing.T) {
+	h := newFilesHarness(t)
+	// All timestamps tie. The penultimate page spans folders and files,
+	// and the last page has a single row.
+	_, err := h.db.Exec(t.Context(), `WITH items(id, name, kind, size) AS (VALUES
+		('a','item-A','file',20), ('b','item-a','file',20), ('c','item-b','file',10),
+		('d','item-D','folder',0), ('e','item-E','folder',0), ('f','item-F','folder',0),
+		('g','item-G','folder',0), ('h','item-H','folder',0), ('i','item-I','folder',0),
+		('j','item-J','folder',0)
+	) INSERT INTO nodes(id, space_id, owner_id, display_name, normalized_name, kind, size_bytes,
+		policy_id, tags_json, created_at, updated_at)
+	SELECT id, 'space-a', 'usr-a', name, name, kind, size, 'pol-local', '["team"]', ?, ? FROM items`,
+		domain.NowUTC(), domain.NowUTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(query, ids string, offset int) browsePage {
+		t.Helper()
+		r := browseAsOwner(t, h, query)
+		var got strings.Builder
+		for _, n := range r.Data {
+			got.WriteString(n.ID)
+		}
+		p := r.Page
+		if got.String() != ids || *p.Total != 10 || p.Offset != offset || p.HasMore != (offset < 9) ||
+			(p.NextCursor != nil) != p.HasMore || (p.Previous != nil) != (offset > 0) {
+			t.Fatalf("%s: ids=%s page=%+v", query, got.String(), p)
+		}
+		return p
+	}
+	for _, tc := range []struct{ query, penultimate, last string }{
+		{"sort_by=updated_at", "dcb", "a"},
+		{"sort_by=name&sort_dir=asc", "jab", "c"},
+		{"sort_by=size&sort_dir=asc", "jca", "b"},
+		{"sort_by=recent&sort_dir=asc", "ghi", "j"},
+		{"sort_by=name&sort_dir=asc&q=item", "jab", "c"},
+		{"sort_by=size&tag=team", "dba", "c"},
+	} {
+		base := "limit=3&" + tc.query
+		page := check(base+"&page=3", tc.penultimate, 6)
+		check(base+"&cursor="+*page.NextCursor, tc.last, 9)
+		check(base+"&page=999", tc.last, 9)
+		check(base+"&locate_id="+tc.penultimate[1:2], tc.penultimate, 6)
+	}
+	empty := browseAsOwner(t, h, "q=absent&page=999")
+	if *empty.Page.Total != 0 || empty.Page.Offset != 0 || empty.Page.Previous != nil || empty.Page.HasMore {
+		t.Fatal(empty.Page)
+	}
+	if r := h.do("GET", "/api/v1/browse?tag=absent&locate_id=a", "usr-a", ""); r.Status != http.StatusNotFound {
+		t.Fatalf("located filtered node: %d", r.Status)
 	}
 }
 

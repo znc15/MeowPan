@@ -36,6 +36,38 @@ func browseError(message string) *domain.APIError {
 	return statusErr(http.StatusInternalServerError, domain.CodeInternalError, message, true)
 }
 
+func listSortColumn(sortBy string) string {
+	switch sortBy {
+	case "name":
+		return "n.display_name"
+	case "size":
+		return "n.size_bytes"
+	default:
+		return "n.updated_at"
+	}
+}
+
+// A reverse read must invert the folder group and the ID tie-breaker too.
+func listOrder(sortBy, sortDir string, reverse bool) string {
+	dir := " DESC"
+	if (sortDir == "asc") != reverse {
+		dir = " ASC"
+	}
+	field := listSortColumn(sortBy)
+	if sortBy == "name" {
+		field = "LOWER(" + field + ")"
+	}
+	order := field + dir + ", n.id" + dir
+	if sortBy == "recent" {
+		return order
+	}
+	folders := " ASC"
+	if reverse {
+		folders = " DESC"
+	}
+	return "CASE WHEN n.kind = 'folder' THEN 0 ELSE 1 END" + folders + ", " + order
+}
+
 // Both dialects expose decoded JSON values so names like "a_b" and tags
 // containing quotes or ampersands retain their literal meaning.
 func (s *Service) browseValues() (tags, meta string) {
@@ -64,7 +96,7 @@ func (s *Service) browseFilters(q url.Values, search, tag, typ, media string) ([
 		args = append(args, normalized)
 	}
 	if tag != "" {
-		where = append(where, "EXISTS (SELECT 1 FROM "+tags+" WHERE t.value = ?)")
+		where = append(where, "n.tags_json <> '[]' AND EXISTS (SELECT 1 FROM "+tags+" WHERE t.value = ?)")
 		args = append(args, tag)
 	}
 	if q.Get("category") != "" || (typ != "" && typ != "folder") || q.Get("doc_type") != "" {

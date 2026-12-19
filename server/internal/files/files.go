@@ -172,72 +172,99 @@ func (s *Service) handleListFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var total int64
-	if err := s.database.QueryRow(r.Context(), `SELECT COUNT(*) FROM nodes n WHERE `+whereSQL, args...).Scan(&total); err != nil {
-		httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "统计文件数量失败", true))
-		return
-	}
-
-	dirSQL := "DESC"
-	if sortDir == "asc" {
-		dirSQL = "ASC"
-	}
-	var sortExpr string
-	switch sortBy {
-	case "name":
-		sortExpr = "LOWER(n.display_name) " + dirSQL
-	case "size":
-		sortExpr = "n.size_bytes " + dirSQL
-	default:
-		sortExpr = "n.updated_at " + dirSQL
-	}
-	orderSQL := "CASE WHEN n.kind = 'folder' THEN 0 ELSE 1 END ASC, " + sortExpr + ", n.id " + dirSQL
+	pageIndex := offset / limit
+	var locateID string
 	if browse {
-		if sortBy == "recent" {
-			orderSQL = sortExpr + ", n.id " + dirSQL
-		}
+		locateID = q.Get("locate_id")
 		if q.Has("page") {
 			page, err := strconv.Atoi(q.Get("page"))
-			if err != nil || page < 1 || q.Get("cursor") != "" || q.Get("locate_id") != "" {
+			if err != nil || page < 1 || q.Get("cursor") != "" || locateID != "" {
 				httpwrap.WriteError(w, r, errInvalid("页码必须为正整数，并与游标、定位参数分开使用"))
 				return
 			}
-			offset = min(page-1, max(0, int(total)-1)/limit) * limit
-		} else if id := q.Get("locate_id"); id != "" {
-			if q.Get("cursor") != "" {
-				httpwrap.WriteError(w, r, errInvalid("定位和翻页请分开请求"))
-				return
-			}
-			var rank int
-			err := s.database.QueryRow(r.Context(), `SELECT pos FROM (
-				SELECT n.id, ROW_NUMBER() OVER (ORDER BY `+orderSQL+`) AS pos
-				FROM nodes n WHERE `+whereSQL+`) ranked WHERE id = ?`, append(args, id)...).Scan(&rank)
-			if err == sql.ErrNoRows {
-				httpwrap.WriteError(w, r, errNotFound())
-				return
-			}
-			if err != nil {
-				httpwrap.WriteError(w, r, browseError("定位文件失败"))
-				return
-			}
-			offset = (rank - 1) / limit * limit
-		} else if offset > 0 && int64(offset) >= total {
-			// A mutation may have removed the last page.
-			offset = max(0, int(total)-1) / limit * limit
+			pageIndex = page - 1
+		} else if locateID != "" && q.Get("cursor") != "" {
+			httpwrap.WriteError(w, r, errInvalid("定位和翻页请分开请求"))
+			return
 		}
 	}
 
-	queryArgs := append(append([]any{}, args...), limit+1, offset)
-	// Sort IDs first so a deep page never materializes preceding nodes' metadata.
-	rows, err := s.database.Query(r.Context(), `
-		SELECT `+nodeSelectColumns+`
-		FROM nodes n
-		JOIN (
-			SELECT n.id FROM nodes n WHERE `+whereSQL+`
-			ORDER BY `+orderSQL+` LIMIT ? OFFSET ?
-		) page_ids ON n.id = page_ids.id
-		ORDER BY `+orderSQL+`
-	`, queryArgs...)
+	ctx := r.Context()
+	orderSQL := listOrder(sortBy, sortDir, false)
+	var total int64
+	var pageSQL string
+	var queryArgs []any
+	query := s.database.Query
+	sqlite := s.database.Dialect == db.DialectSQLite
+	// Recent items can already stream in index order without a temporary sort.
+	searchPage := browse && sqlite && sortBy != "recent" && (searchQ != "" || tag != "")
+	var snapshot *sql.Tx
+	switch {
+	case locateID != "":
+		// Reuse the ranked IDs for the target, page and total. Only the final
+		// page needs the full node columns.
+		pageSQL = `WITH ranked AS (
+			SELECT n.id, (ROW_NUMBER() OVER (ORDER BY ` + orderSQL + `) - 1) / ? AS page_no
+			FROM nodes n WHERE ` + whereSQL + `
+		)
+		SELECT id, page_no, (SELECT COUNT(*) FROM ranked) AS total FROM ranked
+		WHERE page_no = (SELECT page_no FROM ranked WHERE id = ?)`
+		queryArgs = append(append([]any{limit}, args...), locateID)
+	case searchPage:
+		// Evaluate JSON and substring filters once. Keep the sort keys, not node metadata.
+		pageSQL = `WITH matches AS MATERIALIZED (
+			SELECT n.id, n.kind, ` + listSortColumn(sortBy) + ` FROM nodes n WHERE ` + whereSQL + `
+		), bounds AS (
+			SELECT COUNT(*) AS total, MIN(?, MAX(0, COUNT(*) - 1) / ?) AS page_no FROM matches
+		)
+		SELECT n.id, b.total, b.page_no FROM bounds b CROSS JOIN matches n
+		ORDER BY ` + orderSQL + ` LIMIT ? OFFSET (SELECT page_no * ? FROM bounds)`
+		queryArgs = append(args, pageIndex, limit, limit, limit)
+	default:
+		count := s.database.QueryRow
+		// Reverse offsets depend on the exact size of the sorted set. Take
+		// both reads from one snapshot, even during concurrent uploads.
+		if browse && sqlite && pageIndex > 0 {
+			var err error
+			snapshot, err = s.database.SQL.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+			if err != nil {
+				httpwrap.WriteError(w, r, browseError("查询文件列表失败"))
+				return
+			}
+			defer snapshot.Rollback()
+			count, query = snapshot.QueryRowContext, snapshot.QueryContext
+		}
+		if err := count(ctx, `SELECT COUNT(*) FROM nodes n WHERE `+whereSQL, args...).Scan(&total); err != nil {
+			httpwrap.WriteError(w, r, browseError("统计文件数量失败"))
+			return
+		}
+		readOrder, take, skip := orderSQL, limit+1, offset
+		if browse {
+			// A mutation may have removed the last page.
+			pageIndex = min(pageIndex, max(0, int(total)-1)/limit)
+			skip = pageIndex * limit
+			remaining := int(total) - skip
+			if snapshot != nil && remaining < skip {
+				readOrder = listOrder(sortBy, sortDir, true)
+				take = min(limit+1, remaining)
+				skip = remaining - take
+			}
+		}
+		pageSQL = `SELECT n.id FROM nodes n WHERE ` + whereSQL + `
+			ORDER BY ` + readOrder + ` LIMIT ? OFFSET ?`
+		queryArgs = append(args, take, skip)
+	}
+	columns := nodeSelectColumns
+	var extra []any
+	if locateID != "" || searchPage {
+		columns += ", page_ids.total, page_ids.page_no"
+		pageIndex = 0 // No matches return no rows, even for an out-of-range page.
+		extra = []any{&total, &pageIndex}
+	}
+	rows, err := query(ctx, `
+		SELECT `+columns+`
+		FROM nodes n JOIN (`+pageSQL+`) page_ids ON n.id = page_ids.id
+		ORDER BY `+orderSQL, queryArgs...)
 	if err != nil {
 		httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "查询文件列表失败", true))
 		return
@@ -245,8 +272,14 @@ func (s *Service) handleListFiles(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 
 	nodes := make([]domain.NodeDTO, 0, limit)
+	hasMore := false
 	for rows.Next() {
-		n, _, err := scanNode(rows)
+		if len(nodes) == limit {
+			// The extra ID only signals that the next page exists.
+			hasMore = true
+			continue
+		}
+		n, _, err := scanNode(rows, extra...)
 		if err != nil {
 			httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "解析文件列表失败", true))
 			return
@@ -257,9 +290,22 @@ func (s *Service) handleListFiles(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "读取文件列表失败", true))
 		return
 	}
-	hasMore := len(nodes) > limit
-	if hasMore {
-		nodes = nodes[:limit]
+	if snapshot != nil {
+		// Release the connection before reading the page's directory metadata.
+		if err := snapshot.Commit(); err != nil {
+			httpwrap.WriteError(w, r, browseError("读取文件列表失败"))
+			return
+		}
+	}
+	if locateID != "" && len(nodes) == 0 {
+		httpwrap.WriteError(w, r, errNotFound())
+		return
+	}
+	if browse {
+		offset = pageIndex * limit
+	}
+	if extra != nil {
+		hasMore = int64(offset+limit) < total
 	}
 	page := domain.PageMeta{HasMore: hasMore, Total: &total}
 	if hasMore {

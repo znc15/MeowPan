@@ -435,7 +435,7 @@ func (j *fakeJobs) Enqueue(ctx context.Context, userID, kind string, payload map
 // ---- test harness ----
 
 type filesHarness struct {
-	t       *testing.T
+	t       testing.TB
 	db      *db.DB
 	cfg     *config.Config
 	handler http.Handler
@@ -447,7 +447,7 @@ type filesHarness struct {
 	tempDir string
 }
 
-func newFilesHarness(t *testing.T) *filesHarness {
+func newFilesHarness(t testing.TB) *filesHarness {
 	t.Helper()
 	database, err := db.Open(":memory:")
 	if err != nil {
@@ -490,7 +490,7 @@ func newFilesHarness(t *testing.T) *filesHarness {
 	}
 }
 
-func insertTestUser(t *testing.T, database *db.DB, id, email, name string) {
+func insertTestUser(t testing.TB, database *db.DB, id, email, name string) {
 	t.Helper()
 	now := domain.NowUTC()
 	_, err := database.Exec(context.Background(), `
@@ -533,7 +533,7 @@ func (h *filesHarness) do(method, path, user, body string, headers ...map[string
 	return testResponse{Status: rec.Code, Header: rec.Header(), Body: rec.Body.Bytes()}
 }
 
-func decodeData[T any](t *testing.T, resp testResponse) T {
+func decodeData[T any](t testing.TB, resp testResponse) T {
 	t.Helper()
 	var env struct {
 		Data T `json:"data"`
