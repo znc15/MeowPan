@@ -253,7 +253,7 @@ func TestPolicyDriversProbeSettingsAndReseed(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.checkInt(1, "SELECT COUNT(*) FROM storage_policies WHERE is_default=1 AND id=?", policies[1].ID)
-	e.checkInt(3, "SELECT COUNT(*) FROM schema_migrations")
+	e.checkInt(15, "SELECT COUNT(*) FROM schema_migrations")
 	e.checkInt(0, "SELECT COUNT(*) FROM storage_policies WHERE id='pol-s3'")
 	e.checkInt(1, "SELECT COUNT(*) FROM system_settings WHERE key='site_name' AND updated_by='usr-admin'")
 }

@@ -1,0 +1,143 @@
+package files
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"testing"
+
+	"github.com/meowpan/server/internal/domain"
+)
+
+type browseResult struct {
+	Data []domain.NodeDTO `json:"data"`
+	Page browsePage       `json:"page"`
+}
+
+func browseAsOwner(t *testing.T, h *filesHarness, query string) browseResult {
+	t.Helper()
+	resp := h.do(http.MethodGet, "/api/v1/browse?"+query, "usr-a", "")
+	var result browseResult
+	if resp.Status != http.StatusOK || json.Unmarshal(resp.Body, &result) != nil || result.Page.Total == nil {
+		t.Fatalf("browse %q: status=%d body=%s", query, resp.Status, resp.Body)
+	}
+	return result
+}
+
+func TestBrowseLargeDirectory(t *testing.T) {
+	h := newFilesHarness(t)
+	top := h.createFolder("usr-a", "root", "2026")
+	folder := h.createFolder("usr-a", top.ID, "资料")
+	_, err := h.db.Exec(t.Context(), `WITH RECURSIVE nums(i) AS (
+		SELECT 1 UNION ALL SELECT i+1 FROM nums WHERE i < 10000
+	) INSERT INTO nodes(id, space_id, owner_id, parent_id, display_name, normalized_name, kind, policy_id, created_at, updated_at)
+	SELECT printf('doc-%05d', i), 'space-a', 'usr-a', ?, printf('%05d.md', i), printf('%05d.md', i),
+	'file', 'pol-local', ?, ? FROM nums`, folder.ID, domain.NowUTC(), domain.NowUTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := "parent_id=" + folder.ID + "&sort_by=name&sort_dir=asc"
+	first := browseAsOwner(t, h, query)
+	if len(first.Data) != 50 || first.Data[0].ID != "doc-00001" || *first.Page.Total != 10000 || first.Page.NextCursor == nil || first.Page.Previous != nil {
+		t.Fatalf("first page %d items %+v", len(first.Data), first.Page)
+	}
+	if len(first.Page.Parents) != 2 || first.Page.Parents[folder.ID].ParentID != top.ID || first.Page.Parents[top.ID].Name != "2026" {
+		t.Fatal(first.Page.Parents)
+	}
+	second := browseAsOwner(t, h, query+"&cursor="+*first.Page.NextCursor)
+	if len(second.Data) != 50 || second.Data[0].ID != "doc-00051" || second.Page.Offset != 50 {
+		t.Fatal(second.Page)
+	}
+	last := browseAsOwner(t, h, query+"&locate_id=doc-09999")
+	if len(last.Data) != 50 || last.Data[48].ID != "doc-09999" || last.Page.HasMore || last.Page.Previous == nil || last.Page.Cursor == nil || last.Page.Offset != 9950 {
+		t.Fatal(last.Page)
+	}
+	prev := browseAsOwner(t, h, query+"&cursor="+*last.Page.Previous)
+	if prev.Data[0].ID != "doc-09901" || prev.Data[49].ID != "doc-09950" {
+		t.Fatal(prev.Page)
+	}
+	for _, change := range []string{"&category=docs", "&tag=blue", "&name=00051.md", "&q=xx", "&limit=12"} {
+		resp := h.do("GET", "/api/v1/browse?"+query+"&cursor="+*first.Page.NextCursor+change, "usr-a", "")
+		if resp.Status != 400 || decodeError(t, resp).Code != domain.CodeCursorExpired {
+			t.Fatalf("accepted cursor after %s", change)
+		}
+	}
+	if _, err := h.db.Exec(t.Context(), "DELETE FROM nodes WHERE parent_id = ? AND id > 'doc-09950'", folder.ID); err != nil {
+		t.Fatal(err)
+	}
+	back := browseAsOwner(t, h, query+"&cursor="+*last.Page.Cursor)
+	if len(back.Data) != 50 || back.Page.Offset != 9900 || back.Page.HasMore {
+		t.Fatal(back.Page)
+	}
+}
+
+func TestBrowseScopeAndFilters(t *testing.T) {
+	h := newFilesHarness(t)
+	parent := h.createFolder("usr-a", "root", "100%")
+	leaf := h.createFolder("usr-a", parent.ID, "照片")
+	file := h.createMarkdown("usr-a", leaf.ID, "work_a.md", "text")
+	h.createMarkdown("usr-a", leaf.ID, "workBa.md", "text")
+	h.createMarkdown("usr-b", "root", "work_a.md", "other")
+	tags := []string{`A_"B&`, "收藏"}
+	body, _ := json.Marshal(map[string]any{"starred": true, "tags": tags, "custom_meta": map[string]string{"author": "Z&Q"}})
+	if resp := h.do("PATCH", "/api/v1/files/"+file.ID, "usr-a", string(body)); resp.Status != 200 {
+		t.Fatal(string(resp.Body))
+	}
+	for _, q := range []string{"q=work_a", "q=z%26q", "q=" + url.QueryEscape(tags[0]), "tag=" + url.QueryEscape(tags[0]), "category=docs&type=office&size_bucket=small&policy_id=pol-local&starred=true"} {
+		page := browseAsOwner(t, h, "scope=all&"+q)
+		if len(page.Data) != 1 || page.Data[0].ID != file.ID || page.Page.Parents[leaf.ID].ParentID != parent.ID {
+			t.Fatal(q, page)
+		}
+	}
+	for q, n := range map[string]int64{"q=work_a": 0, "q=%25": 1, "scope=all&category=docs&type=image": 0, "scope=all&q=NVMe": 4, "scope=all&size_bucket=large": 0, "scope=all&tag=A": 0} {
+		page := browseAsOwner(t, h, q)
+		if *page.Page.Total != n {
+			t.Fatalf("%s expected %d got %d", q, n, *page.Page.Total)
+		}
+	}
+	sub := browseAsOwner(t, h, "parent_id="+parent.ID+"&type=folder&name="+url.QueryEscape("照片"))
+	if len(sub.Data) != 1 || sub.Data[0].ID != leaf.ID || sub.Page.ChildCounts[leaf.ID] != 2 {
+		t.Fatal(sub)
+	}
+	tagged := browseAsOwner(t, h, "parent_id="+leaf.ID+"&with_tags=true&limit=1")
+	if len(tagged.Page.Tags) != 2 {
+		t.Fatal(tagged.Page)
+	}
+	for path, status := range map[string]int{"parent_id=" + parent.ID: 404, "scope=all&locate_id=" + file.ID: 404, "category=invalid": 400} {
+		if resp := h.do("GET", "/api/v1/browse?"+path, "usr-b", ""); resp.Status != status {
+			t.Fatal(path, resp.Status)
+		}
+	}
+	if resp := h.do("GET", "/api/v1/browse", "", ""); resp.Status != 401 {
+		t.Fatal(resp.Status)
+	}
+	if resp := h.do("DELETE", "/api/v1/files/"+leaf.ID, "usr-a", ""); resp.Status != 204 {
+		t.Fatal(string(resp.Body))
+	}
+	gone := browseAsOwner(t, h, "scope=all&q=work")
+	if len(gone.Data) != 0 || *gone.Page.Total != 0 || len(gone.Page.Parents) != 0 {
+		t.Fatal(gone)
+	}
+}
+
+func TestBrowseMediaAndSize(t *testing.T) {
+	h := newFilesHarness(t)
+	for _, row := range []struct {
+		name, typ, kind string
+		size            int64
+	}{
+		{"song", "video", "audio", 10 << 20}, {"movie", "video", "video", 100 << 20}, {"paper", "pdf", "", 500}, {"app", "code", "", 1}, {"img", "image", "", 10},
+	} {
+		_, err := h.db.Exec(t.Context(), `INSERT INTO nodes(id,space_id,owner_id,display_name,normalized_name,kind,file_type,media_kind,size_bytes,policy_id,created_at,updated_at)
+			VALUES(?,'personal','usr-a',?,?,'file',?,?,?,'pol-local',?,?)`, row.name, row.name, row.name, row.typ, row.kind, row.size, domain.NowUTC(), domain.NowUTC())
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for q, id := range map[string]string{"category=media&media_kind=audio&size_bucket=medium": "song", "category=media&media_kind=video&size_bucket=large": "movie", "category=docs&type=office": "paper", "category=docs&type=code": "app", "category=images": "img"} {
+		got := browseAsOwner(t, h, "scope=all&"+q)
+		if len(got.Data) != 1 || got.Data[0].ID != id {
+			t.Fatal(q, got)
+		}
+	}
+}

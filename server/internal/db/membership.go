@@ -12,8 +12,16 @@ func LockMember(ctx context.Context, tx *Tx, uid string) error {
 	if err := Changed(tx.Exec(ctx, "UPDATE users SET group_id=group_id WHERE id=?", uid)); err != nil {
 		return err
 	}
+	// Admin edits update users directly. Preserve changes from the last applied
+	// grant before expiring or refunding it, without adopting the grant as base.
 	_, e := tx.Exec(ctx, `INSERT INTO user_memberships(user_id,plan_id,status,starts_at,base_group_id,base_quota_bytes)
- SELECT id,'plan-free','active',?,group_id,quota_limit_bytes FROM users WHERE id=? ON CONFLICT(user_id) DO NOTHING`, domain.NowUTC(), uid)
+ SELECT id,'plan-free','active',?,group_id,quota_limit_bytes FROM users WHERE id=? ON CONFLICT(user_id) DO UPDATE SET
+ base_group_id=CASE WHEN excluded.base_group_id<>COALESCE(
+   (SELECT group_id FROM billing_grants WHERE user_id=? AND settled=0 AND plan_id<>'' ORDER BY created_at DESC,source_id DESC LIMIT 1),
+   user_memberships.base_group_id) THEN excluded.base_group_id ELSE user_memberships.base_group_id END,
+ base_quota_bytes=CASE WHEN excluded.base_quota_bytes<>user_memberships.extra_quota_bytes+COALESCE(
+   (SELECT quota_bytes FROM billing_grants WHERE user_id=? AND settled=0 AND plan_id<>'' ORDER BY created_at DESC,source_id DESC LIMIT 1),
+   user_memberships.base_quota_bytes) THEN excluded.base_quota_bytes ELSE user_memberships.base_quota_bytes END`, domain.NowUTC(), uid, uid, uid)
 	return e
 }
 

@@ -60,6 +60,14 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 		allowedOrigins = s.cfg.AllowedOrigins
 	}
 	requireOrigin := httpwrap.RequireOrigin(allowedOrigins)
+	mux.Handle("GET /api/v1/auth/accounts", secure(200, s.accounts))
+	mux.Handle("POST /api/v1/auth/accounts/login", s.RequireAuth(s.RequireCSRF(http.HandlerFunc(s.addAccount))))
+	mux.Handle("POST /api/v1/auth/accounts/{id}/switch", s.RequireAuth(s.RequireCSRF(http.HandlerFunc(s.switchAccount))))
+	mux.Handle("DELETE /api/v1/auth/accounts/{id}", secure(204, s.accounts))
+	mux.Handle("POST /api/v1/auth/registration-code", requireOrigin(httpwrap.Endpoint(204, s.sendRegistrationCode)))
+	policy := s.RequireAuth(s.RequireRole(domain.RoleAdmin)(s.RequireCSRF(httpwrap.Endpoint(200, s.registrationPolicy))))
+	mux.Handle("GET /api/v1/admin/settings/registration-domains", policy)
+	mux.Handle("PUT /api/v1/admin/settings/registration-domains", policy)
 	mux.Handle("POST /api/v1/auth/register", requireOrigin(http.HandlerFunc(s.handleRegister)))
 	mux.Handle("POST /api/v1/auth/login", requireOrigin(http.HandlerFunc(s.handleLogin)))
 	mux.Handle("POST /api/v1/auth/logout", s.RequireAuth(s.RequireCSRF(http.HandlerFunc(s.handleLogout))))
@@ -77,9 +85,10 @@ func (s *Service) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Email    string `json:"email"`
-		Name     string `json:"name"`
-		Password string `json:"password"`
+		Email            string `json:"email"`
+		Name             string `json:"name"`
+		Password         string `json:"password"`
+		VerificationCode string `json:"verification_code"`
 	}
 	if apiErr := httpwrap.DecodeJSON(r, &req); apiErr != nil {
 		httpwrap.WriteError(w, r, apiErr)
@@ -104,6 +113,12 @@ func (s *Service) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if req.VerificationCode != "" {
+		if ok, _ := s.database.CheckRateLimit(r.Context(), "registration:verify:"+email, 10, 10*time.Minute); !ok {
+			httpwrap.WriteError(w, r, domain.NewAPIError(429, domain.CodeRateLimited, "验证次数过多，请稍后重试", true))
+			return
+		}
+	}
 	passwordHash, err := HashPassword(req.Password)
 	if err != nil {
 		httpwrap.WriteError(w, r, internalError())
@@ -132,6 +147,11 @@ func (s *Service) handleRegister(w http.ResponseWriter, r *http.Request) {
 		}
 		if totalUsers > 0 && !st.RegistrationEnabled {
 			return domain.NewAPIError(http.StatusForbidden, domain.CodePermissionDenied, "当前未开放注册", false)
+		}
+		if totalUsers > 0 {
+			if e := s.verifyRegistration(ctx, tx, email, req.VerificationCode); e != nil {
+				return e
+			}
 		}
 		var count int
 		if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM users WHERE LOWER(email) = ?`, email).Scan(&count); err != nil {

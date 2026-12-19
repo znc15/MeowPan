@@ -54,6 +54,7 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 		return s.authSvc.RequireAuth(s.authSvc.RequireRole(domain.RoleAdmin)(s.authSvc.RequireCSRF(h)))
 	}
 	s.registerBilling(mux, secure)
+	s.registerGovernance(mux, secure)
 	mux.Handle("GET /api/v1/admin/overview", secure(respond(200, s.overview)))
 	mux.Handle("GET /api/v1/admin/users", secure(respond(200, s.listUsers)))
 	mux.Handle("POST /api/v1/admin/users", secure(respond(201, s.createUser)))
@@ -333,7 +334,7 @@ func (s *Service) handleAuditLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	where := []string{}
+	where := []string{"archive_id IS NULL"}
 	args := []any{}
 	if serviceFilter != "" {
 		where = append(where, "service = ?")

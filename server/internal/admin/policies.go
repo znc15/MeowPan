@@ -42,7 +42,7 @@ const adminPolicySelectSQL = `
 	SELECT p.id, p.name, p.label, p.driver, p.region, p.endpoint, p.bucket, p.prefix, p.secret_ref,
 		p.max_file_size_bytes, p.allowed_mime_types, p.capabilities_json, p.options_json, p.is_default, p.enabled,
 		p.quota_total_bytes,
-		CAST(COALESCE((SELECT SUM(n.size_bytes) FROM nodes n WHERE n.policy_id = p.id AND n.deleted_at IS NULL), 0) AS BIGINT),
+		` + storage.PolicyUsageSQL + `,
  (SELECT COUNT(*) FROM nodes n WHERE n.policy_id=p.id AND n.deleted_at IS NULL AND n.kind='file')
  FROM storage_policies p
 `
@@ -386,6 +386,13 @@ func (s *Service) savePolicy(r *http.Request, create bool) (any, error) {
 			return err
 		}
 		if req.Allowed != nil {
+			for i, value := range req.Allowed {
+				rule, valid := storage.NormalizeMimeRule(value)
+				if !valid {
+					return invalid("allowed_mime_types", "请填写有效的 MIME 类型，如 image/* 或 text/plain")
+				}
+				req.Allowed[i] = rule
+			}
 			raw, _ := json.Marshal(req.Allowed)
 			rec.AllowedMimeTypes = string(raw)
 		}
@@ -494,7 +501,8 @@ func (s *Service) deletePolicy(r *http.Request) (any, error) {
 		}
 		var used bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM nodes WHERE policy_id=? UNION ALL SELECT 1 FROM objects WHERE policy_id=?
- UNION ALL SELECT 1 FROM upload_sessions WHERE policy_id=? UNION ALL SELECT 1 FROM groups WHERE default_policy_id=?)`, id, id, id, id).Scan(&used); err != nil {
+ UNION ALL SELECT 1 FROM upload_sessions WHERE policy_id=? UNION ALL SELECT 1 FROM groups WHERE default_policy_id=?
+ UNION ALL SELECT 1 FROM group_policies WHERE policy_id=?)`, id, id, id, id, id).Scan(&used); err != nil {
 			return err
 		}
 		if used {

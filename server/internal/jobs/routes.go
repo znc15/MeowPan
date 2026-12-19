@@ -31,6 +31,25 @@ func (r *Runner) requireCSRF(authSvc domain.AuthService, h http.HandlerFunc) htt
 
 // RegisterRoutes registers job list, retry, cancel, and SSE stream endpoints.
 func (r *Runner) RegisterRoutes(mux *http.ServeMux, authSvc domain.AuthService) {
+	admin := func(status int, fn func(*http.Request) (any, error)) http.Handler {
+		return r.requireCSRF(authSvc, httpwrap.Endpoint(status, func(req *http.Request) (any, error) {
+			p := domain.PrincipalFromContext(req.Context())
+			if p == nil || p.Role != domain.RoleAdmin {
+				return nil, domain.NewAPIError(403, domain.CodePermissionDenied, "仅管理员可管理下载节点", false)
+			}
+			if r.offline == nil {
+				return nil, domain.NewAPIError(503, domain.CodeStorageUnavailable, "下载服务未配置", false)
+			}
+			return fn(req)
+		}))
+	}
+	mux.Handle("GET /api/v1/admin/offline-nodes", admin(200, r.adminNodes))
+	mux.Handle("POST /api/v1/admin/offline-nodes", admin(201, r.saveNode))
+	mux.Handle("PUT /api/v1/admin/offline-nodes/{id}", admin(200, r.saveNode))
+	mux.Handle("DELETE /api/v1/admin/offline-nodes/{id}", admin(204, r.deleteNode))
+	mux.Handle("POST /api/v1/admin/offline-nodes/{id}/probe", admin(200, r.probeNode))
+	mux.Handle("GET /api/v1/jobs/offline-nodes", r.requireAuth(authSvc, httpwrap.Endpoint(200, r.listOfflineNodes)))
+	mux.Handle("POST /api/v1/jobs/{id}/pause", r.requireCSRF(authSvc, httpwrap.Endpoint(200, r.pauseJob)))
 	mux.Handle("POST /api/v1/jobs/offline", r.requireCSRF(authSvc, httpwrap.Endpoint(201, r.createOffline)))
 	mux.Handle("GET /api/v1/jobs", r.requireAuth(authSvc, r.handleListJobs))
 	mux.Handle("POST /api/v1/jobs/{id}/retry", r.requireCSRF(authSvc, r.handleRetryJob))
@@ -88,6 +107,29 @@ func (r *Runner) canAccessJob(principal *domain.Principal, job *jobRow) bool {
 		return true
 	}
 	return principal.Role == domain.RoleAdmin
+}
+
+func (r *Runner) pauseJob(req *http.Request) (any, error) {
+	ctx := req.Context()
+	j, e := r.loadJobRow(ctx, req.PathValue("id"))
+	if e != nil {
+		return nil, e
+	}
+	if !r.canAccessJob(domain.PrincipalFromContext(ctx), j) {
+		return nil, sql.ErrNoRows
+	}
+	if j.Kind != "offline_download" {
+		return nil, invalidOffline("该任务不支持暂停")
+	}
+	if e = db.Changed(r.db.Exec(ctx, "UPDATE jobs SET status='paused',lease_until=NULL,updated_at=? WHERE id=? AND status IN ('queued','running')", domain.NowUTC(), j.ID)); e != nil {
+		return nil, e
+	}
+	r.NotifyChange(ctx, j.ID, true)
+	j, e = r.loadJobRow(ctx, j.ID)
+	if e != nil {
+		return nil, e
+	}
+	return j.toDTO(), nil
 }
 
 func (r *Runner) handleRetryJob(w http.ResponseWriter, req *http.Request) {
@@ -220,6 +262,9 @@ func (r *Runner) handleStreamJobs(w http.ResponseWriter, req *http.Request) {
 	if _, err := io.WriteString(w, ": connected\n\n"); err != nil {
 		return
 	}
+	sub := &subscriber{userID: principal.UserID, all: all, ch: make(chan []byte, 32)}
+	r.subscribe(sub)
+	defer r.unsubscribe(sub)
 	list, err := r.listJobDTOs(req.Context(), principal, all)
 	if err != nil {
 		list = []domain.JobDTO{}
@@ -229,10 +274,6 @@ func (r *Runner) handleStreamJobs(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	flusher.Flush()
-
-	sub := &subscriber{userID: principal.UserID, all: all, ch: make(chan []byte, 32)}
-	r.subscribe(sub)
-	defer r.unsubscribe(sub)
 
 	heartbeat := r.SSEHeartbeat
 	if heartbeat <= 0 {
@@ -287,7 +328,11 @@ func (r *Runner) handleStreamJobs(w http.ResponseWriter, req *http.Request) {
 	}
 }
 
-// handlePurgeObjects deletes objects whose ref_count has dropped to zero.
+// Staged and migrated objects can have zero references during their grace period.
+const purgeEligible = `ref_count <= 0 AND (purge_after IS NULL OR purge_after <= ?)
+	AND NOT EXISTS(SELECT 1 FROM nodes WHERE object_id=objects.id)
+	AND NOT EXISTS(SELECT 1 FROM node_versions WHERE object_id=objects.id)`
+
 func (r *Runner) handlePurgeObjects(ctx context.Context, payload map[string]any) error {
 	_, err := r.PurgeObjects(ctx, payload)
 	return err
@@ -295,6 +340,7 @@ func (r *Runner) handlePurgeObjects(ctx context.Context, payload map[string]any)
 
 // PurgeObjects returns the number actually removed, including partial success.
 func (r *Runner) PurgeObjects(ctx context.Context, payload map[string]any) (int, error) {
+	now := domain.NowUTC()
 	removed := 0
 	type objRef struct {
 		ID         string
@@ -325,7 +371,7 @@ func (r *Runner) PurgeObjects(ctx context.Context, payload map[string]any) (int,
 	if len(objectIDs) > 0 {
 		for _, id := range objectIDs {
 			var o objRef
-			err := r.db.QueryRow(ctx, `SELECT id, policy_id, storage_key FROM objects WHERE id = ? AND ref_count <= 0 AND NOT EXISTS(SELECT 1 FROM nodes WHERE object_id=objects.id) AND NOT EXISTS(SELECT 1 FROM node_versions WHERE object_id=objects.id)`, id).Scan(&o.ID, &o.PolicyID, &o.StorageKey)
+			err := r.db.QueryRow(ctx, `SELECT id, policy_id, storage_key FROM objects WHERE id = ? AND `+purgeEligible, id, now).Scan(&o.ID, &o.PolicyID, &o.StorageKey)
 			if err == sql.ErrNoRows {
 				continue
 			}
@@ -335,7 +381,7 @@ func (r *Runner) PurgeObjects(ctx context.Context, payload map[string]any) (int,
 			refs = append(refs, o)
 		}
 	} else {
-		rows, err := r.db.Query(ctx, `SELECT id, policy_id, storage_key FROM objects WHERE ref_count <= 0 AND NOT EXISTS(SELECT 1 FROM nodes WHERE object_id=objects.id) AND NOT EXISTS(SELECT 1 FROM node_versions WHERE object_id=objects.id) ORDER BY created_at ASC LIMIT 500`)
+		rows, err := r.db.Query(ctx, `SELECT id, policy_id, storage_key FROM objects WHERE `+purgeEligible+` ORDER BY created_at ASC LIMIT 500`, now)
 		if err != nil {
 			return removed, err
 		}
@@ -374,7 +420,7 @@ func (r *Runner) PurgeObjects(ctx context.Context, payload map[string]any) (int,
 			cleanupErr = errors.New("storage object deletion failed")
 			continue
 		}
-		res, err := r.db.Exec(ctx, `DELETE FROM objects WHERE id = ? AND ref_count <= 0`, ref.ID)
+		res, err := r.db.Exec(ctx, `DELETE FROM objects WHERE id = ? AND `+purgeEligible, ref.ID, now)
 		if err != nil {
 			return removed, err
 		}

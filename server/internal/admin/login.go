@@ -26,20 +26,27 @@ func (s *Service) logins(r *http.Request) (any, error) {
 	return out, nil
 }
 
+type loginChange struct {
+	Issuer  *string          `json:"issuer"`
+	Mapping *db.LoginMapping `json:"mapping"`
+	Enabled *bool            `json:"enabled"`
+	Name    *string          `json:"display_name"`
+	ID      *string          `json:"client_id"`
+	Secret  string           `json:"client_secret"`
+	Tenant  *string          `json:"tenant_id"`
+}
+
 func (s *Service) changeLogin(r *http.Request) (any, error) {
-	var req struct {
-		Enabled *bool   `json:"enabled"`
-		Name    *string `json:"display_name"`
-		ID      *string `json:"client_id"`
-		Secret  string  `json:"client_secret"`
-		Tenant  *string `json:"tenant_id"`
-	}
+	var req loginChange
 	if e := httpwrap.DecodeJSON(r, &req); e != nil {
 		return nil, e
 	}
 	ctx, key := r.Context(), r.PathValue("provider_key")
 	if key != "google" && key != "entra" && key != "github" {
-		return nil, invalid("provider_key", "登录服务无效")
+		return s.saveInstance(r, key, req)
+	}
+	if req.Issuer != nil || req.Mapping != nil {
+		return nil, invalid("provider_key", "内置服务使用固定配置")
 	}
 	var result db.Provider
 	err := s.mutate(r, "login.update", "oauth_provider", key, func(tx *db.Tx) error {

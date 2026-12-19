@@ -56,7 +56,7 @@ const policySelectColumns = `
 	p.id, p.name, p.label, p.driver, p.region, p.endpoint, p.bucket, p.prefix, p.secret_ref,
 	p.max_file_size_bytes, p.allowed_mime_types, p.capabilities_json, p.options_json, p.is_default, p.enabled,
 	p.quota_total_bytes,
-	CAST(COALESCE((SELECT SUM(n.size_bytes) FROM nodes n WHERE n.policy_id = p.id AND n.deleted_at IS NULL), 0) AS BIGINT)
+	` + PolicyUsageSQL + `
 `
 
 func scanPolicyRow(scan func(dest ...any) error) (*policyRow, error) {
@@ -123,7 +123,11 @@ func (r *Registry) ListPolicies(ctx context.Context) ([]domain.StoragePolicyInfo
 		return nil, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "存储策略数据库不可用", true)
 	}
 	query := `SELECT ` + policySelectColumns + ` FROM storage_policies p ORDER BY p.is_default DESC, p.id ASC`
-	rows, err := r.database.Query(ctx, query)
+	return r.listPolicies(ctx, query)
+}
+
+func (r *Registry) listPolicies(ctx context.Context, query string, args ...any) ([]domain.StoragePolicyInfo, *domain.APIError) {
+	rows, err := r.database.Query(ctx, query, args...)
 	if err != nil {
 		return nil, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "加载存储策略失败", true)
 	}
@@ -386,7 +390,13 @@ func (r *Registry) RegisterRoutes(mux *http.ServeMux, authSvc domain.AuthService
 	})))
 
 	mux.Handle("GET /api/v1/policies", requireAuth(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		policies, apiErr := r.ListPolicies(req.Context())
+		var policies []domain.StoragePolicyInfo
+		var apiErr *domain.APIError
+		if p := domain.PrincipalFromContext(req.Context()); p != nil {
+			policies, apiErr = r.ListUserPolicies(req.Context(), p.UserID)
+		} else {
+			policies, apiErr = r.ListPolicies(req.Context())
+		}
 		if apiErr != nil {
 			httpwrap.WriteError(w, req, apiErr)
 			return
@@ -398,6 +408,10 @@ func (r *Registry) RegisterRoutes(mux *http.ServeMux, authSvc domain.AuthService
 		id := strings.TrimSpace(req.PathValue("id"))
 		if id == "" {
 			httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusBadRequest, domain.CodeInvalidArgument, "缺少存储策略 ID", false))
+			return
+		}
+		if ae := r.checkProbeAccess(req.Context(), domain.PrincipalFromContext(req.Context()), id); ae != nil {
+			httpwrap.WriteError(w, req, ae)
 			return
 		}
 		result, apiErr := r.ProbePolicy(req.Context(), id)

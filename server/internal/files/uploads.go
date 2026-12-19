@@ -3,9 +3,7 @@ package files
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -56,6 +54,7 @@ type uploadSession struct {
 	PolicyID       string
 	StorageKey     string
 	DriverUploadID string
+	DirectUpload   bool
 	TotalSize      int64
 	ChunkSize      int64
 	Confirmed      int64
@@ -73,12 +72,12 @@ func (s *Service) loadUploadSession(ctx context.Context, userID, uploadID string
 	err := s.database.QueryRow(ctx, `
 		SELECT id, user_id, parent_id, display_name, normalized_name, policy_id, storage_key, driver_upload_id,
 			total_size_bytes, chunk_size_bytes, confirmed_bytes, mime_type, operation_id, status, result_node_id,
-			expires_at, created_at, updated_at
+			expires_at, created_at, updated_at, direct_upload
 		FROM upload_sessions WHERE id = ? AND user_id = ?
 	`, uploadID, userID).Scan(
 		&u.ID, &u.UserID, &u.ParentID, &u.DisplayName, &u.NormalizedName, &u.PolicyID, &u.StorageKey, &u.DriverUploadID,
 		&u.TotalSize, &u.ChunkSize, &u.Confirmed, &u.MimeType, &u.OperationID, &u.Status, &u.ResultNodeID,
-		&u.ExpiresAt, &u.CreatedAt, &u.UpdatedAt,
+		&u.ExpiresAt, &u.CreatedAt, &u.UpdatedAt, &u.DirectUpload,
 	)
 	if err == sql.ErrNoRows {
 		return nil, errNotFound()
@@ -134,7 +133,13 @@ func (s *Service) handleCreateUpload(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, errConflict("同一目录下已存在同名项目"))
 		return
 	}
-	policyID, driver, policyInfo, apiErr := s.resolvePolicy(r.Context(), p.UserID, req.PolicyID)
+	ctx := r.Context()
+	if ae := CheckDAVLock(ctx, s.database, p.UserID, parentID, false); ae != nil {
+		httpwrap.WriteError(w, r, ae)
+		return
+	}
+	mimeType := sniffMimeByName(displayName, req.MimeType)
+	policyID, driver, _, apiErr := s.resolveWritePolicy(ctx, p.UserID, parentID, req.PolicyID, mimeType, totalSize)
 	if apiErr != nil {
 		httpwrap.WriteError(w, r, apiErr)
 		return
@@ -144,20 +149,16 @@ func (s *Service) handleCreateUpload(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, nil)
 		return
 	}
-	var groupMax int64
-	if err := s.database.QueryRow(r.Context(), `SELECT g.max_file_size_bytes FROM groups g JOIN users u ON u.group_id=g.id WHERE u.id=?`, p.UserID).Scan(&groupMax); err != nil {
-		httpwrap.WriteError(w, r, nil)
-		return
-	}
-	if totalSize > st.MaxUploadBytes || (groupMax > 0 && totalSize > groupMax) || totalSize > s.policyMaxFileSize(policyInfo) {
-		ae := domain.NewAPIError(http.StatusBadRequest, domain.CodeInvalidArgument, "文件大小超过存储策略上限", false)
-		ae.FieldErrors = map[string]string{"total_size_bytes": "超过策略允许的最大文件大小"}
-		httpwrap.WriteError(w, r, ae)
-		return
-	}
-	mimeType := strings.TrimSpace(req.MimeType)
-	if mimeType == "" {
-		mimeType = sniffMimeByName(displayName, "")
+	chunkSize := st.DefaultChunkBytes
+	direct := 0
+	if _, ok := driver.(directPartDriver); ok && totalSize > 0 {
+		// S3-compatible drivers require at least 5 MiB except for the last part.
+		if totalSize > 10000*(5<<30) {
+			httpwrap.WriteError(w, r, errInvalid("文件超过对象存储分片上限"))
+			return
+		}
+		chunkSize = min(5<<30, max(chunkSize, 5<<20, (totalSize+9999)/10000))
+		direct = 1
 	}
 	uploadID := newID("up")
 	opID := newID("upq")
@@ -166,13 +167,15 @@ func (s *Service) handleCreateUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	storageKey := "u/" + p.UserID + "/" + uploadID
-	driverUploadID, err := driver.InitMultipart(r.Context(), storageKey, mimeType)
-	if err != nil {
-		_ = s.authSvc.ReleaseQuota(r.Context(), p.UserID, opID)
-		httpwrap.WriteError(w, r, errStorageUnavailable("初始化分片上传失败"))
-		return
+	var driverUploadID string
+	if totalSize > 0 {
+		driverUploadID, err = driver.InitMultipart(r.Context(), storageKey, mimeType)
+		if err != nil {
+			_ = s.authSvc.ReleaseQuota(context.WithoutCancel(r.Context()), p.UserID, opID)
+			httpwrap.WriteError(w, r, errStorageUnavailable("初始化分片上传失败"))
+			return
+		}
 	}
-	chunkSize := st.DefaultChunkBytes
 	ttl := 24 * time.Hour
 	if s.cfg != nil {
 		if s.cfg.UploadSessionTTL > 0 {
@@ -182,17 +185,29 @@ func (s *Service) handleCreateUpload(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().UTC()
 	expiresAt := now.Add(ttl).Format(time.RFC3339Nano)
 	nowStr := now.Format(time.RFC3339Nano)
-	_, err = s.database.Exec(r.Context(), `
-		INSERT INTO upload_sessions (id, user_id, parent_id, display_name, normalized_name, policy_id, storage_key,
-			driver_upload_id, total_size_bytes, chunk_size_bytes, confirmed_bytes, mime_type, operation_id, status,
-			result_node_id, expires_at, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'open', '', ?, ?, ?)
-	`, uploadID, p.UserID, parentID, displayName, normName, policyID, storageKey,
-		driverUploadID, totalSize, chunkSize, mimeType, opID, expiresAt, nowStr, nowStr)
+	err = s.database.WithTx(ctx, func(tx *db.Tx) error {
+		if ae := s.checkWritePolicyTx(ctx, tx, p.UserID, policyID, mimeType, totalSize, ""); ae != nil {
+			return ae
+		}
+		if ae := CheckDAVLock(ctx, tx, p.UserID, parentID, false); ae != nil {
+			return ae
+		}
+		_, err := tx.Exec(ctx, `
+			INSERT INTO upload_sessions (id, user_id, parent_id, display_name, normalized_name, policy_id, storage_key,
+				driver_upload_id, total_size_bytes, chunk_size_bytes, confirmed_bytes, mime_type, operation_id, status,
+				result_node_id, expires_at, created_at, updated_at, direct_upload, create_key)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'open', '', ?, ?, ?, ?, ?)
+		`, uploadID, p.UserID, parentID, displayName, normName, policyID, storageKey,
+			driverUploadID, totalSize, chunkSize, mimeType, opID, expiresAt, nowStr, nowStr, direct, idemKey)
+		return err
+	})
 	if err != nil {
-		_ = driver.AbortMultipart(r.Context(), storageKey, driverUploadID)
-		_ = s.authSvc.ReleaseQuota(r.Context(), p.UserID, opID)
-		httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "创建上传会话失败", true))
+		ctx := context.WithoutCancel(r.Context())
+		_ = s.authSvc.ReleaseQuota(ctx, p.UserID, opID)
+		if driverUploadID != "" {
+			_ = driver.AbortMultipart(ctx, storageKey, driverUploadID)
+		}
+		httpwrap.WriteError(w, r, asAPIError(err, 500, domain.CodeInternalError, "创建上传会话失败"))
 		return
 	}
 	result := map[string]any{
@@ -200,12 +215,13 @@ func (s *Service) handleCreateUpload(w http.ResponseWriter, r *http.Request) {
 		"chunk_size_bytes": domain.FormatBytesString(chunkSize),
 		"expires_at":       expiresAt,
 		"policy_id":        policyID,
+		"direct_upload":    direct == 1,
 		"confirmed_bytes":  domain.FormatBytesString(0),
 	}
 	s.recordAudit(r.Context(), r, p, "upload.create", "upload", uploadID, map[string]any{
 		"parent_id": parentID, "display_name": displayName, "total_size_bytes": totalSize, "policy_id": policyID,
 	})
-	s.writeIdempotent(w, r, p.UserID, idemKey, reqBody, http.StatusCreated, result)
+	s.writeIdempotent(w, r.WithContext(context.WithoutCancel(r.Context())), p.UserID, idemKey, reqBody, http.StatusCreated, result)
 }
 
 func (s *Service) handleGetUpload(w http.ResponseWriter, r *http.Request) {
@@ -233,6 +249,7 @@ func (s *Service) handleGetUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rows.Close()
 	parts := make([]map[string]any, 0)
+	var confirmed int64
 	for rows.Next() {
 		var partNo int
 		var size int64
@@ -241,6 +258,7 @@ func (s *Service) handleGetUpload(w http.ResponseWriter, r *http.Request) {
 			httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "解析分片失败", true))
 			return
 		}
+		confirmed += size
 		parts = append(parts, map[string]any{
 			"part_no":    partNo,
 			"size_bytes": domain.FormatBytesString(size),
@@ -252,13 +270,18 @@ func (s *Service) handleGetUpload(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "读取分片失败", true))
 		return
 	}
+	if u.Status == "open" && u.expired() {
+		u.Status = "expired"
+	}
+	w.Header().Set("Cache-Control", "no-store")
 	httpwrap.WriteJSON(w, r, http.StatusOK, map[string]any{
 		"upload_id":        u.ID,
 		"parent_id":        u.ParentID,
 		"display_name":     u.DisplayName,
 		"total_size_bytes": domain.FormatBytesString(u.TotalSize),
 		"chunk_size_bytes": domain.FormatBytesString(u.ChunkSize),
-		"confirmed_bytes":  domain.FormatBytesString(u.Confirmed),
+		"confirmed_bytes":  domain.FormatBytesString(confirmed),
+		"direct_upload":    u.DirectUpload,
 		"mime_type":        u.MimeType,
 		"policy_id":        u.PolicyID,
 		"status":           u.Status,
@@ -269,47 +292,44 @@ func (s *Service) handleGetUpload(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Service) handlePutPart(w http.ResponseWriter, r *http.Request) {
+func (u *uploadSession) expired() bool {
+	exp, err := time.Parse(time.RFC3339Nano, u.ExpiresAt)
+	return err != nil || !time.Now().Before(exp)
+}
+
+func (s *Service) openPart(r *http.Request) (*uploadSession, domain.StorageDriver, int, *domain.APIError) {
 	p := domain.PrincipalFromContext(r.Context())
 	if p == nil {
-		httpwrap.WriteError(w, r, statusErr(http.StatusUnauthorized, domain.CodeSessionExpired, "登录已过期", false))
-		return
+		return nil, nil, 0, statusErr(http.StatusUnauthorized, domain.CodeSessionExpired, "登录已过期", false)
 	}
-	id := r.PathValue("id")
 	partNo, err := strconv.Atoi(r.PathValue("part_no"))
 	if err != nil || partNo < 1 {
-		httpwrap.WriteError(w, r, errInvalid("分片编号无效"))
-		return
+		return nil, nil, 0, errInvalid("分片编号无效")
 	}
-	u, err := s.loadUploadSession(r.Context(), p.UserID, id)
+	u, err := s.loadUploadSession(r.Context(), p.UserID, r.PathValue("id"))
 	if err != nil {
-		if ae, ok := err.(*domain.APIError); ok {
-			httpwrap.WriteError(w, r, ae)
-		} else {
-			httpwrap.WriteError(w, r, errNotFound())
-		}
-		return
+		return nil, nil, 0, asAPIError(err, 500, domain.CodeInternalError, "查询上传会话失败")
 	}
-	if u.Status != "open" {
-		httpwrap.WriteError(w, r, errInvalid("上传会话已结束"))
-		return
+	if u.Status != "open" || u.expired() {
+		return nil, nil, 0, errInvalid("上传会话已结束或过期")
 	}
-	if exp, parseErr := time.Parse(time.RFC3339Nano, u.ExpiresAt); parseErr == nil && time.Now().UTC().After(exp) {
-		httpwrap.WriteError(w, r, errInvalid("上传会话已过期"))
-		return
+	if u.TotalSize == 0 || (u.DirectUpload && partNo > 10000) {
+		return nil, nil, 0, errInvalid("分片编号无效")
 	}
-	driver, _, apiErr := s.storageReg.DriverForPolicy(r.Context(), u.PolicyID)
+	if _, ae := s.folderPolicyID(r.Context(), s.database, u.UserID, u.PolicyID); ae != nil {
+		return nil, nil, 0, ae
+	}
+	driver, _, ae := s.storageReg.DriverForPolicy(r.Context(), u.PolicyID)
+	return u, driver, partNo, ae
+}
+
+func (s *Service) handlePutPart(w http.ResponseWriter, r *http.Request) {
+	u, driver, partNo, apiErr := s.openPart(r)
 	if apiErr != nil {
 		httpwrap.WriteError(w, r, apiErr)
 		return
 	}
-	maxPart := u.ChunkSize
-	if maxPart <= 0 || (u.TotalSize >= 0 && u.TotalSize < maxPart) {
-		maxPart = u.TotalSize
-	}
-	if maxPart < 0 {
-		maxPart = 0
-	}
+	maxPart := min(u.ChunkSize, u.TotalSize)
 	rejectTooLarge := func() {
 		ae := domain.NewAPIError(http.StatusRequestEntityTooLarge, domain.CodeInvalidArgument, "分片大小超过限制", false)
 		ae.FieldErrors = map[string]string{"size_bytes": "分片大小超过限制"}
@@ -319,45 +339,81 @@ func (s *Service) handlePutPart(w http.ResponseWriter, r *http.Request) {
 		rejectTooLarge()
 		return
 	}
-	data, readErr := io.ReadAll(io.LimitReader(r.Body, maxPart+1))
-	if readErr != nil {
-		httpwrap.WriteError(w, r, errInvalid("读取分片失败"))
-		return
+	// Browser and API clients with a Content-Length can stream straight to
+	// the driver's staging area, without buffering parallel parts in memory.
+	size := r.ContentLength
+	var body io.Reader = r.Body
+	if size < 0 {
+		data, err := io.ReadAll(io.LimitReader(r.Body, maxPart+1))
+		if err != nil {
+			httpwrap.WriteError(w, r, errInvalid("读取分片失败"))
+			return
+		}
+		size = int64(len(data))
+		body = bytes.NewReader(data)
 	}
-	if int64(len(data)) > maxPart {
+	if size > maxPart {
 		rejectTooLarge()
 		return
 	}
-	etag, sha, written, err := driver.PutPart(r.Context(), u.StorageKey, u.DriverUploadID, partNo, bytes.NewReader(data), int64(len(data)))
+	if size == 0 {
+		httpwrap.WriteError(w, r, errInvalid("分片内容为空"))
+		return
+	}
+	etag, sha, written, err := driver.PutPart(r.Context(), u.StorageKey, u.DriverUploadID, partNo, body, size)
 	if err != nil {
 		httpwrap.WriteError(w, r, errStorageUnavailable("上传分片失败"))
 		return
 	}
+	if written != size {
+		httpwrap.WriteError(w, r, errStorageUnavailable("分片写入不完整"))
+		return
+	}
+	s.confirmPart(w, r, u, domain.CompletedPart{PartNo: partNo, SizeBytes: written, ETag: etag, SHA256: sha})
+}
+
+func (s *Service) confirmPart(w http.ResponseWriter, r *http.Request, u *uploadSession, part domain.CompletedPart) {
+	ctx := r.Context()
 	now := nowString()
-	_, err = s.database.Exec(r.Context(), `
-		INSERT INTO upload_parts (upload_id, part_no, size_bytes, etag, sha256, created_at)
-		VALUES (?, ?, ?, ?, ?, ?)
-		ON CONFLICT(upload_id, part_no) DO UPDATE SET
-			size_bytes = excluded.size_bytes, etag = excluded.etag, sha256 = excluded.sha256, created_at = excluded.created_at
-	`, id, partNo, written, etag, sha, now)
-	if err != nil {
-		httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "保存分片记录失败", true))
-		return
-	}
 	var confirmed int64
-	if err := s.database.QueryRow(r.Context(), `SELECT COALESCE(SUM(size_bytes), 0) FROM upload_parts WHERE upload_id = ?`, id).Scan(&confirmed); err != nil {
-		httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "统计已上传大小失败", true))
-		return
-	}
-	if _, err := s.database.Exec(r.Context(), `UPDATE upload_sessions SET confirmed_bytes = ?, updated_at = ? WHERE id = ?`, confirmed, now, id); err != nil {
-		httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "更新上传进度失败", true))
+	err := s.database.WithTx(ctx, func(tx *db.Tx) error {
+		// Serialize metadata changes only. Storage writes run in parallel.
+		var status string
+		if err := tx.QueryRow(ctx, s.forUpdate(`SELECT status, confirmed_bytes FROM upload_sessions WHERE id = ? AND user_id = ?`), u.ID, u.UserID).Scan(&status, &confirmed); err != nil {
+			return err
+		}
+		if status != "open" || u.expired() {
+			return errInvalid("上传会话已结束或过期")
+		}
+		var previous int64
+		err := tx.QueryRow(ctx, `SELECT size_bytes FROM upload_parts WHERE upload_id = ? AND part_no = ?`, u.ID, part.PartNo).Scan(&previous)
+		if err != nil && err != sql.ErrNoRows {
+			return err
+		}
+		confirmed += part.SizeBytes - previous
+		if confirmed > u.TotalSize {
+			return errInvalid("分片总大小超过文件大小")
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO upload_parts (upload_id, part_no, size_bytes, etag, sha256, created_at)
+			VALUES (?, ?, ?, ?, ?, ?)
+			ON CONFLICT(upload_id, part_no) DO UPDATE SET
+				size_bytes = excluded.size_bytes, etag = excluded.etag, sha256 = excluded.sha256, created_at = excluded.created_at
+		`, u.ID, part.PartNo, part.SizeBytes, part.ETag, part.SHA256, now); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE upload_sessions SET confirmed_bytes = ?, updated_at = ? WHERE id = ?`, confirmed, now, u.ID)
+		return err
+	})
+	if err != nil {
+		httpwrap.WriteError(w, r, asAPIError(err, 500, domain.CodeInternalError, "保存分片记录失败"))
 		return
 	}
 	httpwrap.WriteJSON(w, r, http.StatusOK, map[string]any{
-		"part_no":         partNo,
-		"size_bytes":      domain.FormatBytesString(written),
-		"etag":            etag,
-		"sha256":          sha,
+		"part_no":         part.PartNo,
+		"size_bytes":      domain.FormatBytesString(part.SizeBytes),
+		"etag":            part.ETag,
+		"sha256":          part.SHA256,
 		"confirmed_bytes": domain.FormatBytesString(confirmed),
 	})
 }
@@ -395,7 +451,7 @@ func (s *Service) handleCompleteUpload(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, errInvalid("上传会话已结束"))
 		return
 	}
-	if exp, parseErr := time.Parse(time.RFC3339Nano, u.ExpiresAt); parseErr == nil && time.Now().UTC().After(exp) {
+	if u.expired() {
 		httpwrap.WriteError(w, r, errInvalid("上传会话已过期"))
 		return
 	}
@@ -415,6 +471,11 @@ func (s *Service) handleCompleteUpload(w http.ResponseWriter, r *http.Request) {
 			httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "解析分片失败", true))
 			return
 		}
+		if cp.PartNo != len(parts)+1 {
+			rows.Close()
+			httpwrap.WriteError(w, r, errInvalid("上传分片不完整"))
+			return
+		}
 		sum += cp.SizeBytes
 		parts = append(parts, cp)
 	}
@@ -427,6 +488,14 @@ func (s *Service) handleCompleteUpload(w http.ResponseWriter, r *http.Request) {
 	if sum != u.TotalSize {
 		ae := domain.NewAPIError(http.StatusBadRequest, domain.CodeInvalidArgument, "已上传大小与声明大小不一致", false)
 		ae.FieldErrors = map[string]string{"total_size_bytes": "已上传分片大小总和不等于文件总大小"}
+		httpwrap.WriteError(w, r, ae)
+		return
+	}
+	if _, ae := s.validateParent(r.Context(), p.UserID, u.ParentID); ae != nil {
+		httpwrap.WriteError(w, r, ae)
+		return
+	}
+	if ae := CheckDAVLock(r.Context(), s.database, p.UserID, u.ParentID, false); ae != nil {
 		httpwrap.WriteError(w, r, ae)
 		return
 	}
@@ -444,11 +513,19 @@ func (s *Service) handleCompleteUpload(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, apiErr)
 		return
 	}
+	// Storage completion consumes the staged parts. Finish the commit even if
+	// the browser disconnects; a repeated complete will return the same node.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Minute)
+	defer cancel()
+	r = r.WithContext(ctx)
 	var meta *domain.ObjectMeta
 	if u.TotalSize == 0 {
 		meta, err = driver.PutObject(r.Context(), u.StorageKey, u.MimeType, bytes.NewReader(nil), 0)
 	} else {
 		meta, err = driver.CompleteMultipart(r.Context(), u.StorageKey, u.DriverUploadID, parts)
+		if d, ok := driver.(directPartDriver); ok && err != nil {
+			meta, err = d.UploadedObject(ctx, u.StorageKey)
+		}
 	}
 	if err != nil || meta == nil {
 		var curStatus, curResult string
@@ -466,13 +543,14 @@ func (s *Service) handleCompleteUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	if meta.SizeBytes != u.TotalSize {
 		_ = driver.DeleteObject(r.Context(), meta.StorageKey)
+		_ = s.cancelSession(r.Context(), u)
 		ae := domain.NewAPIError(http.StatusBadRequest, domain.CodeInvalidArgument, "实际对象大小与声明大小不一致", false)
 		ae.FieldErrors = map[string]string{"total_size_bytes": "实际对象大小与声明大小不一致"}
 		httpwrap.WriteError(w, r, ae)
 		return
 	}
-	if meta.SHA256 == "" {
-		meta.SHA256 = hashFromParts(parts)
+	if meta.SHA256 == "" && len(parts) == 1 {
+		meta.SHA256 = parts[0].SHA256
 	}
 	if meta.ETag == "" {
 		meta.ETag = meta.SHA256
@@ -515,6 +593,12 @@ func (s *Service) handleCompleteUpload(w http.ResponseWriter, r *http.Request) {
 		}
 		if curStatus != "open" {
 			return domain.NewAPIError(http.StatusBadRequest, domain.CodeInvalidArgument, "上传会话已结束", false)
+		}
+		if ae := s.checkWritePolicyTx(ctx, tx, p.UserID, u.PolicyID, u.MimeType, meta.SizeBytes, u.ID); ae != nil {
+			return ae
+		}
+		if ae := CheckDAVLock(ctx, tx, p.UserID, u.ParentID, false); ae != nil {
+			return ae
 		}
 		if _, err := tx.Exec(r.Context(), `
 			INSERT INTO objects (id, policy_id, storage_key, size_bytes, sha256, etag, mime_type, ref_count, created_at)
@@ -562,7 +646,23 @@ func (s *Service) handleCompleteUpload(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
-		_ = driver.DeleteObject(r.Context(), meta.StorageKey)
+		// The driver consumed the parts; a retry must start a fresh multipart
+		// upload. Check the durable status first in case COMMIT lost its reply.
+		if current, loadErr := s.loadUploadSession(context.WithoutCancel(ctx), p.UserID, u.ID); loadErr == nil {
+			if current.Status == "completed" {
+				if node, _, ae := s.loadOwnedNode(ctx, p.UserID, current.ResultNodeID, false); ae == nil {
+					httpwrap.WriteJSON(w, r, http.StatusOK, node)
+					return
+				}
+			} else {
+				// The multipart upload is consumed; use the original driver for
+				// cleanup even if this policy has since been disabled.
+				current.DriverUploadID = ""
+				if s.cancelSession(ctx, current) == nil {
+					_ = driver.DeleteObject(context.WithoutCancel(ctx), meta.StorageKey)
+				}
+			}
+		}
 		if ae, ok := err.(*domain.APIError); ok {
 			httpwrap.WriteError(w, r, ae)
 		} else {
@@ -596,18 +696,61 @@ func (s *Service) handleCompleteUpload(w http.ResponseWriter, r *http.Request) {
 	httpwrap.WriteJSON(w, r, http.StatusCreated, node)
 }
 
-func hashFromParts(parts []domain.CompletedPart) string {
-	if len(parts) == 0 {
-		return ""
+func (s *Service) cancelSession(ctx context.Context, u *uploadSession) *domain.APIError {
+	ctx = context.WithoutCancel(ctx)
+	now := nowString()
+	var handled bool
+	err := s.database.WithTx(ctx, func(tx *db.Tx) error {
+		var status string
+		if err := tx.QueryRow(ctx, s.forUpdate(`SELECT status FROM upload_sessions WHERE id = ? AND user_id = ?`), u.ID, u.UserID).Scan(&status); err != nil {
+			return err
+		}
+		if status == "completed" {
+			return errInvalid("上传已完成")
+		}
+		if status != "open" {
+			handled = true
+			return nil
+		}
+		if _, err := tx.Exec(ctx, `UPDATE upload_sessions SET status = 'canceled', confirmed_bytes = 0, updated_at = ? WHERE id = ?`, now, u.ID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM upload_parts WHERE upload_id = ?`, u.ID); err != nil {
+			return err
+		}
+		var reserved int64
+		err := tx.QueryRow(ctx, `
+			UPDATE quota_reservations SET status = 'released', updated_at = ?
+			WHERE operation_id = ? AND user_id = ? AND status = 'reserved' RETURNING bytes
+		`, now, u.OperationID, u.UserID).Scan(&reserved)
+		if err == sql.ErrNoRows {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		handled = true
+		_, err = tx.Exec(ctx, `
+			UPDATE users SET quota_reserved_bytes = CASE WHEN quota_reserved_bytes >= ? THEN quota_reserved_bytes - ? ELSE 0 END,
+				updated_at = ? WHERE id = ?
+		`, reserved, reserved, now, u.UserID)
+		return err
+	})
+	if err != nil {
+		return asAPIError(err, 500, domain.CodeInternalError, "取消上传失败")
 	}
-	if len(parts) == 1 && parts[0].SHA256 != "" {
-		return parts[0].SHA256
+	if !handled {
+		if ae := s.authSvc.ReleaseQuota(ctx, u.UserID, u.OperationID); ae != nil {
+			return ae
+		}
 	}
-	h := sha256.New()
-	for _, p := range parts {
-		h.Write([]byte(p.SHA256))
+	if u.DriverUploadID != "" {
+		driver, _, ae := s.storageReg.DriverForPolicy(ctx, u.PolicyID)
+		if ae != nil || driver.AbortMultipart(ctx, u.StorageKey, u.DriverUploadID) != nil {
+			return errStorageUnavailable("已释放配额，清理临时分片失败")
+		}
 	}
-	return hex.EncodeToString(h.Sum(nil))
+	return nil
 }
 
 func (s *Service) handleCancelUpload(w http.ResponseWriter, r *http.Request) {
@@ -626,29 +769,16 @@ func (s *Service) handleCancelUpload(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if u.Status == "completed" {
-		httpwrap.WriteError(w, r, errInvalid("已完成的上传会话不能取消"))
-		return
-	}
-	if u.Status == "canceled" {
+	if u.Status == "expired" {
 		httpwrap.WriteNoContent(w, r)
 		return
 	}
-	driver, _, apiErr := s.storageReg.DriverForPolicy(r.Context(), u.PolicyID)
-	if apiErr == nil && driver != nil {
-		_ = driver.AbortMultipart(r.Context(), u.StorageKey, u.DriverUploadID)
-	}
-	if apiErr := s.authSvc.ReleaseQuota(r.Context(), p.UserID, u.OperationID); apiErr != nil {
+	if apiErr := s.cancelSession(r.Context(), u); apiErr != nil {
 		httpwrap.WriteError(w, r, apiErr)
 		return
 	}
-	now := nowString()
-	if _, err := s.database.Exec(r.Context(), `
-		UPDATE upload_sessions SET status = 'canceled', updated_at = ? WHERE id = ? AND user_id = ?
-	`, now, id, p.UserID); err != nil {
-		httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "取消上传失败", true))
-		return
+	if u.Status == "open" {
+		s.recordAudit(r.Context(), r, p, "upload.cancel", "upload", id, map[string]any{"display_name": u.DisplayName})
 	}
-	s.recordAudit(r.Context(), r, p, "upload.cancel", "upload", id, map[string]any{"display_name": u.DisplayName})
 	httpwrap.WriteNoContent(w, r)
 }

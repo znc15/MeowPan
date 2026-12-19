@@ -39,6 +39,12 @@ func NewService(database *db.DB, cfg *config.Config, authSvc domain.AuthService,
 // RegisterRoutes registers file-related routes on mux.
 func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 	s.registerExtras(mux)
+	s.registerSync(mux)
+	s.registerUploadRoutes(mux)
+	s.registerBrowseRoutes(mux)
+	s.registerVersionRoutes(mux)
+	s.registerPolicyRoutes(mux)
+	s.registerFileApps(mux)
 	auth := s.authSvc.RequireAuth
 	csrf := s.authSvc.RequireCSRF
 	mux.Handle("GET /api/v1/files", auth(http.HandlerFunc(s.handleListFiles)))
@@ -230,36 +236,7 @@ func sniffMimeByName(name string, declared string) string {
 }
 
 func (s *Service) resolvePolicy(ctx context.Context, ownerID, requested string) (string, domain.StorageDriver, *domain.StoragePolicyInfo, *domain.APIError) {
-	policyID := strings.TrimSpace(requested)
-	if policyID == "" {
-		var def string
-		err := s.database.QueryRow(ctx, `
-			SELECT g.default_policy_id
-			FROM users u JOIN groups g ON g.id = u.group_id
-			WHERE u.id = ?
-		`, ownerID).Scan(&def)
-		if err == nil && strings.TrimSpace(def) != "" {
-			policyID = def
-		}
-	}
-	if policyID == "" {
-		var def string
-		err := s.database.QueryRow(ctx, `SELECT id FROM storage_policies WHERE is_default = 1 AND enabled = 1 LIMIT 1`).Scan(&def)
-		if err == nil {
-			policyID = def
-		}
-	}
-	if policyID == "" {
-		policyID = "pol-local"
-	}
-	driver, info, apiErr := s.storageReg.DriverForPolicy(ctx, policyID)
-	if apiErr != nil {
-		return "", nil, nil, apiErr
-	}
-	if info == nil {
-		info = &domain.StoragePolicyInfo{ID: policyID}
-	}
-	return policyID, driver, info, nil
+	return s.resolveWritePolicy(ctx, ownerID, "root", requested, "", -1)
 }
 
 func (s *Service) forUpdate(query string) string {
@@ -270,32 +247,7 @@ func (s *Service) forUpdate(query string) string {
 }
 
 func (s *Service) resolveFolderPolicy(ctx context.Context, ownerID, requested string) (string, *domain.APIError) {
-	isEnabled := func(policyID string) bool {
-		policyID = strings.TrimSpace(policyID)
-		if policyID == "" {
-			return false
-		}
-		var id string
-		err := s.database.QueryRow(ctx, `SELECT id FROM storage_policies WHERE id = ? AND enabled = 1`, policyID).Scan(&id)
-		return err == nil && id != ""
-	}
-	requested = strings.TrimSpace(requested)
-	if requested != "" {
-		if isEnabled(requested) {
-			return requested, nil
-		}
-	}
-	var groupDefault string
-	if err := s.database.QueryRow(ctx, `
-		SELECT g.default_policy_id FROM users u JOIN groups g ON g.id = u.group_id WHERE u.id = ?
-	`, ownerID).Scan(&groupDefault); err == nil && isEnabled(groupDefault) {
-		return groupDefault, nil
-	}
-	var defaultPolicy string
-	if err := s.database.QueryRow(ctx, `SELECT id FROM storage_policies WHERE is_default = 1 AND enabled = 1 LIMIT 1`).Scan(&defaultPolicy); err == nil && defaultPolicy != "" {
-		return defaultPolicy, nil
-	}
-	return "pol-local", nil
+	return s.folderPolicyID(ctx, s.database, ownerID, requested)
 }
 
 // commitQuotaInTx transitions a DB-backed quota reservation to committed in the

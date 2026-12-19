@@ -15,10 +15,13 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/text/unicode/norm"
 
+	"github.com/meowpan/server/internal/auth"
 	"github.com/meowpan/server/internal/config"
 	"github.com/meowpan/server/internal/db"
 	"github.com/meowpan/server/internal/domain"
+	"github.com/meowpan/server/internal/files"
 	"github.com/meowpan/server/internal/httpwrap"
+	"github.com/meowpan/server/internal/jobs"
 )
 
 // Service implements trash listing, restore, purge and empty endpoints.
@@ -202,7 +205,8 @@ func (s *Service) handleListTrash(w http.ResponseWriter, r *http.Request) {
 		SELECT `+nodeSelectColumns+`
 		FROM nodes n
 		WHERE n.owner_id = ? AND n.deleted_at IS NOT NULL
-			AND NOT EXISTS (SELECT 1 FROM nodes p WHERE p.id = n.parent_id AND p.deleted_at IS NOT NULL)
+			AND (n.deleted_root_id = n.id OR (n.deleted_root_id = '' AND NOT EXISTS (
+                    SELECT 1 FROM nodes p WHERE p.id = n.parent_id AND p.owner_id=n.owner_id AND p.deleted_at IS NOT NULL)))
 		ORDER BY n.deleted_at DESC, n.id DESC
 	`, p.UserID)
 	if err != nil {
@@ -238,10 +242,12 @@ func (s *Service) handleListTrash(w http.ResponseWriter, r *http.Request) {
 				SELECT id, kind, size_bytes FROM nodes WHERE id = ? AND owner_id = ?
 				UNION ALL
 				SELECT n.id, n.kind, n.size_bytes FROM nodes n JOIN sub ON n.parent_id = sub.id
-				WHERE n.owner_id = ? AND n.deleted_at IS NOT NULL
+				WHERE n.owner_id = ? AND n.deleted_at IS NOT NULL AND (n.deleted_root_id = ? OR n.deleted_root_id = '')
 			)
-			SELECT COUNT(*), COALESCE(SUM(CASE WHEN kind = 'file' THEN size_bytes ELSE 0 END), 0) FROM sub
-		`, raw.node.ID, p.UserID, p.UserID).Scan(&count, &bytes); err != nil {
+			SELECT COUNT(*), COALESCE(SUM(CASE WHEN kind = 'file' THEN size_bytes ELSE 0 END), 0) +
+                (SELECT COALESCE(SUM(size_bytes),0) FROM file_history WHERE node_id IN (SELECT id FROM sub))
+            FROM sub
+		`, raw.node.ID, p.UserID, p.UserID, raw.node.ID).Scan(&count, &bytes); err != nil {
 			httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "统计回收站项失败", true))
 			return
 		}
@@ -411,12 +417,31 @@ func (s *Service) handleRestoreTrash(w http.ResponseWriter, r *http.Request) {
 	now := nowString()
 	etagSum := sha256Hex(fmt.Sprintf("%s|%d|%s|%s", node.ID, newVersion, now, displayName))
 	err = s.database.WithTx(r.Context(), func(tx *db.Tx) error {
-		if _, err := tx.Exec(r.Context(), `
+		if ae := files.CheckDAVLock(r.Context(), tx, p.UserID, targetParent, false); ae != nil {
+			return ae
+		}
+		if targetParent != "root" {
+			var locked bool
+			if err := tx.QueryRow(r.Context(), "SELECT locked FROM nodes WHERE id=? AND owner_id=? AND kind='folder' AND deleted_at IS NULL", targetParent, p.UserID).Scan(&locked); err != nil {
+				if err == sql.ErrNoRows {
+					return errNotFound()
+				}
+				return err
+			}
+			if locked {
+				return statusErr(http.StatusLocked, domain.CodePermissionDenied, "目标目录已锁定", false)
+			}
+		}
+		res, err := tx.Exec(r.Context(), `
 			UPDATE nodes SET parent_id = ?, display_name = ?, normalized_name = ?, version = ?, etag = ?,
 				deleted_at = NULL, purge_at = NULL, original_parent_id = '', deleted_root_id = '', updated_at = ?
 			WHERE id = ? AND owner_id = ? AND deleted_at IS NOT NULL
-		`, targetParent, displayName, normName, newVersion, etagSum, now, id, p.UserID); err != nil {
+		`, targetParent, displayName, normName, newVersion, etagSum, now, id, p.UserID)
+		if err != nil {
 			return err
+		}
+		if changed, _ := res.RowsAffected(); changed == 0 {
+			return errNotFound()
 		}
 		var descIDs []string
 		for _, subID := range ids {
@@ -431,7 +456,7 @@ func (s *Service) handleRestoreTrash(w http.ResponseWriter, r *http.Request) {
 				args = append(args, subID)
 			}
 			if _, err := tx.Exec(r.Context(), `
-				UPDATE nodes SET deleted_at = NULL, purge_at = NULL, deleted_root_id = '', updated_at = ?
+				UPDATE nodes SET deleted_at = NULL, purge_at = NULL, original_parent_id = '', deleted_root_id = '', updated_at = ?
 				WHERE owner_id = ? AND id IN (`+placeholders(len(descIDs))+`)
 			`, args...); err != nil {
 				return err
@@ -440,7 +465,11 @@ func (s *Service) handleRestoreTrash(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
-		httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "还原失败", true))
+		if ae, ok := err.(*domain.APIError); ok {
+			httpwrap.WriteError(w, r, ae)
+		} else {
+			httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "还原失败", true))
+		}
 		return
 	}
 	restored, _, apiErr := s.loadOwnedNode(r.Context(), p.UserID, id, false)
@@ -452,12 +481,6 @@ func (s *Service) handleRestoreTrash(w http.ResponseWriter, r *http.Request) {
 		"target_parent_id": targetParent, "subtree_count": len(ids), "auto_renamed": displayName != node.DisplayName,
 	})
 	httpwrap.WriteJSON(w, r, http.StatusOK, restored)
-}
-
-type objectCleanup struct {
-	ObjectID   string
-	PolicyID   string
-	StorageKey string
 }
 
 func sha256Hex(s string) string {
@@ -473,16 +496,14 @@ func (s *Service) purgeNodes(ctx context.Context, r *http.Request, p *domain.Pri
 		Size     int64
 		ObjectID string
 	}
-	type objectRef struct {
-		ObjectID   string
-		PolicyID   string
-		StorageKey string
-	}
+	// Database-backed quota and cleanup jobs commit with the deletion.
+	_, dbQuota := s.authSvc.(*auth.Service)
+	_, dbJobs := s.jobs.(*jobs.Runner)
 	now := nowString()
 	var ids []string
 	var totalBytes int64
 	var zeroRefObjectIDs []string
-	var zeroRefObjects []objectRef
+
 	err := s.database.WithTx(ctx, func(tx *db.Tx) error {
 		var rows *sql.Rows
 		var err error
@@ -536,6 +557,14 @@ func (s *Service) purgeNodes(ctx context.Context, r *http.Request, p *domain.Pri
 				objCounts[nr.ObjectID]++
 			}
 		}
+		history, refs, err := files.HistoryForPurge(ctx, tx, ids)
+		if err != nil {
+			return err
+		}
+		totalBytes += history
+		for object, count := range refs {
+			objCounts[object] += count
+		}
 		deleteArgs := make([]any, 0, len(ids)+1)
 		deleteArgs = append(deleteArgs, p.UserID)
 		for _, id := range ids {
@@ -551,35 +580,26 @@ func (s *Service) purgeNodes(ctx context.Context, r *http.Request, p *domain.Pri
 			return domain.NewAPIError(http.StatusConflict, domain.CodeVersionConflict, "回收站状态已变化，请重试", false)
 		}
 		for objID, dec := range objCounts {
-			var refCount int
-			err := tx.QueryRow(ctx, `SELECT ref_count FROM objects WHERE id = ?`, objID).Scan(&refCount)
-			if err == sql.ErrNoRows {
-				continue
-			}
-			if err != nil {
+			var remaining int
+			var after sql.NullString
+			if err := tx.QueryRow(ctx, `UPDATE objects SET
+   ref_count=CASE WHEN ref_count>? THEN ref_count-? ELSE 0 END,
+   purge_after=CASE WHEN ref_count>? THEN NULL WHEN purge_after>? THEN purge_after ELSE ? END
+   WHERE id=? RETURNING ref_count,purge_after`, dec, dec, dec, now, now, objID).Scan(&remaining, &after); err != nil {
 				return err
 			}
-			remaining := refCount - dec
-			if remaining < 0 {
-				remaining = 0
-			}
-			if _, err := tx.Exec(ctx, `
-				UPDATE objects SET
-					ref_count = CASE WHEN ref_count > ? THEN ref_count - ? ELSE 0 END,
-					purge_after = ?
-				WHERE id = ?
-			`, dec, dec, now, objID); err != nil {
-				return err
-			}
-			if remaining <= 0 {
+			if remaining == 0 && after.String <= now {
 				zeroRefObjectIDs = append(zeroRefObjectIDs, objID)
-				if s.jobs == nil {
-					var policyID, storageKey string
-					if err := tx.QueryRow(ctx, `SELECT policy_id, storage_key FROM objects WHERE id = ?`, objID).Scan(&policyID, &storageKey); err == nil {
-						zeroRefObjects = append(zeroRefObjects, objectRef{ObjectID: objID, PolicyID: policyID, StorageKey: storageKey})
-					}
-				}
 			}
+		}
+		if dbQuota && totalBytes > 0 {
+			if _, err := tx.Exec(ctx, `UPDATE users SET quota_used_bytes=CASE WHEN quota_used_bytes>=? THEN quota_used_bytes-? ELSE 0 END,updated_at=? WHERE id=?`, totalBytes, totalBytes, now, p.UserID); err != nil {
+				return err
+			}
+		}
+		if dbJobs && len(zeroRefObjectIDs) > 0 {
+			_, err := jobs.EnqueueTx(ctx, tx, p.UserID, "purge_objects", map[string]any{"object_ids": zeroRefObjectIDs}, httpwrap.RequestID(ctx))
+			return err
 		}
 		return nil
 	})
@@ -592,28 +612,19 @@ func (s *Service) purgeNodes(ctx context.Context, r *http.Request, p *domain.Pri
 	if len(ids) == 0 {
 		return nil
 	}
-	if apiErr := s.authSvc.AdjustUsedQuota(ctx, p.UserID, -totalBytes); apiErr != nil {
-		return apiErr
-	}
-	if s.jobs != nil {
-		if len(zeroRefObjectIDs) > 0 {
-			_, _ = s.jobs.Enqueue(ctx, p.UserID, "purge_objects", map[string]any{"object_ids": zeroRefObjectIDs}, httpwrap.RequestID(ctx))
+	if !dbQuota {
+		if apiErr := s.authSvc.AdjustUsedQuota(context.WithoutCancel(ctx), p.UserID, -totalBytes); apiErr != nil {
+			return apiErr
 		}
-	} else {
-		for _, obj := range zeroRefObjects {
-			driver, _, apiErr := s.storageReg.DriverForPolicy(ctx, obj.PolicyID)
-			if apiErr != nil {
-				return apiErr
+	}
+	if !dbJobs && len(zeroRefObjectIDs) > 0 {
+		payload := map[string]any{"object_ids": zeroRefObjectIDs}
+		if s.jobs != nil {
+			if _, err := s.jobs.Enqueue(ctx, p.UserID, "purge_objects", payload, httpwrap.RequestID(ctx)); err != nil {
+				return statusErr(503, domain.CodeStorageUnavailable, "清理任务入队失败", true)
 			}
-			if driver == nil {
-				return statusErr(http.StatusServiceUnavailable, domain.CodeStorageUnavailable, "存储驱动不可用", true)
-			}
-			if err := driver.DeleteObject(ctx, obj.StorageKey); err != nil {
-				return statusErr(http.StatusServiceUnavailable, domain.CodeStorageUnavailable, "清理存储对象失败", true)
-			}
-			if _, err := s.database.Exec(ctx, `DELETE FROM objects WHERE id = ? AND ref_count <= 0`, obj.ObjectID); err != nil {
-				return statusErr(http.StatusInternalServerError, domain.CodeInternalError, "删除对象记录失败", true)
-			}
+		} else if _, err := jobs.NewRunner(s.database, s.storageReg, nil).PurgeObjects(ctx, payload); err != nil {
+			return statusErr(503, domain.CodeStorageUnavailable, "清理存储对象失败", true)
 		}
 	}
 	s.recordAudit(r, p, action, rootID, map[string]any{

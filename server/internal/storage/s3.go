@@ -846,7 +846,86 @@ func (d *S3Driver) DeleteObject(ctx context.Context, storageKey string) error {
 }
 
 func (d *S3Driver) PresignGet(ctx context.Context, storageKey string, ttl time.Duration) (string, error) {
-	if ttl <= 0 {
+	if ttl > 0 {
+		ttl = max(ttl, time.Minute)
+	}
+	return d.presign(http.MethodGet, storageKey, url.Values{}, 0, ttl)
+}
+
+// PresignPart binds a browser PUT to one multipart upload, part and exact length.
+func (d *S3Driver) PresignPart(storageKey, uploadID string, partNo int, size int64, ttl time.Duration) (string, error) {
+	if uploadID == "" || partNo < 1 || partNo > 10000 || size < 1 || size > 5<<30 {
+		return "", errors.New("invalid multipart upload part")
+	}
+	query := url.Values{"uploadId": {uploadID}, "partNumber": {strconv.Itoa(partNo)}}
+	return d.presign(http.MethodPut, storageKey, query, size, ttl)
+}
+
+// UploadedPart reads the provider's own metadata, including when bucket CORS
+// does not expose ETag to JavaScript.
+func (d *S3Driver) UploadedPart(ctx context.Context, storageKey, uploadID string, partNo int) (domain.CompletedPart, error) {
+	var part domain.CompletedPart
+	_, key, err := d.fullKey(storageKey)
+	if err != nil {
+		return part, err
+	}
+	query := url.Values{
+		"uploadId": {uploadID}, "max-parts": {"1"},
+		"part-number-marker": {strconv.Itoa(partNo - 1)},
+	}
+	req, err := d.newSignedRequest(ctx, http.MethodGet, key, query, nil, nil, 0, emptyPayloadSHA256)
+	if err != nil {
+		return part, err
+	}
+	resp, err := d.do(req)
+	if err != nil {
+		return part, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return part, s3ResponseError(resp)
+	}
+	var result struct {
+		UploadID string `xml:"UploadId"`
+		Part     struct {
+			Number int    `xml:"PartNumber"`
+			Size   int64  `xml:"Size"`
+			ETag   string `xml:"ETag"`
+		} `xml:"Part"`
+	}
+	if err := xml.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&result); err != nil {
+		return part, err
+	}
+	p := result.Part
+	if result.UploadID != uploadID || p.Number != partNo || strings.TrimSpace(p.ETag) == "" {
+		return part, errors.New("multipart upload part not found")
+	}
+	return domain.CompletedPart{PartNo: p.Number, SizeBytes: p.Size, ETag: p.ETag}, nil
+}
+
+// UploadedObject checks a session's unique destination if the completion reply was lost.
+func (d *S3Driver) UploadedObject(ctx context.Context, storageKey string) (*domain.ObjectMeta, error) {
+	clean, key, err := d.fullKey(storageKey)
+	if err != nil {
+		return nil, err
+	}
+	req, err := d.newSignedRequest(ctx, http.MethodHead, key, nil, nil, nil, 0, emptyPayloadSHA256)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := d.do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || resp.ContentLength < 0 || resp.Header.Get("ETag") == "" {
+		return nil, errors.New("completed object not found")
+	}
+	return &domain.ObjectMeta{StorageKey: clean, SizeBytes: resp.ContentLength, ETag: resp.Header.Get("ETag")}, nil
+}
+
+func (d *S3Driver) presign(method, storageKey string, query url.Values, size int64, ttl time.Duration) (string, error) {
+	if ttl < time.Second {
 		return "", errors.New("presign ttl must be positive")
 	}
 	_, fullKey, err := d.fullKey(storageKey)
@@ -858,9 +937,6 @@ func (d *S3Driver) PresignGet(ctx context.Context, storageKey string, ttl time.D
 		return "", err
 	}
 	seconds := int64(ttl / time.Second)
-	if seconds < 60 {
-		seconds = 60
-	}
 	if seconds > 3600 {
 		seconds = 3600
 	}
@@ -868,21 +944,24 @@ func (d *S3Driver) PresignGet(ctx context.Context, storageKey string, ttl time.D
 	amzDate := now.Format("20060102T150405Z")
 	date := now.Format("20060102")
 	scope := d.scopeFor(date)
-	query := url.Values{
-		"X-Amz-Algorithm":     {"AWS4-HMAC-SHA256"},
-		"X-Amz-Credential":    {d.cfg.AccessKeyID + "/" + scope},
-		"X-Amz-Date":          {amzDate},
-		"X-Amz-Expires":       {strconv.FormatInt(seconds, 10)},
-		"X-Amz-SignedHeaders": {"host"},
-	}
-	canonicalQuery := encodeQuery(query)
+	signedHeaders := "host"
 	canonicalHeaders := "host:" + host + "\n"
+	if method == http.MethodPut {
+		signedHeaders = "content-length;host"
+		canonicalHeaders = "content-length:" + strconv.FormatInt(size, 10) + "\n" + canonicalHeaders
+	}
+	query.Set("X-Amz-Algorithm", "AWS4-HMAC-SHA256")
+	query.Set("X-Amz-Credential", d.cfg.AccessKeyID+"/"+scope)
+	query.Set("X-Amz-Date", amzDate)
+	query.Set("X-Amz-Expires", strconv.FormatInt(seconds, 10))
+	query.Set("X-Amz-SignedHeaders", signedHeaders)
+	canonicalQuery := encodeQuery(query)
 	canonicalRequest := strings.Join([]string{
-		http.MethodGet,
+		method,
 		canonicalPath,
 		canonicalQuery,
 		canonicalHeaders,
-		"host",
+		signedHeaders,
 		"UNSIGNED-PAYLOAD",
 	}, "\n")
 	stringToSign := strings.Join([]string{

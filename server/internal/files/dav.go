@@ -3,6 +3,7 @@ package files
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
@@ -111,7 +112,13 @@ func (s *Service) accounts(r *http.Request) (any, error) {
 			return nil, errConflict("账号创建失败，请更换用户名")
 		}
 	} else {
-		e = db.Changed(s.database.Exec(ctx, "UPDATE webdav_accounts SET name=?,root_path=?,read_only=?,enabled=? WHERE user_id=? AND id=?", name, root, ro, on, uid, id))
+		e = s.database.WithTx(ctx, func(tx *db.Tx) error {
+			if _, err := tx.Exec(ctx, `DELETE FROM dav_locks WHERE account_id=? AND user_id=? AND EXISTS (
+ SELECT 1 FROM webdav_accounts WHERE id=? AND (root_path<>? OR ?=1 OR ?=0))`, id, uid, id, root, ro, on); err != nil {
+				return err
+			}
+			return db.Changed(tx.Exec(ctx, "UPDATE webdav_accounts SET name=?,root_path=?,read_only=?,enabled=? WHERE user_id=? AND id=?", name, root, ro, on, uid, id))
+		})
 	}
 	if e != nil {
 		return nil, e
@@ -147,10 +154,10 @@ func (s *Service) davFind(ctx context.Context, uid, raw string, folder bool) (st
 	return id, nil
 }
 
-const davMethods = "OPTIONS, PROPFIND, GET, HEAD, PUT, MKCOL, DELETE, MOVE, COPY"
+const davMethods = "OPTIONS, PROPFIND, GET, HEAD, PUT, MKCOL, DELETE, MOVE, COPY, LOCK, UNLOCK"
 
 func (s *Service) dav(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("DAV", "1")
+	w.Header().Set("DAV", "1, 2")
 	w.Header().Set("Allow", davMethods)
 	if r.Method == "OPTIONS" {
 		w.WriteHeader(200)
@@ -203,18 +210,65 @@ func (s *Service) dav(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, e := s.davFind(ctx, uid, full, false)
-	if e != nil && r.Method != "PUT" && r.Method != "MKCOL" {
+	if e != nil && e != sql.ErrNoRows {
+		if _, ok := e.(*domain.APIError); ok {
+			w.WriteHeader(404)
+		} else {
+			w.WriteHeader(500)
+		}
+		return
+	}
+	if e != nil && r.Method != "PUT" && r.Method != "MKCOL" && r.Method != "LOCK" {
 		w.WriteHeader(404)
 		return
 	}
-	if name == "" && r.Method != "PROPFIND" {
+	if name == "" && r.Method != "PROPFIND" && r.Method != "LOCK" && r.Method != "UNLOCK" {
 		w.WriteHeader(403)
 		return
 	}
+	proof, ok := s.davIf(r, uid, account, id, resolve)
+	if !ok {
+		w.WriteHeader(412)
+		return
+	}
+	ctx = context.WithValue(r.Context(), davProofKey{}, proof)
+	r = r.WithContext(ctx)
 	r.SetPathValue("id", id)
+	allowedWrite := func(target string, subtree bool) bool {
+		if ae := CheckDAVLock(ctx, s.database, uid, target, subtree); ae != nil {
+			httpwrap.WriteError(w, r, ae)
+			return false
+		}
+		return true
+	}
+	if r.Method == "MOVE" || r.Method == "DELETE" {
+		n, _, ae := s.loadOwnedNode(ctx, uid, id, false)
+		if ae != nil {
+			httpwrap.WriteError(w, r, ae)
+			return
+		}
+		if n.Locked {
+			w.WriteHeader(423)
+			return
+		}
+		if !allowedWrite(id, true) || !allowedWrite(n.ParentID, false) {
+			return
+		}
+		if len(proof.tokens) > 0 {
+			w = davRemoveWriter{ResponseWriter: w, onSuccess: func() {
+				_, _ = s.database.Exec(ctx, `WITH RECURSIVE tree(id) AS (
+      SELECT CAST(? AS TEXT) UNION ALL SELECT n.id FROM nodes n JOIN tree t ON n.parent_id=t.id WHERE n.owner_id=?
+     ) DELETE FROM dav_locks WHERE user_id=? AND node_id IN (SELECT id FROM tree)`, id, uid, uid)
+			}}
+		}
+	}
 	switch r.Method {
 	case "PROPFIND":
-		s.davList(w, r, uid, id)
+		s.davList(w, r, uid, id, account)
+	case "LOCK":
+		s.davLockRequest(w, r, uid, account, id, full, name)
+	case "UNLOCK":
+		s.davUnlock(w, r, uid, account, id)
 	case "GET", "HEAD":
 		s.handleDownloadFile(w, r)
 	case "DELETE":
@@ -230,6 +284,9 @@ func (s *Service) dav(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(405)
 				return
 			}
+			if !allowedWrite(parent, false) {
+				return
+			}
 			s.handleCreateFolder(w, davBody(r, parent, name))
 			return
 		}
@@ -241,9 +298,20 @@ func (s *Service) dav(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(409)
 				return
 			}
+			if match := strings.Trim(r.Header.Get("If-Match"), `"`); match != "" && match != "*" && match != strings.Trim(n.ETag, `"`) {
+				w.WriteHeader(412)
+				return
+			}
+			if r.Header.Get("If-None-Match") == "*" {
+				w.WriteHeader(412)
+				return
+			}
 			in.Existing = n
 			in.Policy = n.PolicyID
 			status = 204
+		} else if r.Header.Get("If-Match") != "" {
+			w.WriteHeader(412)
+			return
 		}
 		if _, e = s.StoreStream(ctx, in, r.Body); e != nil {
 			httpwrap.WriteError(w, r, asAPIError(e, 500, domain.CodeInternalError, "写入失败"))
@@ -266,7 +334,13 @@ func (s *Service) dav(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(409)
 			return
 		}
-		if _, er = s.davFind(ctx, uid, dst, false); er == nil {
+		if !allowedWrite(parent, false) {
+			return
+		}
+		if destID, err := s.davFind(ctx, uid, dst, false); err == nil {
+			if !allowedWrite(destID, true) {
+				return
+			}
 			w.WriteHeader(412)
 			return
 		}
@@ -278,6 +352,18 @@ func (s *Service) dav(w http.ResponseWriter, r *http.Request) {
 	default:
 		w.WriteHeader(405)
 	}
+}
+
+type davRemoveWriter struct {
+	http.ResponseWriter
+	onSuccess func()
+}
+
+func (w davRemoveWriter) WriteHeader(code int) {
+	if code >= 200 && code < 300 {
+		w.onSuccess()
+	}
+	w.ResponseWriter.WriteHeader(code)
 }
 
 type davMoveWriter struct{ http.ResponseWriter }
@@ -298,7 +384,7 @@ func davBody(r *http.Request, parent, name string) *http.Request {
 	return r
 }
 
-func (s *Service) davList(w http.ResponseWriter, r *http.Request, uid, id string) {
+func (s *Service) davList(w http.ResponseWriter, r *http.Request, uid, id, account string) {
 	depth := r.Header.Get("Depth")
 	if depth != "" && depth != "0" && depth != "1" {
 		w.WriteHeader(403)
@@ -330,6 +416,37 @@ func (s *Service) davList(w http.ResponseWriter, r *http.Request, uid, id string
 			}
 			list = append(list, child)
 		}
+		if rows.Err() != nil {
+			w.WriteHeader(500)
+			return
+		}
+	}
+	locks, err := activeDAVLocks(ctx, s.database, uid, id, false)
+	if err != nil {
+		w.WriteHeader(500)
+		return
+	}
+	childLocks := map[string]davLock{}
+	if len(list) > 1 {
+		rows, err := s.database.Query(ctx, `SELECT l.node_id,l.account_id,l.token,l.depth,l.expires_at FROM dav_locks l JOIN nodes n ON n.id=l.node_id
+  WHERE l.user_id=? AND l.expires_at>? AND n.parent_id=? AND n.deleted_at IS NULL`, uid, time.Now().Unix(), id)
+		if err != nil {
+			w.WriteHeader(500)
+			return
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var l davLock
+			if rows.Scan(&l.node, &l.account, &l.token, &l.depth, &l.expires) != nil {
+				w.WriteHeader(500)
+				return
+			}
+			childLocks[l.node] = l
+		}
+		if rows.Err() != nil {
+			w.WriteHeader(500)
+			return
+		}
 	}
 	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
 	w.WriteHeader(207)
@@ -350,8 +467,23 @@ func (s *Service) davList(w http.ResponseWriter, r *http.Request, uid, id string
 		fmt.Fprint(w, "</D:href><D:propstat><D:prop><D:displayname>")
 		xml.EscapeText(w, []byte(v.DisplayName))
 		fmt.Fprintf(w, "</D:displayname><D:resourcetype>%s</D:resourcetype><D:getcontentlength>%s</D:getcontentlength><D:getlastmodified>%s</D:getlastmodified><D:getetag>", kind, v.SizeBytes, t.UTC().Format(http.TimeFormat))
-		xml.EscapeText(w, []byte(v.ETag))
-		fmt.Fprint(w, "</D:getetag></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>")
+		if v.ETag != "" {
+			xml.EscapeText(w, []byte(`"`+strings.Trim(v.ETag, `"`)+`"`))
+		}
+		fmt.Fprint(w, `</D:getetag><D:supportedlock><D:lockentry><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockentry></D:supportedlock><D:lockdiscovery>`)
+		for _, l := range locks {
+			if i > 0 {
+				if l.depth == "0" {
+					continue
+				}
+				l.distance++
+			}
+			l.writeXML(w, href, account)
+		}
+		if l, ok := childLocks[v.ID]; ok {
+			l.writeXML(w, href, account)
+		}
+		fmt.Fprint(w, "</D:lockdiscovery></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>")
 	}
 	fmt.Fprint(w, "</D:multistatus>")
 }

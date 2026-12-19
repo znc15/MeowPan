@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"path"
 	"strings"
+	"time"
 )
 
 func (s *Service) registerExtras(mux *http.ServeMux) {
@@ -23,7 +24,7 @@ func (s *Service) registerExtras(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/files/{id}/direct-links", secure(httpwrap.Endpoint(200, s.links)))
 	mux.Handle("POST /api/v1/files/{id}/direct-links", secure(httpwrap.Endpoint(201, s.links)))
 	mux.Handle("DELETE /api/v1/direct-links/{id}", secure(httpwrap.Endpoint(204, s.links)))
-	mux.HandleFunc("GET /d/{token}/{filename}", s.direct)
+	mux.HandleFunc("GET /d/{token}/{filename...}", s.direct)
 	mux.Handle("GET /api/v1/webdav/accounts", secure(httpwrap.Endpoint(200, s.accounts)))
 	mux.Handle("POST /api/v1/webdav/accounts", secure(httpwrap.Endpoint(201, s.accounts)))
 	mux.Handle("PATCH /api/v1/webdav/accounts/{id}", secure(httpwrap.Endpoint(200, s.accounts)))
@@ -57,8 +58,8 @@ func (s *Service) links(r *http.Request) (any, error) {
 	if ae != nil {
 		return nil, ae
 	}
-	if n.Kind != "file" {
-		return nil, errInvalid("请选择文件")
+	if n.Kind != "file" && n.Kind != "folder" {
+		return nil, errInvalid("请选择文件或目录")
 	}
 	query := "SELECT id,node_id,token,downloads,max_downloads,expires_at,created_at FROM direct_links WHERE node_id=? AND user_id=? AND revoked_at IS NULL"
 	args := []any{id, uid}
@@ -67,9 +68,13 @@ func (s *Service) links(r *http.Request) (any, error) {
 		if e != nil {
 			return nil, e
 		}
-		var share bool
-		if !st.PublicShareEnabled || !st.DownloadEnabled || s.database.QueryRow(ctx, "SELECT g.share_enabled FROM users u JOIN groups g ON u.group_id=g.id WHERE u.id=?", uid).Scan(&share) != nil || !share {
+		if !st.PublicShareEnabled || !st.DownloadEnabled || !s.directSharingAllowed(ctx, uid) {
 			return nil, domain.NewAPIError(403, domain.CodePermissionDenied, "分享或下载已关闭", false)
+		}
+		if n.Kind == "folder" {
+			if _, ok := s.directFolderPolicy(ctx, uid, id, n.PolicyID, s.directPolicies(ctx, uid)); !ok {
+				return nil, domain.NewAPIError(403, domain.CodePermissionDenied, "当前目录的存储策略不支持直链", false)
+			}
 		}
 		var req struct {
 			Max    int64  `json:"max_downloads"`
@@ -80,6 +85,9 @@ func (s *Service) links(r *http.Request) (any, error) {
 		}
 		if req.Max < 0 {
 			return nil, errInvalid("下载上限无效")
+		}
+		if n.Kind == "folder" && req.Expiry == "" {
+			req.Expiry = time.Now().Add(7 * 24 * time.Hour).UTC().Format(time.RFC3339)
 		}
 		exp, e := db.Expiry(req.Expiry)
 		if e != nil {
@@ -107,30 +115,17 @@ func (s *Service) links(r *http.Request) (any, error) {
 		if e != nil {
 			return nil, e
 		}
-		v["url"] = s.cfg.BaseURL + "/d/" + token + "/" + url.PathEscape(n.DisplayName)
+		address := strings.TrimRight(s.cfg.BaseURL, "/") + "/d/" + token + "/"
+		if n.Kind == "file" {
+			address += url.PathEscape(n.DisplayName)
+		}
+		v["url"] = address
 		delete(v, "token")
 	}
 	if r.Method == "POST" && len(rows) > 0 {
 		return rows[0], nil
 	}
 	return rows, nil
-}
-
-func (s *Service) direct(w http.ResponseWriter, r *http.Request) {
-	if st, e := db.Settings(r.Context(), s.database, s.cfg); e != nil || !st.PublicShareEnabled {
-		httpwrap.WriteError(w, r, errNotFound())
-		return
-	}
-	var uid, id string
-	e := s.database.QueryRow(r.Context(), `SELECT d.user_id,d.node_id FROM direct_links d JOIN users u ON u.id=d.user_id JOIN groups g ON u.group_id=g.id WHERE d.id=? AND d.revoked_at IS NULL AND (d.expires_at IS NULL OR d.expires_at>?) AND (d.max_downloads=0 OR d.downloads<d.max_downloads) AND u.status='active' AND g.share_enabled=1`, config.SecretID("link", r.PathValue("token")), domain.NowUTC()).Scan(&uid, &id)
-	if e != nil {
-		httpwrap.WriteError(w, r, errNotFound())
-		return
-	}
-	r.SetPathValue("id", id)
-	r.SetPathValue("link_id", config.SecretID("link", r.PathValue("token")))
-	w.Header().Set("Cache-Control", "private, no-store")
-	s.handleDownloadFile(w, r.WithContext(domain.ContextWithPrincipal(r.Context(), &domain.Principal{UserID: uid})))
 }
 
 func (s *Service) archive(w http.ResponseWriter, r *http.Request) {
@@ -208,7 +203,7 @@ func (s *Service) archive(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": sanitizeFilename(req.Filename)}))
-	z := zip.NewWriter(w)
+	z := zip.NewWriter(httpwrap.ThrottleDownload(r, s.database, uid, w))
 	for _, v := range entries {
 		dst, e := z.Create(v.name)
 		if e != nil {

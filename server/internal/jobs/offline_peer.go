@@ -1,0 +1,329 @@
+package jobs
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/cookiejar"
+	"net/url"
+	"path"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type btPeer struct {
+	n        taskNode
+	client   http.Client
+	loggedIn bool
+}
+
+type remoteFile struct {
+	Name string `json:"name"`
+	Size int64  `json:"size"`
+}
+
+type remoteStatus struct {
+	ID                    string
+	Done, Paused, Stopped bool
+	Total, Completed      int64
+	Files                 []remoteFile
+}
+
+var (
+	errNoTask    = errors.New("节点未找到该下载，请检查重复种子或节点记录")
+	errAria      = errors.New("Aria2 调用失败，请检查 RPC 地址与密钥")
+	errQB        = errors.New("qBittorrent 调用失败，请检查 Web API 与授权")
+	errOwnership = errors.New("下载目录与任务目录不一致，已停止转存")
+)
+
+func newPeer(n taskNode) *btPeer {
+	jar, _ := cookiejar.New(nil)
+	return &btPeer{n: n, client: http.Client{Jar: jar, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+}
+
+func (p *btPeer) probe(ctx context.Context) error {
+	if p.n.Engine == "aria2" {
+		var v struct{ Version string }
+		if e := p.rpc(ctx, "getVersion", &v); e != nil || v.Version == "" {
+			return errAria
+		}
+		return nil
+	}
+	b, e := p.qb(ctx, "app/version", "", nil)
+	if e != nil {
+		return e
+	}
+	if !strings.HasPrefix(strings.TrimSpace(string(b)), "v") {
+		return errQB
+	}
+	return nil
+}
+
+func (p *btPeer) rpc(ctx context.Context, method string, out any, args ...any) error {
+	if p.n.secret != "" {
+		args = append([]any{"token:" + p.n.secret}, args...)
+	}
+	if args == nil {
+		args = []any{}
+	}
+	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": "mp", "method": "aria2." + method, "params": args})
+	req, e := http.NewRequestWithContext(ctx, "POST", p.n.Endpoint, bytes.NewReader(body))
+	if e != nil {
+		return errAria
+	}
+	req.Header.Set("Content-Type", "application/json")
+	res, e := p.client.Do(req)
+	if e != nil {
+		return errors.New("无法连接 Aria2 节点")
+	}
+	defer res.Body.Close()
+	var msg struct {
+		Result json.RawMessage
+		Error  *struct{ Message string }
+	}
+	if json.NewDecoder(io.LimitReader(res.Body, 8<<20)).Decode(&msg) != nil {
+		return errAria
+	}
+	if msg.Error != nil {
+		if method == "tellStatus" && strings.Contains(strings.ToLower(msg.Error.Message), "not found") {
+			return errNoTask
+		}
+		return errAria
+	}
+	if res.StatusCode != 200 || json.Unmarshal(msg.Result, out) != nil {
+		return errAria
+	}
+	return nil
+}
+
+var errQBMethod = errors.New("qBittorrent 接口版本不匹配")
+
+func (p *btPeer) qb(ctx context.Context, route, content string, body io.Reader) ([]byte, error) {
+	if !p.loggedIn && p.n.Username != "" && route != "auth/login" {
+		b, e := p.qbForm(ctx, "auth/login", url.Values{"username": {p.n.Username}, "password": {p.n.secret}})
+		if e != nil || strings.TrimSpace(string(b)) != "Ok." {
+			return nil, errors.New("qBittorrent 登录失败，请检查账号和密码")
+		}
+		p.loggedIn = true
+	}
+	method := "GET"
+	if body != nil {
+		method = "POST"
+	}
+	req, e := http.NewRequestWithContext(ctx, method, p.n.Endpoint+"/api/v2/"+route, body)
+	if e != nil {
+		return nil, errQB
+	}
+	req.Header.Set("Referer", p.n.Endpoint+"/")
+	if content != "" {
+		req.Header.Set("Content-Type", content)
+	}
+	resp, e := p.client.Do(req)
+	if e != nil {
+		return nil, errors.New("无法连接 qBittorrent 节点")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == 404 {
+		return nil, errQBMethod
+	}
+	if resp.StatusCode != 200 {
+		return nil, errQB
+	}
+	b, e := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if e != nil || strings.TrimSpace(string(b)) == "Fails." {
+		return nil, errQB
+	}
+	return b, nil
+}
+
+func (p *btPeer) qbForm(ctx context.Context, route string, form url.Values) ([]byte, error) {
+	return p.qb(ctx, route, "application/x-www-form-urlencoded", strings.NewReader(form.Encode()))
+}
+
+func (p *btPeer) dir(run string) string {
+	if p.n.RemoteDir == "" {
+		return ""
+	}
+	return path.Join(p.n.RemoteDir, run)
+}
+
+func (p *btPeer) add(ctx context.Context, run, raw string, torrent bool) (string, error) {
+	if p.n.Engine == "aria2" {
+		opts := map[string]string{"seed-time": "0", "gid": ariaID(run)}
+		if dir := p.dir(run); dir != "" {
+			opts["dir"] = dir
+		}
+		if p.n.Speed > 0 {
+			opts["max-download-limit"] = strconv.FormatInt(p.n.Speed*125, 10)
+		}
+		var gid string
+		var e error
+		if torrent {
+			e = p.rpc(ctx, "addTorrent", &gid, raw, []string{}, opts)
+		} else {
+			e = p.rpc(ctx, "addUri", &gid, []string{raw}, opts)
+		}
+		if e != nil {
+			return "", e
+		}
+		if gid == "" {
+			return "", errAria
+		}
+		return gid, nil
+	}
+	var buf bytes.Buffer
+	form := multipart.NewWriter(&buf)
+	fields := map[string]string{"tags": run, "savepath": p.dir(run), "autoTMM": "false", "useDownloadPath": "false", "paused": "false", "stopped": "false"}
+	if p.n.Speed > 0 {
+		fields["dlLimit"] = strconv.FormatInt(p.n.Speed*125, 10)
+	}
+	if torrent {
+		data, e := base64.StdEncoding.DecodeString(raw)
+		if e != nil {
+			return "", errors.New("种子文件不可读")
+		}
+		part, e := form.CreateFormFile("torrents", "download.torrent")
+		if e != nil {
+			return "", e
+		}
+		_, _ = part.Write(data)
+	} else {
+		fields["urls"] = raw
+	}
+	for k, v := range fields {
+		_ = form.WriteField(k, v)
+	}
+	_ = form.Close()
+	_, e := p.qb(ctx, "torrents/add", form.FormDataContentType(), &buf)
+	return run, e
+}
+
+// The remote handle exists before submission, including if a worker exits
+// between the RPC response and the next database write.
+func ariaID(run string) string {
+	return strings.ReplaceAll(strings.TrimPrefix(run, "mp-"), "-", "")[:16]
+}
+
+func (p *btPeer) status(ctx context.Context, run, id string) (remoteStatus, error) {
+	if p.n.Engine == "qbittorrent" {
+		return p.qbStatus(ctx, run)
+	}
+	if id == "" {
+		id = ariaID(run)
+	}
+	for {
+		var v struct {
+			Status, TotalLength, CompletedLength string
+			FollowedBy                           []string
+			Files                                []struct{ Path, Length, Selected string }
+		}
+		if e := p.rpc(ctx, "tellStatus", &v, id, []string{"status", "totalLength", "completedLength", "followedBy", "files"}); e != nil {
+			return remoteStatus{}, e
+		}
+		if len(v.FollowedBy) > 0 && v.FollowedBy[0] != id {
+			id = v.FollowedBy[0]
+			continue
+		}
+		s := remoteStatus{ID: id, Paused: v.Status == "paused", Done: v.Status == "complete", Stopped: v.Status == "error" || v.Status == "removed"}
+		if !s.Done && !s.Stopped && !s.Paused && v.Status != "waiting" && v.Status != "active" {
+			return s, errAria
+		}
+		s.Total, _ = strconv.ParseInt(v.TotalLength, 10, 64)
+		s.Completed, _ = strconv.ParseInt(v.CompletedLength, 10, 64)
+		if s.Done && p.n.Mount != "" {
+			prefix := p.dir(run) + "/"
+			for _, f := range v.Files {
+				if f.Selected == "false" {
+					continue
+				}
+				name := strings.ReplaceAll(f.Path, "\\", "/")
+				if !strings.HasPrefix(name, prefix) {
+					return s, errOwnership
+				}
+				size, e := strconv.ParseInt(f.Length, 10, 64)
+				if e != nil {
+					return s, errAria
+				}
+				s.Files = append(s.Files, remoteFile{Name: strings.TrimPrefix(name, prefix), Size: size})
+			}
+		}
+		return s, nil
+	}
+}
+
+func (p *btPeer) qbStatus(ctx context.Context, run string) (remoteStatus, error) {
+	var s remoteStatus
+	b, e := p.qb(ctx, "torrents/info?tag="+url.QueryEscape(run), "", nil)
+	if e != nil {
+		return s, e
+	}
+	var list []struct {
+		Hash, State, Tags string
+		SavePath          string `json:"save_path"`
+		Total             int64  `json:"total_size"`
+		Size              int64
+		Completed         int64
+		Progress          float64
+	}
+	if json.Unmarshal(b, &list) != nil {
+		return s, errQB
+	}
+	if len(list) == 0 {
+		return s, errNoTask
+	}
+	v := list[0]
+	if len(list) != 1 || v.Hash == "" || v.Hash == "all" || strings.Contains(v.Hash, "|") || path.Clean(strings.ReplaceAll(v.SavePath, "\\", "/")) != p.dir(run) {
+		return s, errOwnership
+	}
+	tagged := false
+	for _, tag := range strings.Split(v.Tags, ",") {
+		if strings.TrimSpace(tag) == run {
+			tagged = true
+		}
+	}
+	if !tagged {
+		return s, errOwnership
+	}
+	s.ID = v.Hash
+	s.Total = max(v.Total, v.Size)
+	s.Completed = v.Completed
+	s.Paused = strings.HasPrefix(v.State, "paused") || strings.HasPrefix(v.State, "stopped")
+	s.Stopped = v.State == "error" || v.State == "missingFiles" || v.State == "unknown"
+	s.Done = !s.Stopped && v.Progress >= 1 && v.State != "moving" && !strings.HasPrefix(v.State, "checking")
+	return s, nil
+}
+
+func (p *btPeer) qbFiles(ctx context.Context, id string) ([]remoteFile, error) {
+	b, e := p.qb(ctx, "torrents/files?hash="+url.QueryEscape(id), "", nil)
+	if e != nil {
+		return nil, e
+	}
+	var list []remoteFile
+	if json.Unmarshal(b, &list) != nil {
+		return nil, errQB
+	}
+	return list, nil
+}
+
+func (p *btPeer) control(ctx context.Context, id, action string) error {
+	if p.n.Engine == "aria2" {
+		var result string
+		return p.rpc(ctx, map[string]string{"pause": "forcePause", "resume": "unpause", "remove": "forceRemove"}[action], &result, id)
+	}
+	values := url.Values{"hashes": {id}}
+	method := map[string]string{"pause": "stop", "resume": "start", "remove": "delete"}[action]
+	if action == "remove" {
+		values.Set("deleteFiles", "false")
+	}
+	_, e := p.qbForm(ctx, "torrents/"+method, values)
+	if errors.Is(e, errQBMethod) && action != "remove" {
+		_, e = p.qbForm(ctx, "torrents/"+action, values)
+	}
+	return e
+}

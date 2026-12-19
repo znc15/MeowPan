@@ -21,6 +21,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/meowpan/server/internal/auth"
 	"github.com/meowpan/server/internal/config"
 	"github.com/meowpan/server/internal/db"
 	"github.com/meowpan/server/internal/domain"
@@ -73,6 +74,8 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 }
 
 type providerRow struct {
+	Mapping             *db.LoginMapping
+	BasicAuth           bool
 	LoginSecret, Tenant string
 	ProviderKey         string
 	DisplayName         string
@@ -134,6 +137,8 @@ func (s *Service) loadProvider(ctx context.Context, key string) (*providerRow, *
 	p.Enabled = enabled != 0
 	if p.Purpose == "login" {
 		c, e := db.Login(ctx, s.db, key)
+		p.Mapping = c.Mapping
+		p.BasicAuth = c.BasicAuth
 		if c.ClientID != "" {
 			p.ClientID = c.ClientID
 		}
@@ -214,7 +219,7 @@ type startRequest struct {
 
 func validPurposeForProvider(prov *providerRow, purpose string) bool {
 	switch purpose {
-	case "login", "bind":
+	case "login", "bind", "add":
 		return prov.Purpose == "login"
 	case "drive":
 		return prov.Purpose == "drive"
@@ -302,7 +307,7 @@ func (s *Service) handleStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if purpose == "bind" || purpose == "drive" {
+	if purpose == "bind" || purpose == "drive" || purpose == "add" {
 		if s.authSvc == nil {
 			httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusUnauthorized, domain.CodeSessionExpired, "需要登录", false))
 			return
@@ -370,6 +375,10 @@ func (s *Service) doStart(w http.ResponseWriter, r *http.Request, prov *provider
 	uid := ""
 	if p := domain.PrincipalFromContext(r.Context()); p != nil {
 		uid = p.UserID
+		if (purpose == "bind" || purpose == "add") && (p.TokenScope != "" || purpose == "bind" && !s.authSvc.VerifyRecentAuth(p, 15*time.Minute)) {
+			httpwrap.WriteError(w, r, domain.NewAPIError(403, domain.CodePermissionDenied, "请重新登录后继续", false))
+			return
+		}
 		if purpose == "drive" && p.Role != domain.RoleAdmin {
 			httpwrap.WriteError(w, r, domain.NewAPIError(403, domain.CodePermissionDenied, "仅限管理员使用存储授权", false))
 			return
@@ -400,6 +409,11 @@ func (s *Service) doStart(w http.ResponseWriter, r *http.Request, prov *provider
 		return
 	}
 
+	if purpose != "drive" && s.cfg != nil && s.cfg.WebMode == "api-only" {
+		if origin := s.frontendOrigin(r.Header.Get("Origin")); origin != "" {
+			returnTo = origin + returnTo
+		}
+	}
 	var sessionID, userID string
 	if purpose == "login" {
 		if c, err := r.Cookie(oauthSIDCookieName); err == nil && len(c.Value) >= 16 {
@@ -411,13 +425,17 @@ func (s *Service) doStart(w http.ResponseWriter, r *http.Request, prov *provider
 				return
 			}
 			sessionID = sid
+			sameSite := http.SameSiteLaxMode
+			if s.cfg != nil && strings.EqualFold(s.cfg.CookieSameSite, "none") {
+				sameSite = http.SameSiteNoneMode
+			}
 			http.SetCookie(w, &http.Cookie{
 				Name:     oauthSIDCookieName,
 				Value:    sid,
 				Path:     "/",
 				HttpOnly: true,
-				SameSite: http.SameSiteLaxMode,
-				Secure:   s.cfg != nil && s.cfg.CookieSecure,
+				SameSite: sameSite,
+				Secure:   sameSite == http.SameSiteNoneMode || s.cfg != nil && s.cfg.CookieSecure,
 				MaxAge:   int(oauthStateTTL / time.Second),
 			})
 		}
@@ -496,6 +514,9 @@ func (s *Service) doStart(w http.ResponseWriter, r *http.Request, prov *provider
 	if nonce != "" {
 		q.Set("nonce", nonce)
 	}
+	if purpose == "add" && prov.Protocol == "oidc" {
+		q.Set("prompt", "select_account")
+	}
 	if prov.ProviderKey == "google_drive" {
 		q.Set("access_type", "offline")
 		q.Set("prompt", "consent")
@@ -571,14 +592,12 @@ func (s *Service) handleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if stateProvider != providerKey || (statePurpose != purpose && !(purpose == "login" && statePurpose == "bind")) {
+	if stateProvider != providerKey || (statePurpose != purpose && !(purpose == "login" && (statePurpose == "bind" || statePurpose == "add"))) {
 		httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusBadRequest, domain.CodeInvalidArgument, "授权状态与请求不匹配", false))
 		return
 	}
-	// Bind reuses the provider's login callback URI; preserve the state's purpose.
-	if purpose == "login" && statePurpose == "bind" {
-		purpose = "bind"
-	}
+	// Account addition and binding share the registered login callback.
+	purpose = statePurpose
 	prov, apiErr := s.loadProvider(r.Context(), providerKey)
 	if apiErr != nil {
 		httpwrap.WriteError(w, r, apiErr)
@@ -633,6 +652,12 @@ func (s *Service) handleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if target, e := url.Parse(returnTo); e == nil && target.IsAbs() && target.User == nil {
+		if origin := s.frontendOrigin(target.Scheme + "://" + target.Host); origin != "" {
+			r = r.WithContext(context.WithValue(r.Context(), frontendOriginKey{}, origin))
+			returnTo = strings.TrimPrefix(returnTo, origin)
+		}
+	}
 	safeReturn, ok := validateReturnTo(returnTo)
 	if !ok {
 		safeReturn = "/"
@@ -671,13 +696,31 @@ func (s *Service) handleCallback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	switch purpose {
-	case "login":
+	case "add", "login":
+		if purpose == "add" {
+			r = r.WithContext(auth.WithAccountAddition(r.Context()))
+		}
 		s.completeLogin(w, r, prov, tok, nonce, safeReturn)
 	case "bind":
 		s.completeBind(w, r, prov, tok, nonce, safeReturn, principal)
 	case "drive":
 		s.completeDrive(w, r, prov, tok, safeReturn, principal)
 	}
+}
+
+type frontendOriginKey struct{}
+
+// Only server-approved SPA origins can qualify a relative callback destination.
+func (s *Service) frontendOrigin(origin string) string {
+	if s.cfg == nil || s.cfg.WebMode != "api-only" || !strings.HasPrefix(origin, "https://") {
+		return ""
+	}
+	for _, allowed := range s.cfg.AllowedOrigins {
+		if strings.TrimSuffix(allowed, "/") == origin {
+			return origin
+		}
+	}
+	return ""
 }
 
 func redirectOAuthError(w http.ResponseWriter, r *http.Request, returnTo, code string) {
@@ -688,12 +731,13 @@ func redirectOAuthError(w http.ResponseWriter, r *http.Request, returnTo, code s
 	q := u.Query()
 	q.Set("oauth_error", code)
 	u.RawQuery = q.Encode()
-	http.Redirect(w, r, u.String(), http.StatusSeeOther)
+	redirectSuccess(w, r, u.String())
 }
 
 func redirectSuccess(w http.ResponseWriter, r *http.Request, returnTo string) {
 	if safe, ok := validateReturnTo(returnTo); ok {
-		http.Redirect(w, r, safe, http.StatusSeeOther)
+		origin, _ := r.Context().Value(frontendOriginKey{}).(string)
+		http.Redirect(w, r, origin+safe, http.StatusSeeOther)
 		return
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
@@ -736,20 +780,26 @@ func (s *Service) exchangeCode(ctx context.Context, prov *providerRow, code, ver
 	form.Set("code", code)
 	form.Set("redirect_uri", prov.RedirectURI)
 	form.Set("client_id", prov.ClientID)
-	if secret != "" {
+	if secret != "" && !prov.BasicAuth {
 		form.Set("client_secret", secret)
 	}
-	if verifier != "" {
+	if prov.ProviderKey == "qq" {
+		form.Set("fmt", "json")
+	}
+	if verifier != "" && prov.PKCEEnabled {
 		form.Set("code_verifier", verifier)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, prov.TokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
 		return nil, err
 	}
+	if prov.BasicAuth {
+		req.SetBasicAuth(url.QueryEscape(prov.ClientID), url.QueryEscape(secret))
+	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "MeowPan")
-	resp, err := s.httpClient.Do(req)
+	resp, err := s.identityClient(prov).Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -761,7 +811,15 @@ func (s *Service) exchangeCode(ctx context.Context, prov *providerRow, code, ver
 	tok := &tokenResponse{}
 	trimmed := bytes.TrimSpace(body)
 	if len(trimmed) > 0 && trimmed[0] == '{' {
-		if err := json.Unmarshal(trimmed, tok); err != nil {
+		if prov.ProviderKey == "qq" {
+			var qq struct {
+				AccessToken string `json:"access_token"`
+			}
+			if err := json.Unmarshal(trimmed, &qq); err != nil {
+				return nil, err
+			}
+			tok.AccessToken = qq.AccessToken
+		} else if err := json.Unmarshal(trimmed, tok); err != nil {
 			return nil, fmt.Errorf("decode token response: %w", err)
 		}
 	} else if vals, err := url.ParseQuery(string(body)); err == nil && len(vals) > 0 {
@@ -775,7 +833,7 @@ func (s *Service) exchangeCode(ctx context.Context, prov *providerRow, code, ver
 			_, _ = fmt.Sscan(v, &tok.ExpiresIn)
 		}
 	}
-	if resp.StatusCode >= 400 {
+	if resp.StatusCode >= 300 {
 		if tok.Error != "" {
 			return nil, fmt.Errorf("token endpoint error: %s", tok.Error)
 		}
@@ -794,6 +852,7 @@ func (s *Service) exchangeCode(ctx context.Context, prov *providerRow, code, ver
 }
 
 type externalIdentity struct {
+	InitialGroup  string
 	Issuer        string
 	Subject       string
 	Email         string
@@ -824,9 +883,12 @@ func (s *Service) resolveIdentity(ctx context.Context, prov *providerRow, tok *t
 			}
 		}
 		opts.TenantWhitelist = prov.tenantWhitelist()
-		claims, err := verifyIDToken(ctx, s.httpClient, s.jwks, prov.JWKSURL, tok.IDToken, opts)
+		claims, err := verifyIDToken(ctx, s.identityClient(prov), s.jwks, prov.JWKSURL, tok.IDToken, opts)
 		if err != nil {
 			return nil, err
+		}
+		if prov.Mapping != nil {
+			return s.mappedIdentity(ctx, prov, tok, claims)
 		}
 		email := ""
 		if claims.EmailVerified && claims.Email != "" {
@@ -847,6 +909,9 @@ func (s *Service) resolveIdentity(ctx context.Context, prov *providerRow, tok *t
 			DisplayName:   name,
 			TenantID:      claims.TenantID,
 		}, nil
+	}
+	if prov.ProviderKey == "qq" {
+		return s.qqIdentity(ctx, prov, tok.AccessToken)
 	}
 	if prov.ProviderKey == "github" {
 		return s.fetchGitHubIdentity(ctx, prov, tok.AccessToken)
@@ -900,11 +965,7 @@ func (s *Service) fetchGitHubIdentity(ctx context.Context, prov *providerRow, ac
 	if name == "" {
 		name = "GitHub " + id
 	}
-	email := strings.ToLower(strings.TrimSpace(asString(raw["email"])))
-	verified := email != ""
-	if email == "" {
-		email, verified = s.fetchGitHubVerifiedEmail(ctx, prov, accessToken)
-	}
+	email, verified := s.fetchGitHubVerifiedEmail(ctx, prov, accessToken)
 	issuer := prov.Issuer
 	if issuer == "" {
 		issuer = "https://github.com"
@@ -971,9 +1032,7 @@ func (s *Service) completeLogin(w http.ResponseWriter, r *http.Request, prov *pr
 		redirectOAuthError(w, r, safeReturn, "oidc_validation_failed")
 		return
 	}
-	loginTok := tok.AccessToken
-	tok.AccessToken = "" // discard upstream session token; never persisted, never logged
-	_ = loginTok
+	tok.AccessToken = ""
 
 	var userID string
 	err = s.db.QueryRow(r.Context(), `
@@ -997,12 +1056,20 @@ func (s *Service) completeLogin(w http.ResponseWriter, r *http.Request, prov *pr
 				return
 			}
 		}
+		if prov.ProviderKey == "qq" {
+			redirectOAuthError(w, r, safeReturn, "qq_bind_required")
+			return
+		}
 		if ident.Email == "" {
 			redirectOAuthError(w, r, safeReturn, "email_required")
 			return
 		}
 		newUserID, err := s.createExternalUser(r.Context(), prov, ident)
 		if err != nil {
+			if errors.Is(err, errDomainDenied) {
+				redirectOAuthError(w, r, safeReturn, "registration_domain_denied")
+				return
+			}
 			if errors.Is(err, errRegistrationDisabled) {
 				redirectOAuthError(w, r, safeReturn, "registration_disabled")
 				return
@@ -1046,6 +1113,7 @@ func (s *Service) completeLogin(w http.ResponseWriter, r *http.Request, prov *pr
 	redirectSuccess(w, r, safeReturn)
 }
 
+var errDomainDenied = errors.New("email domain denied")
 var errRegistrationDisabled = errors.New("registration disabled")
 var errEmailExists = errors.New("email exists")
 
@@ -1092,7 +1160,22 @@ func (s *Service) createExternalUser(ctx context.Context, prov *providerRow, ide
 		if !st.RegistrationEnabled {
 			return errRegistrationDisabled
 		}
+		policy, err := db.Registration(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if !policy.Permits(email, ident.EmailVerified) {
+			return errDomainDenied
+		}
 		groupID := st.DefaultGroupID
+		if prov.Mapping != nil {
+			if groupID == "grp-admin" {
+				groupID = "grp-user"
+			}
+			if ident.InitialGroup != "" && ident.InitialGroup != "grp-admin" {
+				groupID = ident.InitialGroup
+			}
+		}
 		var quota int64 = 50_000_000_000
 		if totalUsers == 0 {
 			role = domain.RoleAdmin
@@ -1100,9 +1183,10 @@ func (s *Service) createExternalUser(ctx context.Context, prov *providerRow, ide
 			quota = 500_000_000_000
 		}
 		var groupQuota int64
-		if err := tx.QueryRow(ctx, `SELECT quota_limit_bytes FROM groups WHERE id = ?`, groupID).Scan(&groupQuota); err == nil {
-			quota = groupQuota
+		if err := tx.QueryRow(ctx, `SELECT quota_limit_bytes FROM groups WHERE id = ?`, groupID).Scan(&groupQuota); err != nil {
+			return err
 		}
+		quota = groupQuota
 		_, err = tx.Exec(ctx, `
 			INSERT INTO users (id, email, name, bio, avatar_text, avatar_bg, password_hash, group_id, role, status, two_fa_enabled, quota_limit_bytes, quota_used_bytes, quota_reserved_bytes, preferences_json, last_ip, created_at, updated_at)
 			VALUES (?, ?, ?, '', ?, '#0B57D0', '', ?, ?, 'active', 0, ?, 0, 0, '{}', '', ?, ?)

@@ -13,6 +13,7 @@ import (
 
 	"github.com/meowpan/server/internal/db"
 	"github.com/meowpan/server/internal/domain"
+	"github.com/meowpan/server/internal/files"
 	"github.com/meowpan/server/internal/httpwrap"
 )
 
@@ -112,6 +113,14 @@ func (s *Service) updateFile(r *http.Request) (any, error) {
 			return err
 		}
 		apply(&locked, req.Locked)
+		if req.Name != nil || req.Parent != nil {
+			if ae := files.CheckDAVLock(ctx, tx, owner, parent, false); ae != nil {
+				return ae
+			}
+		}
+		if ae := files.CheckDAVLock(ctx, tx, owner, id, true); ae != nil {
+			return ae
+		}
 		if req.Name != nil {
 			name = norm.NFC.String(strings.TrimSpace(*req.Name))
 			if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\\x00") || utf8.RuneCountInString(name) > 255 {
@@ -120,6 +129,9 @@ func (s *Service) updateFile(r *http.Request) (any, error) {
 		}
 		if req.Parent != nil {
 			parent = strings.TrimSpace(*req.Parent)
+			if ae := files.CheckDAVLock(ctx, tx, owner, parent, false); ae != nil {
+				return ae
+			}
 			if parent != "root" {
 				var target string
 				err := tx.QueryRow(ctx, s.lock(`SELECT id FROM nodes WHERE id=? AND owner_id=? AND deleted_at IS NULL AND kind='folder'`), parent, owner).Scan(&target)
@@ -171,9 +183,15 @@ func (s *Service) deleteFile(r *http.Request) (any, error) {
 		action = "file.delete"
 	}
 	return nil, s.mutate(r, action, "node", id, func(tx *db.Tx) error {
-		var owner string
-		if err := tx.QueryRow(ctx, s.lock("SELECT owner_id FROM nodes WHERE id=? AND deleted_at IS NULL"), id).Scan(&owner); err != nil {
+		var owner, parent string
+		if err := tx.QueryRow(ctx, s.lock("SELECT owner_id,parent_id FROM nodes WHERE id=? AND deleted_at IS NULL"), id).Scan(&owner, &parent); err != nil {
 			return err
+		}
+		if ae := files.CheckDAVLock(ctx, tx, owner, parent, false); ae != nil {
+			return ae
+		}
+		if ae := files.CheckDAVLock(ctx, tx, owner, id, true); ae != nil {
+			return ae
 		}
 		if mode == "true" {
 			_, err := purgeNodes(ctx, tx, owner, id, false)

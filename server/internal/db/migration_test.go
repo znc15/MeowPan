@@ -1,6 +1,7 @@
 package db
 
 import (
+	"io/fs"
 	"testing"
 
 	"github.com/meowpan/server/migrations"
@@ -32,7 +33,16 @@ func TestUpgradeLegacyDatabase(t *testing.T) {
 		}
 	}
 	var count int
-	if err = d.QueryRow(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil || count != 3 {
+	versions, err := fs.Glob(migrations.FS, "sqlite/*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, version := range versions {
+		if _, err := fs.Stat(migrations.FS, "postgres/"+version[len("sqlite/"):]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = d.QueryRow(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil || count != len(versions) {
 		t.Fatalf("migration history %d, %v", count, err)
 	}
 	raw, err = migrations.FS.ReadFile("sqlite/003_complete_netdisk.sql")

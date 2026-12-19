@@ -11,6 +11,7 @@ import (
 
 	"github.com/meowpan/server/internal/db"
 	"github.com/meowpan/server/internal/domain"
+	"github.com/meowpan/server/internal/files"
 	"github.com/meowpan/server/internal/httpwrap"
 	"github.com/meowpan/server/internal/jobs"
 )
@@ -27,8 +28,9 @@ type trashItem struct {
 const trashRoots = `n.deleted_at IS NOT NULL AND (n.deleted_root_id=n.id OR n.deleted_root_id='')`
 const trashQuery = pathsCTE + `, totals AS (
  SELECT owner_id,COALESCE(NULLIF(deleted_root_id,''),id) AS root_id,COUNT(*) AS subtree_count,
- CAST(SUM(CASE WHEN kind='file' THEN size_bytes ELSE 0 END) AS BIGINT) AS subtree_bytes
- FROM nodes WHERE deleted_at IS NOT NULL GROUP BY owner_id,COALESCE(NULLIF(deleted_root_id,''),id)
+ CAST(SUM(CASE WHEN kind='file' THEN size_bytes + COALESCE((
+ SELECT SUM(h.size_bytes) FROM file_history h WHERE h.node_id=t.id),0) ELSE 0 END) AS BIGINT) AS subtree_bytes
+ FROM nodes t WHERE deleted_at IS NOT NULL GROUP BY owner_id,COALESCE(NULLIF(deleted_root_id,''),id)
 )
  SELECT ` + fileColumns + `,n.deleted_at,n.purge_at,n.original_parent_id,t.subtree_count,t.subtree_bytes` +
 	fileFrom + ` JOIN totals t ON t.root_id=n.id AND t.owner_id=n.owner_id WHERE ` + trashRoots
@@ -64,13 +66,19 @@ func (s *Service) restoreTrash(r *http.Request) (any, error) {
 			return err
 		}
 		if parent != "root" {
-			var exists bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM nodes WHERE id=? AND owner_id=? AND kind='folder' AND deleted_at IS NULL)`, parent, owner).Scan(&exists); err != nil {
-				return err
-			}
-			if !exists {
+			var locked bool
+			err := tx.QueryRow(ctx, s.lock(`SELECT locked FROM nodes WHERE id=? AND owner_id=? AND kind='folder' AND deleted_at IS NULL`), parent, owner).Scan(&locked)
+			switch {
+			case err == sql.ErrNoRows:
 				parent = "root"
+			case err != nil:
+				return err
+			case locked:
+				return domain.NewAPIError(http.StatusLocked, domain.CodePermissionDenied, "目标目录已锁定", false)
 			}
+		}
+		if ae := files.CheckDAVLock(ctx, tx, owner, parent, false); ae != nil {
+			return ae
 		}
 		base := norm.NFC.String(name)
 		for i := 1; ; i++ {
@@ -128,12 +136,17 @@ func purgeNodes(ctx context.Context, tx *db.Tx, owner, root string, trashed bool
 		}
 	}
 	now := domain.NowUTC()
+	var released int64
+	if err := tx.QueryRow(ctx, `SELECT COALESCE(SUM(size_bytes),0) FROM file_history WHERE node_id IN (`+scope+`)`, args...).Scan(&released); err != nil {
+		return 0, err
+	}
 	rows, err := tx.Query(ctx, `WITH selected AS (`+scope+`), refs AS (
  SELECT id AS node_id,object_id FROM nodes WHERE id IN (SELECT id FROM selected)
  UNION SELECT node_id,object_id FROM node_versions WHERE node_id IN (SELECT id FROM selected)
  ), counts AS (SELECT object_id,COUNT(*) AS refs FROM refs WHERE object_id IS NOT NULL GROUP BY object_id)
- UPDATE objects SET ref_count=CASE WHEN ref_count>counts.refs THEN ref_count-counts.refs ELSE 0 END,purge_after=CASE WHEN ref_count<=counts.refs THEN ? ELSE NULL END
- FROM counts WHERE objects.id=counts.object_id RETURNING id,ref_count`, append(args, now)...)
+ UPDATE objects SET ref_count=CASE WHEN ref_count>counts.refs THEN ref_count-counts.refs ELSE 0 END,
+ purge_after=CASE WHEN ref_count>counts.refs THEN NULL WHEN purge_after>? THEN purge_after ELSE ? END
+ FROM counts WHERE objects.id=counts.object_id RETURNING id,ref_count,purge_after`, append(args, now, now)...)
 	if err != nil {
 		return 0, err
 	}
@@ -141,11 +154,12 @@ func purgeNodes(ctx context.Context, tx *db.Tx, owner, root string, trashed bool
 	for rows.Next() {
 		var id string
 		var count int
-		if err := rows.Scan(&id, &count); err != nil {
+		var after sql.NullString
+		if err := rows.Scan(&id, &count, &after); err != nil {
 			rows.Close()
 			return 0, err
 		}
-		if count == 0 {
+		if count == 0 && after.String <= now {
 			ids = append(ids, id)
 		}
 	}
@@ -157,7 +171,6 @@ func purgeNodes(ctx context.Context, tx *db.Tx, owner, root string, trashed bool
 	if err != nil {
 		return 0, err
 	}
-	var released int64
 	found := false
 	for rows.Next() {
 		var kind string

@@ -1,9 +1,8 @@
 package jobs
 
 import (
-	"bytes"
 	"context"
-	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,7 +12,7 @@ import (
 	"net/netip"
 	"net/url"
 	"path"
-	"strconv"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,6 +21,7 @@ import (
 	"github.com/meowpan/server/internal/domain"
 	"github.com/meowpan/server/internal/files"
 	"github.com/meowpan/server/internal/httpwrap"
+	"github.com/meowpan/server/internal/storage"
 )
 
 type offlineEngine struct {
@@ -102,38 +102,130 @@ func (r *Runner) offlineSettings(ctx context.Context, uid string) (db.SiteSettin
 	return st, nil
 }
 
+type offlineRequest struct {
+	URL      string `json:"url"`
+	Torrent  string `json:"torrent_base64"`
+	Filename string `json:"filename"`
+	Parent   string `json:"parent_id"`
+	Policy   string `json:"policy_id"`
+	Node     string `json:"node_id"`
+}
+
+func (r *Runner) destination(ctx context.Context, uid, parent, policy string) error {
+	var check int
+	if parent != "" && parent != "root" {
+		if e := r.db.QueryRow(ctx, "SELECT 1 FROM nodes WHERE id=? AND owner_id=? AND kind='folder' AND deleted_at IS NULL", parent, uid).Scan(&check); e != nil {
+			return invalidOffline("目标文件夹不可用")
+		}
+	}
+	if policy != "" {
+		if e := r.db.QueryRow(ctx, "SELECT 1"+storage.PolicyGrantSQL+" AND p.id=?", uid, policy).Scan(&check); e != nil {
+			return invalidOffline("目标存储策略不可用")
+		}
+	}
+	return nil
+}
+
 func (r *Runner) createOffline(req *http.Request) (any, error) {
 	ctx := req.Context()
 	uid := domain.PrincipalFromContext(ctx).UserID
-	if _, e := r.offlineSettings(ctx, uid); e != nil {
-		return nil, e
-	}
-	var in struct {
-		URL, Filename string
-		Parent        string `json:"parent_id"`
-		Policy        string `json:"policy_id"`
-	}
-	if e := httpwrap.DecodeJSON(req, &in); e != nil {
-		return nil, e
-	}
-	u, e := url.Parse(in.URL)
-	if e != nil || len(in.URL) > 8192 || !webURL(u) && !(strings.HasPrefix(in.URL, "magnet:?") && strings.HasPrefix(u.Query().Get("xt"), "urn:bt")) {
-		return nil, domain.NewAPIError(400, domain.CodeInvalidArgument, "请填写有效的 HTTP、HTTPS 或磁力链接", false)
-	}
-	if in.Filename == "" {
-		in.Filename = path.Base(u.Path)
-		if in.Filename == "." || in.Filename == "/" {
-			in.Filename = "download"
-		}
-	}
-	if strings.ContainsAny(in.Filename, "/\\\r\n") || in.Filename == ".." {
-		return nil, domain.NewAPIError(400, domain.CodeInvalidArgument, "文件名无效", false)
-	}
-	enc, e := r.offline.cfg.Seal(in.URL, "offline:"+uid)
+	st, e := r.offlineSettings(ctx, uid)
 	if e != nil {
 		return nil, e
 	}
-	id, e := r.Enqueue(ctx, uid, "offline_download", map[string]any{"signed_url": enc, "filename": in.Filename, "parent_id": in.Parent, "policy_id": in.Policy}, httpwrap.RequestID(ctx))
+	var in offlineRequest
+	if ae := httpwrap.DecodeJSON(req, &in); ae != nil {
+		return nil, ae
+	}
+	in.Filename = strings.TrimSpace(in.Filename)
+	raw, source, mode := in.URL, "http", "drive"
+	if in.Torrent != "" {
+		data, err := base64.StdEncoding.DecodeString(in.Torrent)
+		if in.URL != "" || err != nil || len(data) < 2 || len(data) > 1<<20 || data[0] != 'd' || data[len(data)-1] != 'e' {
+			return nil, invalidOffline("请选择 1 MiB 以内的种子文件")
+		}
+		raw, source = in.Torrent, "torrent"
+		if in.Filename == "" {
+			in.Filename = "种子下载"
+		}
+	} else {
+		u, err := url.Parse(in.URL)
+		if err != nil || len(in.URL) > 8192 || strings.ContainsAny(raw, "\r\n") {
+			return nil, invalidOffline("下载链接无效")
+		}
+		switch {
+		case webURL(u):
+			if in.Node != "" {
+				return nil, invalidOffline("HTTP 下载请使用本站节点")
+			}
+			if in.Filename == "" {
+				in.Filename = path.Base(u.Path)
+				if in.Filename == "." || in.Filename == "/" {
+					in.Filename = "download"
+				}
+			}
+		case strings.HasPrefix(raw, "magnet:?") && strings.HasPrefix(u.Query().Get("xt"), "urn:bt"):
+			source = "magnet"
+			if in.Filename == "" {
+				in.Filename = "磁力下载"
+			}
+		default:
+			return nil, invalidOffline("请填写有效的 HTTP、HTTPS 或磁力链接")
+		}
+	}
+	if in.Filename == "" || len(in.Filename) > 255 || strings.ContainsAny(in.Filename, "/\\:\x00\r\n") || in.Filename == "." || in.Filename == ".." {
+		return nil, invalidOffline("文件名无效")
+	}
+	if source != "http" {
+		list, _, err := r.allowedNodes(ctx, uid, st)
+		if err != nil {
+			return nil, err
+		}
+		if in.Node == "" {
+			// Prefer drive imports, but preserve the original direct-only deployment.
+			if len(list) == 0 {
+				return nil, nodeDenied()
+			}
+			if !slices.ContainsFunc(list, func(n taskNode) bool { return n.mode() == "drive" }) {
+				mode = "node"
+			}
+		} else {
+			index := slices.IndexFunc(list, func(n taskNode) bool { return n.ID == in.Node })
+			if index < 0 {
+				return nil, nodeDenied()
+			}
+			mode = list[index].mode()
+		}
+	}
+	if mode == "drive" {
+		if e = r.destination(ctx, uid, in.Parent, in.Policy); e != nil {
+			return nil, e
+		}
+	}
+	enc, e := r.offline.cfg.Seal(raw, "offline:"+uid)
+	if e != nil {
+		return nil, e
+	}
+	payload := map[string]any{"filename": in.Filename, "parent_id": in.Parent, "policy_id": in.Policy, "node_id": in.Node, "source": source, "mode": mode}
+	var id string
+	if source == "torrent" {
+		// Keep binary payloads out of job lists, SSE snapshots and the outbox.
+		e = r.db.WithTx(ctx, func(tx *db.Tx) error {
+			var err error
+			id, err = EnqueueTx(ctx, tx, uid, "offline_download", payload, httpwrap.RequestID(ctx))
+			if err != nil {
+				return err
+			}
+			_, err = tx.Exec(ctx, "INSERT INTO offline_seeds(job_id,sealed_torrent) VALUES(?,?)", id, enc)
+			return err
+		})
+		if e == nil {
+			r.NotifyChange(ctx, id, false)
+		}
+	} else {
+		payload["signed_url"] = enc
+		id, e = r.Enqueue(ctx, uid, "offline_download", payload, httpwrap.RequestID(ctx))
+	}
 	if e != nil {
 		return nil, e
 	}
@@ -153,7 +245,7 @@ func (r *Runner) download(ctx context.Context, p map[string]any) error {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	go func() {
-		tick := time.NewTicker(r.leaseDuration() / 3)
+		tick := time.NewTicker(min(3*time.Second, r.leaseDuration()/3))
 		defer tick.Stop()
 		for {
 			select {
@@ -174,12 +266,27 @@ func (r *Runner) download(ctx context.Context, p map[string]any) error {
 	if e != nil {
 		return errors.New("离线下载未启用")
 	}
-	raw, e := r.offline.cfg.OpenSecret(p["signed_url"].(string), "offline:"+j.UserID)
+	sealed, _ := p["signed_url"].(string)
+	if p["source"] == "torrent" {
+		if e = r.db.QueryRow(ctx, "SELECT sealed_torrent FROM offline_seeds WHERE job_id=?", id).Scan(&sealed); e != nil {
+			return errors.New("无法读取种子文件")
+		}
+	}
+	raw, e := r.offline.cfg.OpenSecret(sealed, "offline:"+j.UserID)
 	if e != nil {
 		return errors.New("下载链接已失效")
 	}
-	if strings.HasPrefix(raw, "magnet:?") {
-		return r.magnet(ctx, st, raw)
+	list, speed, e := r.allowedNodes(ctx, j.UserID, st)
+	if e != nil {
+		return errors.New("用户组下载权限已变更")
+	}
+	if p["mode"] != "node" {
+		if e = r.destination(ctx, j.UserID, p["parent_id"].(string), p["policy_id"].(string)); e != nil {
+			return errors.New("目标目录或存储策略不可用")
+		}
+	}
+	if strings.HasPrefix(raw, "magnet:?") || p["source"] == "torrent" {
+		return r.bitTorrent(ctx, j, p, raw, list, st.OfflineMaxSize)
 	}
 	req, e := http.NewRequestWithContext(ctx, "GET", raw, nil)
 	if e != nil || !webURL(req.URL) {
@@ -217,10 +324,14 @@ func (r *Runner) download(ctx context.Context, p map[string]any) error {
 		return UpdateProgress(ctx, stage, v)
 	}
 	in.Finish = func(tx *db.Tx, node string) error {
-		result, _ := json.Marshal(map[string]string{"node_id": node})
+		result, _ := json.Marshal(map[string]string{"node_id": node, "executor_name": "本站", "executor_id": "local", "mode": "drive"})
 		return db.Changed(tx.Exec(ctx, "UPDATE jobs SET result_json=?,status='succeeded',stage='completed',progress=100,lease_until=NULL,updated_at=? WHERE id=? AND status='running' AND attempt=?", string(result), domain.NowUTC(), id, j.Attempt))
 	}
-	_, e = r.offline.store.StoreStream(ctx, in, resp.Body)
+	var body io.Reader = resp.Body
+	if speed > 0 {
+		body = &pacedReader{ctx: ctx, reader: body, rate: speed * 125, start: time.Now()}
+	}
+	_, e = r.offline.store.StoreStream(ctx, in, body)
 	if e != nil {
 		var ae *domain.APIError
 		if errors.As(e, &ae) {
@@ -232,86 +343,22 @@ func (r *Runner) download(ctx context.Context, p map[string]any) error {
 	return nil
 }
 
-func (r *Runner) magnet(ctx context.Context, st db.SiteSettings, raw string) error {
-	if !st.Aria2Enabled || st.Aria2URL == "" {
-		return errors.New("请联系管理员在系统设置中配置并启用 Aria2 RPC 节点")
-	}
-	var enc, secret string
-	e := r.db.QueryRow(ctx, "SELECT value_json FROM system_settings WHERE key='secret:aria2'").Scan(&enc)
-	if e == nil {
-		var s string
-		if json.Unmarshal([]byte(enc), &s) != nil {
-			return errors.New("节点配置错误")
-		}
-		secret, e = r.offline.cfg.OpenSecret(s, "aria2")
-	}
-	if e != nil && e != sql.ErrNoRows {
-		return errors.New("节点配置读取失败")
-	}
-	client := http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	rpc := func(ctx context.Context, method string, out any, args ...any) error {
-		if secret != "" {
-			args = append([]any{"token:" + secret}, args...)
-		}
-		b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": "mp", "method": "aria2." + method, "params": args})
-		req, e := http.NewRequestWithContext(ctx, "POST", st.Aria2URL, bytes.NewReader(b))
-		if e != nil {
-			return errors.New("RPC 地址无效")
-		}
-		req.Header.Set("Content-Type", "application/json")
-		res, e := client.Do(req)
-		if e != nil {
-			return errors.New("无法连接 Aria2 节点")
-		}
-		defer res.Body.Close()
-		var msg struct{ Result json.RawMessage }
-		if res.StatusCode != 200 || json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&msg) != nil || json.Unmarshal(msg.Result, out) != nil {
-			return errors.New("Aria2 RPC 调用失败，请检查节点与授权")
-		}
-		return nil
-	}
-	var gid string
-	if e = rpc(ctx, "addUri", &gid, []string{raw}, map[string]string{"seed-time": "0"}); e != nil {
-		return e
-	}
-	done := false
-	defer func() {
-		if !done {
-			var result string
-			_ = rpc(context.WithoutCancel(ctx), "forceRemove", &result, gid)
-		}
-	}()
-	for {
-		var item struct {
-			Status, TotalLength, CompletedLength string
-			FollowedBy                           []string
-		}
-		if e = rpc(ctx, "tellStatus", &item, gid, []string{"status", "totalLength", "completedLength", "followedBy"}); e != nil {
-			return e
-		}
-		total, _ := strconv.ParseInt(item.TotalLength, 10, 64)
-		n, _ := strconv.ParseInt(item.CompletedLength, 10, 64)
-		if total > st.OfflineMaxSize || n > st.OfflineMaxSize {
-			return errors.New("超过离线下载大小上限")
-		}
-		switch item.Status {
-		case "complete":
-			if len(item.FollowedBy) > 0 {
-				gid = item.FollowedBy[0]
-				continue
-			}
-			done = true
-			return nil
-		case "error", "removed":
-			return errors.New("Aria2 下载失败或任务已移除")
-		}
-		if e := UpdateProgress(ctx, "fetch", int(99*float64(n)/float64(max(1, total)))); e != nil {
-			return errors.New("任务已取消")
-		}
+type pacedReader struct {
+	ctx        context.Context
+	reader     io.Reader
+	rate, read int64
+	start      time.Time
+}
+
+func (p *pacedReader) Read(b []byte) (int, error) {
+	n, e := p.reader.Read(b[:min(int64(len(b)), p.rate)])
+	p.read += int64(n)
+	if delay := time.Duration(float64(p.read)/float64(p.rate)*float64(time.Second)) - time.Since(p.start); delay > 0 {
 		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(time.Second):
+		case <-p.ctx.Done():
+			return 0, p.ctx.Err()
+		case <-time.After(delay):
 		}
 	}
+	return n, e
 }

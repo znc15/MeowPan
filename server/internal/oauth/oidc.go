@@ -7,6 +7,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/sha512"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
@@ -141,6 +142,7 @@ type oidcVerifyOptions struct {
 }
 
 type idTokenClaims struct {
+	Raw           map[string]any
 	Issuer        string
 	Subject       string
 	Audience      []string
@@ -174,7 +176,9 @@ func verifyIDToken(ctx context.Context, client *http.Client, cache *jwksCache, j
 	if err := json.Unmarshal(headerBytes, &header); err != nil {
 		return nil, errors.New("id_token header invalid")
 	}
-	if header.Alg != "RS256" && header.Alg != "ES256" {
+	switch header.Alg {
+	case "RS256", "ES256", "ES384", "ES512":
+	default:
 		return nil, fmt.Errorf("id_token alg %q not allowed", header.Alg)
 	}
 	if header.Kid == "" {
@@ -208,6 +212,7 @@ func verifyIDToken(ctx context.Context, client *http.Client, cache *jwksCache, j
 	}
 
 	claims := &idTokenClaims{
+		Raw:      raw,
 		Issuer:   asString(raw["iss"]),
 		Subject:  asString(raw["sub"]),
 		Nonce:    asString(raw["nonce"]),
@@ -280,6 +285,9 @@ func verifyIDToken(ctx context.Context, client *http.Client, cache *jwksCache, j
 }
 
 func verifyJWSSignature(alg string, key jwk, signingInput, sig []byte) error {
+	if key.Use != "" && key.Use != "sig" || key.Alg != "" && key.Alg != alg {
+		return errors.New("unexpected signing key")
+	}
 	switch alg {
 	case "RS256":
 		if key.Kty != "" && key.Kty != "RSA" {
@@ -303,11 +311,26 @@ func verifyJWSSignature(alg string, key jwk, signingInput, sig []byte) error {
 			return errors.New("id_token signature invalid")
 		}
 		return nil
-	case "ES256":
+	case "ES256", "ES384", "ES512":
 		if key.Kty != "" && key.Kty != "EC" {
 			return errors.New("jwk key type mismatch")
 		}
-		if key.Crv != "" && key.Crv != "P-256" {
+		curve := elliptic.P256()
+		var digest []byte
+		switch alg {
+		case "ES384":
+			curve = elliptic.P384()
+			sum := sha512.Sum384(signingInput)
+			digest = sum[:]
+		case "ES512":
+			curve = elliptic.P521()
+			sum := sha512.Sum512(signingInput)
+			digest = sum[:]
+		default:
+			sum := sha256.Sum256(signingInput)
+			digest = sum[:]
+		}
+		if key.Crv != curve.Params().Name {
 			return errors.New("jwk curve not supported")
 		}
 		xBytes, err := base64.RawURLEncoding.DecodeString(key.X)
@@ -318,18 +341,18 @@ func verifyJWSSignature(alg string, key jwk, signingInput, sig []byte) error {
 		if err != nil || len(yBytes) == 0 {
 			return errors.New("jwk invalid y")
 		}
-		if len(sig) != 64 {
+		width := (curve.Params().BitSize + 7) / 8
+		if len(sig) != 2*width || len(xBytes) != width || len(yBytes) != width {
 			return errors.New("id_token ecdsa signature invalid length")
 		}
 		pub := &ecdsa.PublicKey{
-			Curve: elliptic.P256(),
+			Curve: curve,
 			X:     new(big.Int).SetBytes(xBytes),
 			Y:     new(big.Int).SetBytes(yBytes),
 		}
-		sum := sha256.Sum256(signingInput)
-		r := new(big.Int).SetBytes(sig[:32])
-		s := new(big.Int).SetBytes(sig[32:])
-		if !ecdsa.Verify(pub, sum[:], r, s) {
+		r := new(big.Int).SetBytes(sig[:width])
+		s := new(big.Int).SetBytes(sig[width:])
+		if !ecdsa.Verify(pub, digest, r, s) {
 			return errors.New("id_token signature invalid")
 		}
 		return nil

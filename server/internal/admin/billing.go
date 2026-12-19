@@ -5,17 +5,20 @@ import (
 	"crypto/rand"
 	"encoding/base32"
 	"encoding/json"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
 	"github.com/google/uuid"
 	"github.com/meowpan/server/internal/config"
 	"github.com/meowpan/server/internal/db"
 	"github.com/meowpan/server/internal/domain"
 	"github.com/meowpan/server/internal/httpwrap"
-	"net/http"
-	"strings"
-	"time"
 )
 
 func (s *Service) registerBilling(mux *http.ServeMux, secure func(http.HandlerFunc) http.Handler) {
+	bill := configureBilling(s)
 	user := func(status int, h func(*http.Request) (any, error)) http.Handler {
 		return s.authSvc.RequireAuth(s.authSvc.RequireCSRF(respond(status, func(r *http.Request) (any, error) {
 			st, e := db.Settings(r.Context(), s.db, s.cfg)
@@ -28,14 +31,20 @@ func (s *Service) registerBilling(mux *http.ServeMux, secure func(http.HandlerFu
 			return h(r)
 		})))
 	}
+	mux.Handle("GET /api/v1/billing/wallet", user(200, bill.wallet))
+	mux.Handle("GET /api/v1/billing/orders/{id}", user(200, bill.getOrder))
+	mux.Handle("POST /api/v1/billing/notify/{channel}", http.HandlerFunc(bill.notify))
+	mux.Handle("GET /api/v1/public/shares/{token}/checkout", s.authSvc.OptionalAuth(http.HandlerFunc(bill.shareCheckout)))
+	mux.Handle("POST /api/v1/public/shares/{token}/checkout", s.authSvc.OptionalAuth(httpwrap.RequireOrigin(s.cfg.AllowedOrigins)(http.HandlerFunc(bill.shareCheckout))))
+	mux.Handle("GET /api/v1/admin/billing/reconciliation", secure(respond(200, bill.reconcile)))
 	mux.Handle("GET /api/v1/billing/catalog", user(200, s.catalog))
 	mux.Handle("GET /api/v1/billing/orders", user(200, s.orders))
 	mux.Handle("POST /api/v1/billing/orders", user(201, s.createOrder))
-	mux.Handle("POST /api/v1/billing/orders/{id}/pay", user(200, s.changeOrder))
-	mux.Handle("POST /api/v1/billing/orders/{id}/cancel", user(200, s.changeOrder))
+	mux.Handle("POST /api/v1/billing/orders/{id}/pay", user(200, bill.payOrder))
+	mux.Handle("POST /api/v1/billing/orders/{id}/cancel", user(200, bill.changeOrder))
 	mux.Handle("POST /api/v1/billing/redeem", user(200, s.redeem))
 	mux.Handle("GET /api/v1/admin/billing/orders", secure(respond(200, s.orders)))
-	mux.Handle("PATCH /api/v1/admin/billing/orders/{id}", secure(respond(200, s.changeOrder)))
+	mux.Handle("PATCH /api/v1/admin/billing/orders/{id}", secure(respond(200, bill.changeOrder)))
 	mux.Handle("GET /api/v1/admin/billing/plans", secure(respond(200, s.products)))
 	mux.Handle("POST /api/v1/admin/billing/plans", secure(respond(201, s.products)))
 	mux.Handle("PATCH /api/v1/admin/billing/plans/{id}", secure(respond(200, s.products)))
@@ -49,13 +58,13 @@ func (s *Service) registerBilling(mux *http.ServeMux, secure func(http.HandlerFu
 	mux.Handle("DELETE /api/v1/admin/billing/redeem-codes/{id}", secure(respond(204, s.codes)))
 }
 
-const planSQL = "SELECT id,name,group_id,quota_bytes,monthly_price_cents,yearly_price_cents,benefits_json,enabled FROM membership_plans"
-const packSQL = "SELECT id,name,quota_bytes,price_cents,duration_days,enabled FROM storage_packs"
+const planSQL = "SELECT id,name,group_id,quota_bytes,monthly_price_cents,yearly_price_cents,benefits_json,enabled,product_version FROM membership_plans"
+const packSQL = "SELECT id,name,quota_bytes,price_cents,duration_days,enabled,product_version FROM storage_packs"
 
 func (s *Service) catalog(r *http.Request) (any, error) {
 	ctx := r.Context()
 	uid := domain.PrincipalFromContext(ctx).UserID
-	plans, e := db.Project(ctx, s.db, planSQL+" WHERE enabled=1 ORDER BY quota_bytes")
+	plans, e := db.Project(ctx, s.db, planSQL+" WHERE enabled=1 AND group_id<>'grp-admin' ORDER BY quota_bytes")
 	if e != nil {
 		return nil, e
 	}
@@ -71,6 +80,7 @@ func (s *Service) catalog(r *http.Request) (any, error) {
 }
 
 type product struct {
+	Version  int64           `json:"product_version"`
 	ID       string          `json:"id"`
 	Name     string          `json:"name"`
 	Group    string          `json:"group_id"`
@@ -125,25 +135,32 @@ func (s *Service) products(r *http.Request) (any, error) {
 		if r.Method == "POST" && p.ID != "" {
 			id = p.ID
 		}
-		if strings.TrimSpace(p.Name) == "" || p.Quota <= 0 || p.Quota > 1<<60 || min(p.Monthly, p.Yearly, p.Price) < 0 || p.Days < 0 || p.Days > 36500 {
+		if strings.TrimSpace(p.Name) == "" || p.Quota <= 0 || p.Quota > 1<<60 || min(p.Monthly, p.Yearly, p.Price) < 0 || max(p.Monthly, p.Yearly, p.Price) > maxPayment || p.Days < 0 || p.Days > 36500 {
 			return invalid("product", "请检查名称、容量、价格和有效期")
 		}
 		var e error
 		if plan {
 			var exists bool
+			var labels []string
+			if json.Unmarshal(p.Benefits, &labels) != nil || labels == nil {
+				return invalid("benefits", "权益须为文字列表")
+			}
+			if p.Group == "grp-admin" {
+				return invalid("group_id", "套餐请选择普通用户组")
+			}
 			if tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM groups WHERE id=?)", p.Group).Scan(&exists) != nil || !exists {
 				return invalid("group_id", "用户组不存在")
 			}
 			args := []any{p.Name, p.Group, p.Quota, p.Monthly, p.Yearly, string(p.Benefits), boolInt(p.Enabled), id}
 			stmt := "INSERT INTO membership_plans(name,group_id,quota_bytes,monthly_price_cents,yearly_price_cents,benefits_json,enabled,id) VALUES(?,?,?,?,?,?,?,?)"
 			if r.Method == "PATCH" {
-				stmt = "UPDATE membership_plans SET name=?,group_id=?,quota_bytes=?,monthly_price_cents=?,yearly_price_cents=?,benefits_json=?,enabled=? WHERE id=?"
+				stmt = "UPDATE membership_plans SET name=?,group_id=?,quota_bytes=?,monthly_price_cents=?,yearly_price_cents=?,benefits_json=?,enabled=?,product_version=product_version+1 WHERE id=?"
 			}
 			e = db.Changed(tx.Exec(ctx, stmt, args...))
 		} else {
 			stmt := "INSERT INTO storage_packs(name,quota_bytes,price_cents,duration_days,enabled,id) VALUES(?,?,?,?,?,?)"
 			if r.Method == "PATCH" {
-				stmt = "UPDATE storage_packs SET name=?,quota_bytes=?,price_cents=?,duration_days=?,enabled=? WHERE id=?"
+				stmt = "UPDATE storage_packs SET name=?,quota_bytes=?,price_cents=?,duration_days=?,enabled=?,product_version=product_version+1 WHERE id=?"
 			}
 			e = db.Changed(tx.Exec(ctx, stmt, p.Name, p.Quota, p.Price, p.Days, boolInt(p.Enabled), id))
 		}
@@ -159,22 +176,30 @@ func (s *Service) products(r *http.Request) (any, error) {
 	return result, e
 }
 
-const orderSQL = "SELECT id,order_no,user_id,type,product_id,product_name,cycle,amount_cents,status,payment_method,created_at,paid_at,expires_at FROM orders"
+const maxPayment = 99999999
+const orderColumns = "SELECT id,order_no,user_id,type,product_id,product_name,cycle,amount_cents,status,payment_method,created_at,paid_at,expires_at,product_version,refunded_cents,checkout_until,refund_request"
+const orderSQL = orderColumns + " FROM orders"
 
 type order struct {
-	ID      string  `json:"id"`
-	Number  string  `json:"order_no"`
-	User    string  `json:"user_id"`
-	Type    string  `json:"type"`
-	Product string  `json:"product_id"`
-	Name    string  `json:"product_name"`
-	Cycle   string  `json:"cycle"`
-	Amount  int64   `json:"amount_cents"`
-	Status  string  `json:"status"`
-	Payment string  `json:"payment_method"`
-	Created string  `json:"created_at"`
-	Paid    *string `json:"paid_at"`
-	Expires *string `json:"expires_at"`
+	Version     int64   `json:"product_version"`
+	Refunded    int64   `json:"refunded_cents"`
+	Until       *string `json:"checkout_until"`
+	Request     string  `json:"refund_request"`
+	Review      string  `json:"review_by"`
+	Transaction string  `json:"transaction_id"`
+	ID          string  `json:"id"`
+	Number      string  `json:"order_no"`
+	User        string  `json:"user_id"`
+	Type        string  `json:"type"`
+	Product     string  `json:"product_id"`
+	Name        string  `json:"product_name"`
+	Cycle       string  `json:"cycle"`
+	Amount      int64   `json:"amount_cents"`
+	Status      string  `json:"status"`
+	Payment     string  `json:"payment_method"`
+	Created     string  `json:"created_at"`
+	Paid        *string `json:"paid_at"`
+	Expires     *string `json:"expires_at"`
 }
 
 func (s *Service) orders(r *http.Request) (any, error) {
@@ -187,30 +212,39 @@ func (s *Service) orders(r *http.Request) (any, error) {
 		f.equal(k, q.Get(k))
 	}
 	f.search(q.Get("q"), "order_no", "product_name")
-	return paginate(r.Context(), s.db, r, orderSQL, f, "created_at", map[string]string{"amount_cents": "amount_cents", "created_at": "created_at"}, func(sc scanner) (order, error) {
+	return paginate(r.Context(), s.db, r, orderColumns+",review_by,transaction_id FROM orders", f, "created_at", map[string]string{"amount_cents": "amount_cents", "created_at": "created_at"}, func(sc scanner) (order, error) {
 		var o order
-		e := sc.Scan(&o.ID, &o.Number, &o.User, &o.Type, &o.Product, &o.Name, &o.Cycle, &o.Amount, &o.Status, &o.Payment, &o.Created, &o.Paid, &o.Expires)
+		e := sc.Scan(&o.ID, &o.Number, &o.User, &o.Type, &o.Product, &o.Name, &o.Cycle, &o.Amount, &o.Status, &o.Payment, &o.Created, &o.Paid, &o.Expires, &o.Version, &o.Refunded, &o.Until, &o.Request, &o.Review, &o.Transaction)
 		return o, e
 	})
 }
 
-func (s *Service) orderByID(ctx context.Context, id string) (any, error) {
+func (s *Service) orderByID(ctx context.Context, id string) (map[string]any, error) {
 	rows, e := db.Project(ctx, s.db, orderSQL+" WHERE id=?", id)
-	if e != nil || len(rows) == 0 {
-		return nil, conflict("订单不存在")
+	if e != nil {
+		return nil, e
+	}
+	if len(rows) == 0 {
+		return nil, domain.NewAPIError(404, domain.CodeResourceNotFound, "订单不存在", false)
 	}
 	return rows[0], nil
 }
 
 func loadProduct(ctx context.Context, q db.Reader, kind, id string) (product, error) {
-	var p product
+	p := product{Version: 1, Benefits: json.RawMessage("[]")}
 	var e error
 	switch kind {
 	case "plan":
-		e = q.QueryRow(ctx, "SELECT name,quota_bytes,monthly_price_cents,yearly_price_cents,group_id FROM membership_plans WHERE enabled=1 AND id=?", id).Scan(&p.Name, &p.Quota, &p.Monthly, &p.Yearly, &p.Group)
+		e = q.QueryRow(ctx, "SELECT name,quota_bytes,monthly_price_cents,yearly_price_cents,group_id,product_version,benefits_json FROM membership_plans WHERE enabled=1 AND group_id<>'grp-admin' AND id=?", id).Scan(&p.Name, &p.Quota, &p.Monthly, &p.Yearly, &p.Group, &p.Version, (*[]byte)(&p.Benefits))
 		p.ID = id
 	case "pack":
-		e = q.QueryRow(ctx, "SELECT name,quota_bytes,price_cents,duration_days FROM storage_packs WHERE enabled=1 AND id=?", id).Scan(&p.Name, &p.Quota, &p.Price, &p.Days)
+		e = q.QueryRow(ctx, "SELECT name,quota_bytes,price_cents,duration_days,product_version FROM storage_packs WHERE enabled=1 AND id=?", id).Scan(&p.Name, &p.Quota, &p.Price, &p.Days, &p.Version)
+	case "points":
+		n, err := strconv.ParseInt(id, 10, 64)
+		if err != nil || n <= 0 || n > maxPayment || strconv.FormatInt(n, 10) != id {
+			return p, invalid("product_id", "请输入有效积分数")
+		}
+		p.Name, p.Price = id+" 积分", n
 	default:
 		return p, invalid("type", "商品类型无效")
 	}
@@ -230,6 +264,26 @@ func (s *Service) createOrder(r *http.Request) (any, error) {
 	}
 	ctx := r.Context()
 	uid := domain.PrincipalFromContext(ctx).UserID
+	key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	if len(key) > 128 {
+		return nil, invalid("Idempotency-Key", "请求标识过长")
+	}
+	lookup := func(q db.Reader) (map[string]any, error) {
+		rows, e := db.Project(ctx, q, orderSQL+" WHERE user_id=? AND request_key=?", uid, key)
+		if e != nil || len(rows) == 0 {
+			return nil, e
+		}
+		original := rows[0]
+		if original["type"] != req.Type || original["product_id"] != req.Product || original["cycle"] != req.Cycle {
+			return nil, conflict("请求标识已有其他订单")
+		}
+		return original, nil
+	}
+	if key != "" {
+		if original, e := lookup(s.db); e != nil || original != nil {
+			return original, e
+		}
+	}
 	p, e := loadProduct(ctx, s.db, req.Type, req.Product)
 	if e != nil {
 		return nil, e
@@ -239,19 +293,33 @@ func (s *Service) createOrder(r *http.Request) (any, error) {
 		p.Price = p.Monthly
 	case req.Type == "plan" && req.Cycle == "yearly":
 		p.Price = p.Yearly
-	case req.Type == "pack" && req.Cycle == "once":
+	case (req.Type == "pack" || req.Type == "points") && req.Cycle == "once":
 		if p.Price == 0 {
 			return nil, invalid("price_cents", "扩容包尚未定价")
 		}
 	default:
 		return nil, invalid("cycle", "计费周期无效")
 	}
-	id := "ord-" + uuid.NewString()
-	_, e = s.db.Exec(ctx, `INSERT INTO orders(id,order_no,user_id,type,product_id,product_name,cycle,amount_cents,quota_bytes,group_id,duration_days,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, id, "MP"+strings.ReplaceAll(id[4:], "-", ""), uid, req.Type, req.Product, p.Name, req.Cycle, p.Price, p.Quota, p.Group, p.Days, domain.NowUTC())
+	if p.Price <= 0 || p.Price > maxPayment || req.Product == "plan-free" {
+		return nil, invalid("price_cents", "商品暂不可购买")
+	}
+	id, no := newOrderID()
+	res, e := s.db.Exec(ctx, `INSERT INTO orders(id,order_no,user_id,type,product_id,product_name,cycle,amount_cents,quota_bytes,group_id,duration_days,created_at,product_version,benefits_json,request_key)
+ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id,request_key) WHERE request_key<>'' DO NOTHING`, id, no, uid, req.Type, req.Product, p.Name, req.Cycle, p.Price, p.Quota, p.Group, p.Days, domain.NowUTC(), p.Version, string(p.Benefits), key)
 	if e != nil {
 		return nil, e
 	}
+	if n, err := res.RowsAffected(); err != nil {
+		return nil, err
+	} else if n == 0 {
+		return lookup(s.db)
+	}
 	return s.orderByID(ctx, id)
+}
+
+func newOrderID() (string, string) {
+	id := uuid.NewString()
+	return "ord-" + id, strings.ReplaceAll(id, "-", "")
 }
 
 // Calendar subscriptions end on the last valid day when the source month is longer.
@@ -322,85 +390,7 @@ func grant(ctx context.Context, tx *db.Tx, uid, source, cycle string, p product)
 	return expiry, db.Recompute(ctx, tx, uid)
 }
 
-func (s *Service) changeOrder(r *http.Request) (any, error) {
-	ctx := r.Context()
-	actor := domain.PrincipalFromContext(ctx)
-	id := r.PathValue("id")
-	target, method := "paid", "mock"
-	admin := r.Method == "PATCH"
-	if admin {
-		var req struct {
-			Status string
-			Method string `json:"payment_method"`
-		}
-		if e := httpwrap.DecodeJSON(r, &req); e != nil {
-			return nil, e
-		}
-		target = req.Status
-		method = "manual"
-		if req.Method != "" {
-			method = req.Method
-		}
-	} else if strings.HasSuffix(r.Pattern, "/cancel") {
-		target = "canceled"
-	}
-	fn := func(tx *db.Tx) error {
-		var uid, status, kind, productID, cycle string
-		var p product
-		if e := tx.QueryRow(ctx, s.lock("SELECT user_id,status,type,product_id,cycle,quota_bytes,group_id,duration_days FROM orders WHERE id=?"), id).Scan(&uid, &status, &kind, &productID, &cycle, &p.Quota, &p.Group, &p.Days); e != nil {
-			return e
-		}
-		if uid != actor.UserID && !admin {
-			return domain.NewAPIError(404, domain.CodeResourceNotFound, "订单不存在", false)
-		}
-		if status == target {
-			return nil
-		}
-		if status == "pending" && target == "canceled" {
-			return db.Changed(tx.Exec(ctx, "UPDATE orders SET status='canceled' WHERE id=?", id))
-		}
-		if e := db.LockMember(ctx, tx, uid); e != nil {
-			return e
-		}
-		if status == "paid" && target == "refunded" && admin {
-			if e := db.Changed(tx.Exec(ctx, "DELETE FROM billing_grants WHERE user_id=? AND source_id=?", uid, id)); e != nil {
-				return e
-			}
-			if kind == "plan" {
-				if e := rebaseRenewals(ctx, tx, uid, productID); e != nil {
-					return e
-				}
-			}
-			if e := db.Recompute(ctx, tx, uid); e != nil {
-				return e
-			}
-			return db.Changed(tx.Exec(ctx, "UPDATE orders SET status='refunded' WHERE id=?", id))
-		}
-		if status != "pending" || target != "paid" {
-			return conflict("订单状态无效")
-		}
-		if kind == "plan" {
-			p.ID = productID
-		}
-		end, e := grant(ctx, tx, uid, id, cycle, p)
-		if e != nil {
-			return e
-		}
-		return db.Changed(tx.Exec(ctx, "UPDATE orders SET status='paid',paid_at=?,payment_method=?,expires_at=? WHERE id=?", domain.NowUTC(), method, end, id))
-	}
-	var e error
-	if admin {
-		e = s.mutate(r, "order."+target, "order", id, fn)
-	} else {
-		e = s.db.WithTx(ctx, fn)
-	}
-	if e != nil {
-		return nil, e
-	}
-	return s.orderByID(ctx, id)
-}
-
-const codeSQL = "SELECT id,code,type,target_id,quota_bytes,duration_days,max_uses,used_count,expires_at,enabled,created_at FROM redeem_codes"
+const codeSQL = "SELECT id,batch_id,points,type,target_id,quota_bytes,duration_days,max_uses,used_count,expires_at,enabled,created_at FROM redeem_codes"
 
 func (s *Service) codes(r *http.Request) (any, error) {
 	ctx := r.Context()
@@ -410,18 +400,13 @@ func (s *Service) codes(r *http.Request) (any, error) {
 		if e != nil {
 			return nil, e
 		}
-		for _, v := range rows {
-			v["code"], e = s.cfg.OpenSecret(v["code"].(string), v["id"].(string))
-			if e != nil {
-				return nil, e
-			}
-		}
 		return rows, nil
 	}
 	if r.Method == "DELETE" {
 		return nil, s.mutate(r, "codes.delete", "redeem_code", id, func(tx *db.Tx) error { return db.Changed(tx.Exec(ctx, "DELETE FROM redeem_codes WHERE id=?", id)) })
 	}
 	req := struct {
+		Points  int64 `json:"points"`
 		Count   int
 		Type    string
 		Target  string `json:"target_id"`
@@ -441,13 +426,19 @@ func (s *Service) codes(r *http.Request) (any, error) {
 	if e != nil {
 		return nil, e
 	}
-	if req.Type == "quota" {
+	if req.Type == "points" {
+		if req.Points <= 0 || req.Points > maxPayment || req.Days != 0 {
+			return nil, invalid("points", "请检查积分数")
+		}
+		req.Target = ""
+	} else if req.Type == "quota" {
 		if req.Quota <= 0 || req.Quota > 1<<60 {
 			return nil, invalid("quota_bytes", "容量无效")
 		}
 	} else if _, e = loadProduct(ctx, s.db, req.Type, req.Target); e != nil {
 		return nil, e
 	}
+	batch := uuid.NewString()
 	var out []map[string]any
 	e = s.mutate(r, "codes.generate", "redeem_code", "", func(tx *db.Tx) error {
 		for range req.Count {
@@ -455,11 +446,7 @@ func (s *Service) codes(r *http.Request) (any, error) {
 			rand.Read(b)
 			code := base32.StdEncoding.EncodeToString(b)
 			id = config.SecretID("rc", code)
-			enc, e := s.cfg.Seal(code, id)
-			if e != nil {
-				return e
-			}
-			if _, e := tx.Exec(ctx, "INSERT INTO redeem_codes(id,code,type,target_id,quota_bytes,duration_days,max_uses,expires_at,enabled,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)", id, enc, req.Type, req.Target, req.Quota, req.Days, req.Max, end, boolInt(req.Enabled), domain.NowUTC()); e != nil {
+			if _, e := tx.Exec(ctx, "INSERT INTO redeem_codes(id,code,batch_id,points,type,target_id,quota_bytes,duration_days,max_uses,expires_at,enabled,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", id, id, batch, req.Points, req.Type, req.Target, req.Quota, req.Days, req.Max, end, boolInt(req.Enabled), domain.NowUTC()); e != nil {
 				return e
 			}
 			row, e := db.Project(ctx, tx, codeSQL+" WHERE id=?", id)
@@ -484,32 +471,39 @@ func (s *Service) redeem(r *http.Request) (any, error) {
 	e := s.db.WithTx(ctx, func(tx *db.Tx) error {
 		var id, kind, target string
 		var days int
+		var points int64
 		var p product
-		if e := tx.QueryRow(ctx, s.lock("SELECT id,type,target_id,quota_bytes,duration_days FROM redeem_codes WHERE id=? AND enabled=1 AND used_count<max_uses AND (expires_at IS NULL OR expires_at>?)"), config.SecretID("rc", strings.ToUpper(strings.TrimSpace(req.Code))), domain.NowUTC()).Scan(&id, &kind, &target, &p.Quota, &days); e != nil {
+		if e := tx.QueryRow(ctx, s.lock("SELECT id,type,target_id,quota_bytes,duration_days,points FROM redeem_codes WHERE id=? AND enabled=1 AND used_count<max_uses AND (expires_at IS NULL OR expires_at>?)"), config.SecretID("rc", strings.ToUpper(strings.TrimSpace(req.Code))), domain.NowUTC()).Scan(&id, &kind, &target, &p.Quota, &days, &points); e != nil {
 			return invalid("code", "兑换码无效或已过期")
 		}
-		if e := db.LockMember(ctx, tx, uid); e != nil {
+		res, e := tx.Exec(ctx, "INSERT INTO billing_redemptions(code_id,user_id,redeemed_at) VALUES(?,?,?) ON CONFLICT DO NOTHING", id, uid, domain.NowUTC())
+		if e != nil {
 			return e
 		}
-		var used bool
-		if e := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM billing_grants WHERE user_id=? AND source_id=?)", uid, id).Scan(&used); e != nil {
-			return e
-		}
-		if used {
+		if n, e := res.RowsAffected(); e != nil || n == 0 {
 			return conflict("已使用该兑换码")
 		}
-		if kind != "quota" {
-			var e error
-			p, e = loadProduct(ctx, tx, kind, target)
-			if e != nil {
+		if kind == "points" {
+			if e := transfer(ctx, tx, id, "redeem", "issuance", account(uid), points, nil); e != nil {
 				return e
 			}
-		}
-		if days > 0 {
-			p.Days = days
-		}
-		if _, e := grant(ctx, tx, uid, id, "once", p); e != nil {
-			return e
+		} else {
+			if e := db.LockMember(ctx, tx, uid); e != nil {
+				return e
+			}
+			if kind != "quota" {
+				var e error
+				p, e = loadProduct(ctx, tx, kind, target)
+				if e != nil {
+					return e
+				}
+			}
+			if days > 0 {
+				p.Days = days
+			}
+			if _, e := grant(ctx, tx, uid, id, "once", p); e != nil {
+				return e
+			}
 		}
 		return db.Changed(tx.Exec(ctx, "UPDATE redeem_codes SET used_count=used_count+1 WHERE id=? AND used_count<max_uses", id))
 	})

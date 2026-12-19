@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"encoding/json"
 	"net/http"
 	"time"
 
@@ -10,29 +11,34 @@ import (
 )
 
 type job struct {
-	ID           string `json:"id"`
-	UserID       string `json:"user_id"`
-	UserName     string `json:"user_name"`
-	UserEmail    string `json:"user_email"`
-	Kind         string `json:"kind"`
-	Status       string `json:"status"`
-	Stage        string `json:"stage"`
-	Attempt      int    `json:"attempt"`
-	MaxAttempts  int    `json:"max_attempts"`
-	Progress     int    `json:"progress"`
-	ErrorCode    string `json:"error_code"`
-	ErrorMessage string `json:"error_message"`
-	CreatedAt    string `json:"created_at"`
-	UpdatedAt    string `json:"updated_at"`
+	Result       *jobs.OfflineExecution `json:"result,omitempty"`
+	ID           string                 `json:"id"`
+	UserID       string                 `json:"user_id"`
+	UserName     string                 `json:"user_name"`
+	UserEmail    string                 `json:"user_email"`
+	Kind         string                 `json:"kind"`
+	Status       string                 `json:"status"`
+	Stage        string                 `json:"stage"`
+	Attempt      int                    `json:"attempt"`
+	MaxAttempts  int                    `json:"max_attempts"`
+	Progress     int                    `json:"progress"`
+	ErrorCode    string                 `json:"error_code"`
+	ErrorMessage string                 `json:"error_message"`
+	CreatedAt    string                 `json:"created_at"`
+	UpdatedAt    string                 `json:"updated_at"`
 }
 
 const jobQuery = `SELECT j.id,j.user_id,COALESCE(u.name,'') AS user_name,COALESCE(u.email,'') AS user_email,
- j.kind,j.status,j.stage,j.attempt,j.max_attempts,j.progress,j.error_code,j.error_message,j.created_at,j.updated_at
+ j.kind,j.status,j.stage,j.attempt,j.max_attempts,j.progress,j.error_code,j.error_message,j.created_at,j.updated_at, CASE WHEN j.kind='offline_download' THEN j.result_json ELSE NULL END AS execution_result
  FROM jobs j LEFT JOIN users u ON u.id=j.user_id`
 
 func scanJob(sc scanner) (job, error) {
 	var j job
-	err := sc.Scan(&j.ID, &j.UserID, &j.UserName, &j.UserEmail, &j.Kind, &j.Status, &j.Stage, &j.Attempt, &j.MaxAttempts, &j.Progress, &j.ErrorCode, &j.ErrorMessage, &j.CreatedAt, &j.UpdatedAt)
+	var result *string
+	err := sc.Scan(&j.ID, &j.UserID, &j.UserName, &j.UserEmail, &j.Kind, &j.Status, &j.Stage, &j.Attempt, &j.MaxAttempts, &j.Progress, &j.ErrorCode, &j.ErrorMessage, &j.CreatedAt, &j.UpdatedAt, &result)
+	if err == nil && result != nil && *result != "" && *result != "{}" {
+		err = json.Unmarshal([]byte(*result), &j.Result)
+	}
 	j.ErrorMessage = jobs.SanitizeJobErrorMessage(j.ErrorMessage)
 	return j, err
 }
@@ -112,7 +118,8 @@ func (s *Service) overview(r *http.Request) (any, error) {
  (SELECT COALESCE(SUM(size_bytes),0) FROM nodes WHERE kind='file' AND deleted_at IS NULL),
  (SELECT COUNT(*) FROM shares s JOIN nodes n ON n.id=s.node_id WHERE n.deleted_at IS NULL AND s.revoked_at IS NULL AND (s.expires_at IS NULL OR REPLACE(s.expires_at,'Z','')>REPLACE(?,'Z',''))),
  (SELECT COUNT(*) FROM nodes n WHERE `+trashRoots+`),
- (SELECT COALESCE(SUM(size_bytes),0) FROM nodes WHERE kind='file' AND deleted_at IS NOT NULL),
+ (SELECT COALESCE(SUM(size_bytes),0) FROM nodes WHERE kind='file' AND deleted_at IS NOT NULL)
+ + (SELECT COALESCE(SUM(h.size_bytes),0) FROM file_history h JOIN nodes n ON n.id=h.node_id WHERE n.deleted_at IS NOT NULL),
  (SELECT COUNT(*) FROM audit_logs WHERE occurred_at>=?)`, o.UpdatedAt, now.Add(-24*time.Hour).Format(time.RFC3339Nano)).Scan(
 		&o.Users, &o.Active, &o.Disabled, &o.Groups, &o.Policies, &o.Enabled, &o.Files, &o.Folders, &o.Used, &o.Shares, &o.Trash, &o.Reclaimable, &o.Audit)
 	if err != nil {

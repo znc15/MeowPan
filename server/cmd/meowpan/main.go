@@ -25,6 +25,7 @@ import (
 	"github.com/meowpan/server/internal/files"
 	"github.com/meowpan/server/internal/httpwrap"
 	"github.com/meowpan/server/internal/jobs"
+	"github.com/meowpan/server/internal/notify"
 	"github.com/meowpan/server/internal/oauth"
 	"github.com/meowpan/server/internal/shares"
 	"github.com/meowpan/server/internal/storage"
@@ -33,11 +34,12 @@ import (
 )
 
 type ServerApp struct {
-	Config    *config.Config
-	DB        *db.DB
-	Handler   http.Handler
-	JobRunner *jobs.Runner
-	Metrics   *httpwrap.Metrics
+	Config        *config.Config
+	DB            *db.DB
+	Handler       http.Handler
+	JobRunner     *jobs.Runner
+	Notifications *notify.Service
+	Metrics       *httpwrap.Metrics
 }
 
 // BuildApp wires all MeowPan services, middleware, embedded/external SPA serving, and background worker handlers.
@@ -82,6 +84,28 @@ func BuildApp(ctx context.Context, cfg *config.Config, openapiPath string) (*Ser
 	jobRunner.RegisterHandler("revoke_drive_token", driveSvc.HandleRevokeJob)
 
 	mux := http.NewServeMux()
+	clientPath := cfg.WindowsSyncPath
+	if clientPath == "" {
+		if exe, e := os.Executable(); e == nil {
+			clientPath = filepath.Join(filepath.Dir(exe), "MeowPan.Sync.exe")
+		}
+	}
+	clientStat, clientErr := os.Stat(clientPath)
+	hasClient := clientErr == nil && clientStat.Mode().IsRegular()
+	mux.HandleFunc("GET /api/v1/desktop/windows", func(w http.ResponseWriter, r *http.Request) {
+		st, e := db.Settings(r.Context(), database, cfg)
+		if e != nil {
+			httpwrap.WriteError(w, r, nil)
+			return
+		}
+		if !st.DownloadEnabled || !hasClient {
+			httpwrap.WriteError(w, r, domain.NewAPIError(404, domain.CodeResourceNotFound, "本站未提供 Windows 客户端", false))
+			return
+		}
+		w.Header().Set("Content-Disposition", `attachment; filename="MeowPan.Sync.exe"`)
+		w.Header().Set("Content-Type", "application/octet-stream")
+		http.ServeFile(w, r, clientPath)
+	})
 
 	// Health & observability endpoints
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -138,6 +162,7 @@ func BuildApp(ctx context.Context, cfg *config.Config, openapiPath string) (*Ser
 		features.OfflineEnabled = st.OfflineEnabled
 		features.BillingEnabled = st.BillingEnabled
 		features.DownloadEnabled = st.DownloadEnabled
+		features.WindowsSyncAvailable = hasClient && st.DownloadEnabled
 		features.DriveEnabled = false
 		if uid != "" {
 			var drive, share, offline int
@@ -161,7 +186,11 @@ func BuildApp(ctx context.Context, cfg *config.Config, openapiPath string) (*Ser
 		}
 		if p := domain.PrincipalFromContext(r.Context()); p != nil {
 			if user, apiErr := authSvc.GetUserByID(r.Context(), p.UserID); apiErr == nil {
-				policies, _ := storageReg.ListPolicies(r.Context())
+				policies, ae := storageReg.ListUserPolicies(r.Context(), p.UserID)
+				if ae != nil {
+					httpwrap.WriteError(w, r, ae)
+					return
+				}
 				resp["authenticated"] = true
 				resp["user"] = user
 				resp["csrf_token"] = p.CSRFToken
@@ -181,6 +210,8 @@ func BuildApp(ctx context.Context, cfg *config.Config, openapiPath string) (*Ser
 	driveSvc.RegisterRoutes(mux)
 	jobRunner.RegisterRoutes(mux, authSvc)
 	adminSvc.RegisterRoutes(mux)
+	notifications := notify.NewService(database, cfg, authSvc)
+	notifications.RegisterRoutes(mux)
 
 	// Cloudreve-style SPA serving: external directory override, compiled-in embed.FS, or api-only
 	switch cfg.WebMode {
@@ -200,11 +231,12 @@ func BuildApp(ctx context.Context, cfg *config.Config, openapiPath string) (*Ser
 
 	handler := httpwrap.Middleware(logger, metrics, cfg.AllowedOrigins)(mux)
 	return &ServerApp{
-		Config:    cfg,
-		DB:        database,
-		Handler:   handler,
-		JobRunner: jobRunner,
-		Metrics:   metrics,
+		Config:        cfg,
+		DB:            database,
+		Handler:       handler,
+		JobRunner:     jobRunner,
+		Notifications: notifications,
+		Metrics:       metrics,
 	}, nil
 }
 
@@ -318,6 +350,7 @@ func main() {
 
 	if cfg.Role == "all" || cfg.Role == "worker" {
 		go app.JobRunner.Start(ctx)
+		go app.Notifications.Run(ctx)
 	}
 
 	if cfg.Role == "worker" {

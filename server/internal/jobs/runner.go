@@ -234,6 +234,12 @@ func parseTimeStr(s string) (time.Time, bool) {
 
 // Start runs the worker loop until ctx is canceled.
 func (r *Runner) Start(ctx context.Context) {
+	var workers sync.WaitGroup
+	defer workers.Wait()
+	if r.offline != nil {
+		workers.Go(func() { r.maintainOffline(ctx) })
+	}
+	downloads := make(chan struct{}, 2)
 	poll := r.PollInterval
 	if poll <= 0 {
 		poll = 100 * time.Millisecond
@@ -255,7 +261,7 @@ func (r *Runner) Start(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			job, err := r.claimNext(ctx)
+			job, err := r.claimNext(ctx, len(downloads) < cap(downloads))
 			if err != nil {
 				r.logger.Error("claim job failed", "error", err)
 				break
@@ -263,7 +269,20 @@ func (r *Runner) Start(ctx context.Context) {
 			if job == nil {
 				break
 			}
-			r.executeJob(ctx, job)
+			if job.Kind == "offline_download" {
+				downloads <- struct{}{}
+				workers.Go(func() {
+					defer func() { <-downloads; r.signal() }()
+					r.executeJob(ctx, job)
+					if ctx.Err() == nil && r.offline != nil {
+						if e := r.settleRun(ctx, job.ID); e != nil {
+							r.logger.Warn("offline cleanup pending", "job", job.ID)
+						}
+					}
+				})
+			} else {
+				r.executeJob(ctx, job)
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -301,10 +320,14 @@ func (r *Runner) leaseDuration() time.Duration {
 	return r.LeaseDuration
 }
 
-func (r *Runner) claimNext(ctx context.Context) (*jobRow, error) {
+func (r *Runner) claimNext(ctx context.Context, allowDownloads bool) (*jobRow, error) {
 	var claimed *jobRow
 	err := r.db.WithTx(ctx, func(tx *db.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT `+jobColumns+` FROM jobs WHERE status IN ('queued', 'running') ORDER BY created_at ASC, id ASC LIMIT 50`)
+		filter := ""
+		if !allowDownloads {
+			filter = " AND kind <> 'offline_download'"
+		}
+		rows, err := tx.Query(ctx, `SELECT `+jobColumns+` FROM jobs WHERE status IN ('queued', 'running')`+filter+` ORDER BY created_at ASC, id ASC LIMIT 50`)
 		if err != nil {
 			return err
 		}
@@ -335,7 +358,7 @@ func (r *Runner) claimNext(ctx context.Context) (*jobRow, error) {
 				} else if exp, ok := parseTimeStr(c.LeaseUntil); !ok || !exp.After(now) {
 					eligible = true
 				}
-				if eligible && c.Attempt >= c.MaxAttempts {
+				if eligible && c.Attempt >= c.MaxAttempts && c.Kind != "offline_download" {
 					_, _ = tx.Exec(ctx, `
 						UPDATE jobs SET status = 'failed', stage = 'failed', lease_until = NULL,
 							error_code = 'LEASE_EXPIRED', error_message = '任务执行租约已过期', updated_at = ?
@@ -407,6 +430,10 @@ func (r *Runner) executeJob(parent context.Context, job *jobRow) {
 		}()
 	}
 
+	if job.Kind == "offline_download" && parent.Err() != nil {
+		_, _ = r.db.Exec(context.WithoutCancel(parent), "UPDATE jobs SET status='queued',lease_until=NULL,updated_at=? WHERE id=? AND status='running' AND attempt=?", domain.NowUTC(), job.ID, job.Attempt)
+		return
+	}
 	nowStr := domain.NowUTC()
 	if err == nil {
 		res, uerr := r.db.Exec(ctx, `
@@ -440,7 +467,7 @@ func (r *Runner) executeJob(parent context.Context, job *jobRow) {
 		return
 	}
 	res, uerr := r.db.Exec(context.WithoutCancel(ctx), `
-		UPDATE jobs SET status = 'failed', stage = 'failed', lease_until = NULL,
+		UPDATE jobs SET status = 'failed', stage = CASE WHEN kind='offline_download' THEN stage ELSE 'failed' END, lease_until = NULL,
 			error_code = 'JOB_FAILED', error_message = ?, updated_at = ?
 		WHERE id = ? AND status = 'running' AND attempt = ?
 	`, msg, domain.NowUTC(), job.ID, job.Attempt)

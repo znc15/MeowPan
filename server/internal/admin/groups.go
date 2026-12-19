@@ -1,10 +1,12 @@
 package admin
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -15,14 +17,18 @@ import (
 )
 
 type groupFields struct {
-	Name                string `json:"name"`
-	DefaultPolicyID     string `json:"default_policy_id"`
-	TrashRetentionDays  int    `json:"trash_retention_days"`
-	ShareEnabled        bool   `json:"share_enabled"`
-	DriveEnabled        bool   `json:"drive_enabled"`
-	WebDAVEnabled       bool   `json:"webdav_enabled"`
-	SpeedLimit          int    `json:"speed_limit_kbps"`
-	AllowRemoteDownload bool   `json:"allow_remote_download"`
+	PolicyIDs           []string       `json:"policy_ids"`
+	Weights             map[string]int `json:"balance_weights"`
+	Region              string         `json:"balance_region"`
+	Migration           bool           `json:"allow_policy_migration"`
+	Name                string         `json:"name"`
+	DefaultPolicyID     string         `json:"default_policy_id"`
+	TrashRetentionDays  int            `json:"trash_retention_days"`
+	ShareEnabled        bool           `json:"share_enabled"`
+	DriveEnabled        bool           `json:"drive_enabled"`
+	WebDAVEnabled       bool           `json:"webdav_enabled"`
+	SpeedLimit          int            `json:"speed_limit_kbps"`
+	AllowRemoteDownload bool           `json:"allow_remote_download"`
 }
 type group struct {
 	groupFields
@@ -36,12 +42,12 @@ type group struct {
 
 const groupQuery = `SELECT g.id,g.name,g.default_policy_id,COALESCE(p.name,''),g.quota_limit_bytes,g.max_file_size_bytes,
  g.trash_retention_days,g.share_enabled,g.drive_enabled,g.webdav_enabled,g.speed_limit_kbps,g.allow_remote_download,
- g.created_at,(SELECT COUNT(*) FROM users u WHERE u.group_id=g.id)
+ g.created_at,(SELECT COUNT(*) FROM users u WHERE u.group_id=g.id),g.balance_region,g.allow_policy_migration
  FROM groups g LEFT JOIN storage_policies p ON p.id=g.default_policy_id`
 
 func scanGroup(sc scanner) (group, error) {
 	var g group
-	err := sc.Scan(&g.ID, &g.Name, &g.DefaultPolicyID, &g.DefaultPolicyName, &g.Quota, &g.MaxFile, &g.TrashRetentionDays, &g.ShareEnabled, &g.DriveEnabled, &g.WebDAVEnabled, &g.SpeedLimit, &g.AllowRemoteDownload, &g.CreatedAt, &g.MemberCount)
+	err := sc.Scan(&g.ID, &g.Name, &g.DefaultPolicyID, &g.DefaultPolicyName, &g.Quota, &g.MaxFile, &g.TrashRetentionDays, &g.ShareEnabled, &g.DriveEnabled, &g.WebDAVEnabled, &g.SpeedLimit, &g.AllowRemoteDownload, &g.CreatedAt, &g.MemberCount, &g.Region, &g.Migration)
 	return g, err
 }
 func (s *Service) listGroups(r *http.Request) (any, error) {
@@ -49,7 +55,122 @@ func (s *Service) listGroups(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return collect(rows, scanGroup)
+	groups, err := collect(rows, scanGroup)
+	if err != nil {
+		return nil, err
+	}
+	return groups, loadGroupPolicies(r.Context(), s.db, groups, "")
+}
+
+func loadGroupPolicies(ctx context.Context, q db.Reader, groups []group, id string) error {
+	byID := map[string]*group{}
+	for i := range groups {
+		g := &groups[i]
+		g.PolicyIDs = []string{g.DefaultPolicyID}
+		g.Weights = map[string]int{}
+		byID[g.ID] = g
+	}
+	query := "SELECT group_id,policy_id,weight FROM group_policies"
+	var args []any
+	if id != "" {
+		query += " WHERE group_id=?"
+		args = append(args, id)
+	}
+	rows, err := q.Query(ctx, query+" ORDER BY policy_id", args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var gid, pid string
+		var weight sql.NullInt64
+		if err = rows.Scan(&gid, &pid, &weight); err != nil {
+			return err
+		}
+		if g := byID[gid]; g != nil {
+			if pid != g.DefaultPolicyID {
+				g.PolicyIDs = append(g.PolicyIDs, pid)
+			}
+			if weight.Valid {
+				g.Weights[pid] = int(weight.Int64)
+			}
+		}
+	}
+	return rows.Err()
+}
+
+func saveGroupPolicies(ctx context.Context, tx *db.Tx, g *group, ids []string, weights map[string]int, region *string) error {
+	current := []group{*g}
+	if err := loadGroupPolicies(ctx, tx, current, g.ID); err != nil {
+		return err
+	}
+	*g = current[0]
+	if ids == nil && weights == nil && region == nil {
+		return nil
+	}
+	if ids == nil {
+		ids = g.PolicyIDs
+	}
+	if weights == nil {
+		weights = g.Weights
+	}
+	if region != nil {
+		g.Region = strings.TrimSpace(*region)
+	}
+	if len(weights) == 0 {
+		g.Region = ""
+	}
+	if _, err := tx.Exec(ctx, "DELETE FROM group_policies WHERE group_id=?", g.ID); err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	eligible := false
+	for _, pid := range ids {
+		if seen[pid] {
+			return invalid("policy_ids", "存储策略重复")
+		}
+		seen[pid] = true
+		var area string
+		var enabled bool
+		err := tx.QueryRow(ctx, "SELECT region,enabled FROM storage_policies WHERE id=?", pid).Scan(&area, &enabled)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && !enabled && !slices.Contains(g.PolicyIDs, pid)) {
+			return invalid("policy_ids", "请选择已启用的存储策略")
+		}
+		if err != nil {
+			return err
+		}
+		var weight any
+		if w, ok := weights[pid]; ok {
+			if w < 0 || w > 10000 {
+				return invalid("balance_weights", "权重范围为 0 至 10000")
+			}
+			if enabled && w > 0 && (g.Region == "" || area == g.Region) {
+				eligible = true
+			}
+			weight = w
+		} else if pid == g.DefaultPolicyID {
+			continue
+		}
+		if _, err = tx.Exec(ctx, "INSERT INTO group_policies(group_id,policy_id,weight) VALUES(?,?,?)", g.ID, pid, weight); err != nil {
+			return err
+		}
+	}
+	if !seen[g.DefaultPolicyID] {
+		return invalid("default_policy_id", "默认策略须在可用范围内")
+	}
+	for pid := range weights {
+		if !seen[pid] {
+			return invalid("balance_weights", "仅可为组内策略分配权重")
+		}
+	}
+	if len(weights) > 0 && !eligible {
+		return invalid("balance_weights", "请在所选区域内设置至少一个正权重")
+	}
+	if _, err := tx.Exec(ctx, "UPDATE groups SET balance_region=? WHERE id=?", g.Region, g.ID); err != nil {
+		return err
+	}
+	g.PolicyIDs, g.Weights = ids, weights
+	return nil
 }
 func (s *Service) createGroup(r *http.Request) (any, error) { return s.saveGroup(r, true) }
 func (s *Service) updateGroup(r *http.Request) (any, error) { return s.saveGroup(r, false) }
@@ -60,21 +181,25 @@ func (s *Service) saveGroup(r *http.Request, create bool) (any, error) {
 		action = "group.create"
 	}
 	var req struct {
-		Name    *string         `json:"name"`
-		Policy  *string         `json:"default_policy_id"`
-		Days    *int            `json:"trash_retention_days"`
-		Share   *bool           `json:"share_enabled"`
-		Drive   *bool           `json:"drive_enabled"`
-		WebDAV  *bool           `json:"webdav_enabled"`
-		Speed   *int            `json:"speed_limit_kbps"`
-		Remote  *bool           `json:"allow_remote_download"`
-		Quota   json.RawMessage `json:"quota_limit_bytes"`
-		MaxFile json.RawMessage `json:"max_file_size_bytes"`
+		Policies  []string        `json:"policy_ids"`
+		Weights   map[string]int  `json:"balance_weights"`
+		Region    *string         `json:"balance_region"`
+		Migration *bool           `json:"allow_policy_migration"`
+		Name      *string         `json:"name"`
+		Policy    *string         `json:"default_policy_id"`
+		Days      *int            `json:"trash_retention_days"`
+		Share     *bool           `json:"share_enabled"`
+		Drive     *bool           `json:"drive_enabled"`
+		WebDAV    *bool           `json:"webdav_enabled"`
+		Speed     *int            `json:"speed_limit_kbps"`
+		Remote    *bool           `json:"allow_remote_download"`
+		Quota     json.RawMessage `json:"quota_limit_bytes"`
+		MaxFile   json.RawMessage `json:"max_file_size_bytes"`
 	}
 	if e := httpwrap.DecodeJSON(r, &req); e != nil {
 		return nil, e
 	}
-	if req.Name == nil && req.Policy == nil && req.Days == nil && req.Share == nil && req.Drive == nil && req.WebDAV == nil && req.Speed == nil && req.Remote == nil && req.Quota == nil && req.MaxFile == nil {
+	if req.Policies == nil && req.Weights == nil && req.Region == nil && req.Migration == nil && req.Name == nil && req.Policy == nil && req.Days == nil && req.Share == nil && req.Drive == nil && req.WebDAV == nil && req.Speed == nil && req.Remote == nil && req.Quota == nil && req.MaxFile == nil {
 		return nil, invalid("request", "请提供用户组设置")
 	}
 	var g group
@@ -100,6 +225,7 @@ func (s *Service) saveGroup(r *http.Request, create bool) (any, error) {
 		apply(&g.WebDAVEnabled, req.WebDAV)
 		apply(&g.SpeedLimit, req.Speed)
 		apply(&g.AllowRemoteDownload, req.Remote)
+		apply(&g.Migration, req.Migration)
 		g.Name = strings.TrimSpace(g.Name)
 		if g.Name == "" || utf8.RuneCountInString(g.Name) > 120 {
 			return invalid("name", "名称长度应为 1 至 120 个字符")
@@ -133,7 +259,15 @@ func (s *Service) saveGroup(r *http.Request, create bool) (any, error) {
  drive_enabled=excluded.drive_enabled,webdav_enabled=excluded.webdav_enabled,
  speed_limit_kbps=excluded.speed_limit_kbps,allow_remote_download=excluded.allow_remote_download`,
 			id, g.Name, g.DefaultPolicyID, g.Quota, g.MaxFile, g.TrashRetentionDays, boolInt(g.ShareEnabled), boolInt(g.DriveEnabled), boolInt(g.WebDAVEnabled), g.SpeedLimit, boolInt(g.AllowRemoteDownload), g.CreatedAt)
-		return err
+		if err != nil {
+			return err
+		}
+		if req.Migration != nil {
+			if _, err = tx.Exec(ctx, "UPDATE groups SET allow_policy_migration=? WHERE id=?", boolInt(g.Migration), g.ID); err != nil {
+				return err
+			}
+		}
+		return saveGroupPolicies(ctx, tx, &g, req.Policies, req.Weights, req.Region)
 	})
 	return g, err
 }

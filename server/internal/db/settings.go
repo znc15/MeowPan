@@ -91,7 +91,8 @@ func PutSetting(ctx context.Context, tx *Tx, key string, value any, actor, now s
 		return err
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO system_settings(key,value_json,updated_at,updated_by) VALUES(?,?,?,?)
- ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at,updated_by=excluded.updated_by`, key, string(raw), now, actor)
+ ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at,updated_by=excluded.updated_by,
+ revision=system_settings.revision+CASE WHEN system_settings.value_json<>excluded.value_json THEN 1 ELSE 0 END`, key, string(raw), now, actor)
 	return err
 }
 
@@ -101,10 +102,25 @@ type ProviderConfig struct {
 	Description string `json:"description"`
 }
 
+type GroupRule struct {
+	ClaimValue string `json:"value"`
+	GroupID    string `json:"group_id"`
+}
+type LoginMapping struct {
+	Name     string      `json:"name_claim"`
+	Email    string      `json:"email_claim"`
+	Verified string      `json:"verified_claim"`
+	Tenant   string      `json:"tenant_claim"`
+	Tenants  []string    `json:"allowed_tenants"`
+	Groups   string      `json:"groups_claim"`
+	Rules    []GroupRule `json:"group_rules"`
+}
 type LoginConfig struct {
-	ClientID  string `json:"client_id"`
-	TenantID  string `json:"tenant_id"`
-	SecretEnc string `json:"secret_enc"`
+	Mapping   *LoginMapping `json:"mapping,omitempty"`
+	BasicAuth bool          `json:"basic_auth,omitempty"`
+	ClientID  string        `json:"client_id"`
+	TenantID  string        `json:"tenant_id"`
+	SecretEnc string        `json:"secret_enc"`
 }
 
 func Login(ctx context.Context, q Reader, key string) (LoginConfig, error) {
@@ -121,9 +137,11 @@ func Login(ctx context.Context, q Reader, key string) (LoginConfig, error) {
 }
 
 type Provider struct {
-	ClientID         string `json:"client_id"`
-	TenantID         string `json:"tenant_id"`
-	SecretConfigured bool   `json:"secret_configured"`
+	Issuer           string        `json:"issuer,omitempty"`
+	Mapping          *LoginMapping `json:"mapping,omitempty"`
+	ClientID         string        `json:"client_id"`
+	TenantID         string        `json:"tenant_id"`
+	SecretConfigured bool          `json:"secret_configured"`
 	allowed          bool
 	ProviderConfig
 	ProviderKey    string `json:"provider_key"`
@@ -159,7 +177,7 @@ func Providers(ctx context.Context, q Reader, cfg *config.Config, admin bool, us
 		counts = `CASE WHEN p.purpose='drive' THEN (SELECT COUNT(*) FROM cloud_connections c WHERE c.provider_key=p.provider_key AND c.status='connected')
  ELSE (SELECT COUNT(*) FROM user_identities i WHERE i.provider_key=p.provider_key) END`
 	}
-	rows, err := q.Query(ctx, `SELECT p.provider_key,p.display_name,p.purpose,p.protocol,p.enabled,p.redirect_uri,COALESCE(s.value_json,'{}'),COALESCE(l.value_json,'{}'),`+counts+`
+	rows, err := q.Query(ctx, `SELECT p.issuer,p.provider_key,p.display_name,p.purpose,p.protocol,p.enabled,p.redirect_uri,COALESCE(s.value_json,'{}'),COALESCE(l.value_json,'{}'),`+counts+`
  FROM oauth_providers p LEFT JOIN system_settings s ON s.key='provider:' || p.provider_key LEFT JOIN system_settings l ON l.key='login:' || p.provider_key ORDER BY p.provider_key`)
 	if err != nil {
 		return nil, err
@@ -170,7 +188,7 @@ func Providers(ctx context.Context, q Reader, cfg *config.Config, admin bool, us
 		var p Provider
 		var ready int
 		var raw, login string
-		if err := rows.Scan(&p.ProviderKey, &p.DisplayName, &p.Purpose, &p.Protocol, &ready, &p.RedirectURI, &raw, &login, &p.ConnectedCount); err != nil {
+		if err := rows.Scan(&p.Issuer, &p.ProviderKey, &p.DisplayName, &p.Purpose, &p.Protocol, &ready, &p.RedirectURI, &raw, &login, &p.ConnectedCount); err != nil {
 			return nil, err
 		}
 		p.Enabled = true
@@ -180,13 +198,20 @@ func Providers(ctx context.Context, q Reader, cfg *config.Config, admin bool, us
 		p.Ready = ready == 1
 		// Providers may use PKCE without a secret. The runtime Enabled flag is
 		// derived from client_id, except WebDAV which uses per-account credentials.
-		if c := clients[p.ProviderKey]; c != nil {
+		c := clients[p.ProviderKey]
+		if c == nil && p.Purpose == "login" && login != "{}" {
+			c = &config.OAuthClientConfig{RedirectURI: p.RedirectURI}
+		}
+		if c != nil {
 			p.ClientID = c.ClientID
 			p.TenantID = c.TenantID
 			p.SecretConfigured = c.ClientSecret != ""
 			var stored LoginConfig
 			if err = json.Unmarshal([]byte(login), &stored); err != nil {
 				return nil, err
+			}
+			if admin {
+				p.Mapping = stored.Mapping
 			}
 			if stored.ClientID != "" {
 				p.ClientID = stored.ClientID

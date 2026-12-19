@@ -21,6 +21,10 @@ type share struct {
 	OwnerID     string  `json:"owner_id"`
 	OwnerName   string  `json:"owner_name"`
 	OwnerEmail  string  `json:"owner_email"`
+	PriceCents  int64   `json:"price_cents"`
+	PublicRead  bool    `json:"public_read"`
+	Derived     bool    `json:"derived"`
+	RuleCount   int     `json:"rule_count"`
 	TokenPrefix string  `json:"token_prefix"`
 	HasPassword bool    `json:"has_password"`
 	Preview     bool    `json:"allow_preview"`
@@ -36,14 +40,17 @@ type share struct {
 
 const shareQuery = pathsCTE + ` SELECT s.id,s.node_id,n.display_name AS node_name,n.kind AS node_kind,paths.path AS node_path,s.owner_id,
  u.name AS owner_name,u.email AS owner_email,s.token_prefix,s.has_password,s.allow_preview,s.allow_download,s.views,s.downloads,
- CASE WHEN s.revoked_at IS NOT NULL OR n.deleted_at IS NOT NULL THEN 'revoked'
+ CASE WHEN s.revoked_at IS NOT NULL OR n.deleted_at IS NOT NULL OR
+ (s.source_share_id IS NOT NULL AND (src.revoked_at IS NOT NULL OR src.auth_version<>s.source_version)) THEN 'revoked'
  WHEN REPLACE(s.expires_at,'Z','')<=REPLACE(?,'Z','') THEN 'expired' ELSE 'active' END AS status,
- s.expires_at,s.revoked_at,s.created_at,s.updated_at
- FROM shares s JOIN nodes n ON n.id=s.node_id JOIN paths ON paths.id=n.id JOIN users u ON u.id=s.owner_id`
+ s.expires_at,s.revoked_at,s.created_at,s.updated_at,
+ COALESCE(pr.price_cents,0) AS price_cents,s.public_read,(s.source_share_id IS NOT NULL) AS derived,
+ (SELECT COUNT(*) FROM share_acl a WHERE a.share_id=s.id) AS rule_count
+ FROM shares s LEFT JOIN shares src ON src.id=s.source_share_id LEFT JOIN share_prices pr ON pr.share_id=s.id JOIN nodes n ON n.id=s.node_id JOIN paths ON paths.id=n.id JOIN users u ON u.id=s.owner_id`
 
 func scanShare(sc scanner) (share, error) {
 	var v share
-	err := sc.Scan(&v.ID, &v.NodeID, &v.NodeName, &v.NodeKind, &v.NodePath, &v.OwnerID, &v.OwnerName, &v.OwnerEmail, &v.TokenPrefix, &v.HasPassword, &v.Preview, &v.Download, &v.Views, &v.Downloads, &v.Status, &v.ExpiresAt, &v.RevokedAt, &v.CreatedAt, &v.UpdatedAt)
+	err := sc.Scan(&v.ID, &v.NodeID, &v.NodeName, &v.NodeKind, &v.NodePath, &v.OwnerID, &v.OwnerName, &v.OwnerEmail, &v.TokenPrefix, &v.HasPassword, &v.Preview, &v.Download, &v.Views, &v.Downloads, &v.Status, &v.ExpiresAt, &v.RevokedAt, &v.CreatedAt, &v.UpdatedAt, &v.PriceCents, &v.PublicRead, &v.Derived, &v.RuleCount)
 	return v, err
 }
 
@@ -98,6 +105,14 @@ func (s *Service) updateShare(r *http.Request) (any, error) {
 					revoked = &now
 				}
 			} else {
+				var valid bool
+				if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM shares s LEFT JOIN shares src ON src.id=s.source_share_id WHERE s.id=? AND
+				 (s.source_share_id IS NULL OR (src.auth_version=s.source_version AND src.revoked_at IS NULL)))`, id).Scan(&valid); err != nil {
+					return err
+				}
+				if !valid {
+					return conflict("原分享授权已变更，请重新分享")
+				}
 				if deleted != nil {
 					return conflict("请先还原已删除的文件")
 				}
@@ -120,6 +135,10 @@ func (s *Service) updateShare(r *http.Request) (any, error) {
 			}
 		}
 		_, err := tx.Exec(ctx, `UPDATE shares SET allow_preview=?,allow_download=?,expires_at=?,revoked_at=?,updated_at=?,auth_version=auth_version+1 WHERE id=?`, boolInt(preview), boolInt(download), expiry, revoked, now, id)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, "UPDATE shares SET revoked_at=?,updated_at=?,auth_version=auth_version+1 WHERE source_share_id=? AND revoked_at IS NULL", now, now, id)
 		return err
 	})
 	if err != nil {
@@ -130,6 +149,9 @@ func (s *Service) updateShare(r *http.Request) (any, error) {
 func (s *Service) deleteShare(r *http.Request) (any, error) {
 	id := r.PathValue("id")
 	return nil, s.mutate(r, "share.delete", "share", id, func(tx *db.Tx) error {
+		if _, err := tx.Exec(r.Context(), "DELETE FROM share_prices WHERE share_id=?", id); err != nil {
+			return err
+		}
 		res, err := tx.Exec(r.Context(), "DELETE FROM shares WHERE id=?", id)
 		if err != nil {
 			return err

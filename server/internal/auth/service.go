@@ -38,6 +38,7 @@ const (
 type Service struct {
 	database *db.DB
 	cfg      *config.Config
+	sendCode func(context.Context, db.RegistrationPolicy, string, string, string) error
 }
 
 var _ domain.AuthService = (*Service)(nil)
@@ -47,7 +48,7 @@ func NewService(database *db.DB, cfg *config.Config) *Service {
 	if cfg == nil {
 		cfg = &config.Config{}
 	}
-	return &Service{database: database, cfg: cfg}
+	return &Service{database: database, cfg: cfg, sendCode: deliverRegistrationCode}
 }
 
 // IdentityDTO represents a linked external login identity for the current user.
@@ -281,6 +282,14 @@ func (s *Service) createSession(ctx context.Context, w http.ResponseWriter, r *h
 		}
 	}
 	sessionID := "ses-" + uuid.NewString()
+	var deviceToken, set string
+	if ctx.Value(addAccountKey{}) == true {
+		deviceToken, err = randomTokenHex(32)
+		if err != nil {
+			return "", "", err
+		}
+		set = hashToken(deviceToken)
+	}
 
 	err = s.database.WithTx(ctx, func(tx *db.Tx) error {
 		var status, currentHash string
@@ -300,15 +309,36 @@ func (s *Service) createSession(ctx context.Context, w http.ResponseWriter, r *h
 		if verifiedHash != "" && mfa && !s.checkCode(ctx, tx, userID, totp) {
 			return domain.NewAPIError(401, "MFA_REQUIRED", "请输入有效的六位动态码", false)
 		}
-		if priorHash != "" {
+		if set != "" {
+			p := domain.PrincipalFromContext(ctx)
+			if p == nil || p.UserID == userID {
+				return domain.NewAPIError(409, domain.CodeInvalidArgument, "当前账号已登录", false)
+			}
+			var previous string
+			if e := tx.QueryRow(ctx, "SELECT account_set FROM sessions WHERE id=?", p.SessionID).Scan(&previous); e != nil {
+				return e
+			}
+			if previous != "" && previous != accountKey(r) {
+				return denied()
+			}
+			if e := s.park(ctx, tx, r, previous, set); e != nil {
+				return e
+			}
+			if previous != "" {
+				if _, e := tx.Exec(ctx, `UPDATE sessions SET account_set=?,revoked_at=CASE WHEN user_id=? THEN ? ELSE revoked_at END
+     WHERE account_set=? AND parked=1 AND revoked_at IS NULL`, set, userID, nowStr, previous); e != nil {
+					return e
+				}
+			}
+		} else if priorHash != "" {
 			if _, err := tx.Exec(ctx, `UPDATE sessions SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL`, nowStr, priorHash); err != nil {
 				return err
 			}
 		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO sessions (id, user_id, token_hash, csrf_token, device, ip_masked, remember_me, last_auth_at, last_seen_at, idle_expires_at, expires_at, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		`, sessionID, userID, tokenHash, csrfToken, device, ipMasked, rememberInt, nowStr, nowStr, formatTime(idleExpiresAt), formatTime(expiresAt), nowStr); err != nil {
+   INSERT INTO sessions (id, user_id, token_hash, csrf_token, device, ip_masked, remember_me, last_auth_at, last_seen_at, idle_expires_at, expires_at, created_at, account_set)
+   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `, sessionID, userID, tokenHash, csrfToken, device, ipMasked, rememberInt, nowStr, nowStr, formatTime(idleExpiresAt), formatTime(expiresAt), nowStr, set); err != nil {
 			return err
 		}
 		if ipMasked != "" {
@@ -320,6 +350,9 @@ func (s *Service) createSession(ctx context.Context, w http.ResponseWriter, r *h
 	})
 	if err != nil {
 		return "", "", err
+	}
+	if deviceToken != "" {
+		http.SetCookie(w, &http.Cookie{Name: accountCookie, Value: deviceToken, Path: "/", HttpOnly: true, Secure: s.sessionCookieSecure(), SameSite: s.sessionCookieSameSite(), MaxAge: int(max(s.absoluteTTL(true), s.absoluteTTL(false)) / time.Second)})
 	}
 	s.setSessionCookie(w, token, expiresAt, rememberMe)
 	return sessionID, csrfToken, nil
@@ -354,7 +387,7 @@ func (s *Service) authenticate(r *http.Request) (*domain.Principal, *domain.APIE
 		       u.email, u.name, u.role, u.group_id, u.status
 		FROM sessions s
 		JOIN users u ON u.id = s.user_id
-		WHERE s.token_hash = ?
+		WHERE s.token_hash = ? AND s.parked=0
 	`, tokenHash).Scan(
 		&p.SessionID, &p.UserID, &csrfToken, &lastAuthS, &idleExpS, &expiresS, &revokedS,
 		&p.Email, &p.Name, &p.Role, &p.GroupID, &userStatus,
@@ -389,8 +422,8 @@ func (s *Service) authenticate(r *http.Request) (*domain.Principal, *domain.APIE
 	}
 	res, err := s.database.Exec(r.Context(), `
 		UPDATE sessions SET last_seen_at = ?, idle_expires_at = ?
-		WHERE id = ? AND revoked_at IS NULL
-	`, formatTime(now), formatTime(newIdleExpiresAt), p.SessionID)
+		WHERE id = ? AND token_hash=? AND parked=0 AND revoked_at IS NULL
+	`, formatTime(now), formatTime(newIdleExpiresAt), p.SessionID, tokenHash)
 	if err != nil {
 		return nil, internalError()
 	}

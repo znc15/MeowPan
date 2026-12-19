@@ -235,8 +235,20 @@ func TestUpgradeJourney(t *testing.T) {
 	}
 	v := call("POST", "billing/orders", data{"type": "plan", "product_id": "plan-pro", "cycle": "monthly"}, 201)
 	order := "billing/orders/" + v["id"].(string)
-	paid := call("POST", order+"/pay", nil, 200)
-	if paid["amount_cents"] != float64(1900) || paid["expires_at"] != call("POST", order+"/pay", nil, 200)["expires_at"] {
+	call("POST", order+"/pay", nil, 400)
+	call("POST", order+"/pay", data{"payment_method": "mock"}, 400)
+	if call("GET", order, nil, 200)["status"] != "pending" {
+		t.Fatal("unverified order received benefits")
+	}
+	var credit struct{ Data []data }
+	json.Unmarshal(raw("POST", "/api/v1/admin/billing/redeem-codes", data{"type": "points", "points": 5000, "count": 1}, 201), &credit)
+	if len(credit.Data) != 1 {
+		t.Fatal("points redemption code")
+	}
+	call("POST", "billing/redeem", data{"code": credit.Data[0]["code"]}, 200)
+	points := data{"payment_method": "points"}
+	paid := call("POST", order+"/pay", points, 200)
+	if paid["status"] != "paid" || paid["amount_cents"] != float64(1900) || paid["expires_at"] != call("POST", order+"/pay", points, 200)["expires_at"] {
 		t.Fatal("order")
 	}
 	var codes struct{ Data []data }
@@ -248,8 +260,8 @@ func TestUpgradeJourney(t *testing.T) {
 	if app.DB.QueryRow(ctx, "SELECT code FROM redeem_codes WHERE id=?", codes.Data[0]["id"]).Scan(&check) != nil || check == code["code"] {
 		t.Fatal("unencrypted code")
 	}
-	if !bytes.Contains(raw("GET", "/api/v1/admin/billing/redeem-codes", nil, 200), []byte(code["code"].(string))) {
-		t.Fatal("admin code lookup")
+	if bytes.Contains(raw("GET", "/api/v1/admin/billing/redeem-codes", nil, 200), []byte(code["code"].(string))) {
+		t.Fatal("redeem code exposed after creation")
 	}
 	if call("POST", "billing/redeem", code, 200)["membership"].(data)["quota_limit_bytes"] != "500000002000" {
 		t.Fatal("quota")
@@ -257,7 +269,7 @@ func TestUpgradeJourney(t *testing.T) {
 	call("POST", "billing/redeem", code, 409)
 	renew := call("POST", "billing/orders", data{"type": "plan", "product_id": "plan-pro", "cycle": "monthly"}, 201)
 	renewalPath := "billing/orders/" + renew["id"].(string)
-	second := call("POST", renewalPath+"/pay", nil, 200)
+	second := call("POST", renewalPath+"/pay", points, 200)
 	call("PATCH", "admin/"+order, data{"status": "refunded"}, 200)
 	remaining := call("GET", "billing/catalog", nil, 200)["membership"].(data)
 	if remaining["plan_id"] != "plan-pro" || remaining["expires_at"].(string) >= second["expires_at"].(string) {
@@ -278,7 +290,7 @@ func TestUpgradeJourney(t *testing.T) {
 	pack := call("POST", "admin/billing/packs", data{"name": "test", "price_cents": 10, "quota_bytes": "100", "duration_days": 1}, 201)
 	v = call("POST", "billing/orders", data{"type": "pack", "product_id": pack["id"], "cycle": "once"}, 201)
 	for range 2 {
-		call("POST", "billing/orders/"+v["id"].(string)+"/pay", nil, 200)
+		call("POST", "billing/orders/"+v["id"].(string)+"/pay", points, 200)
 	}
 	if call("GET", "billing/catalog", nil, 200)["membership"].(data)["extra_quota_bytes"] != "2100" {
 		t.Fatal("duplicate pack")
@@ -378,6 +390,6 @@ func TestUpgradeJourney(t *testing.T) {
 	}
 	call("GET", "drive/providers", nil, 403)
 	call("GET", "admin/settings/oauth-login", nil, 403)
-	call("POST", order+"/pay", nil, 404)
+	call("POST", order+"/pay", points, 404)
 
 }

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"strconv"
 	"strings"
@@ -28,6 +29,7 @@ func (s *Service) handleListFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
+	browse := r.Pattern == "GET /api/v1/browse"
 	parentID := strings.TrimSpace(q.Get("parent_id"))
 	if parentID == "" {
 		parentID = "root"
@@ -58,7 +60,7 @@ func (s *Service) handleListFiles(w http.ResponseWriter, r *http.Request) {
 	if sortBy == "" {
 		sortBy = "updated_at"
 	}
-	if sortBy != "updated_at" && sortBy != "name" && sortBy != "size" {
+	if sortBy != "updated_at" && sortBy != "name" && sortBy != "size" && !(browse && sortBy == "recent") {
 		httpwrap.WriteError(w, r, errInvalid("sort_by 参数无效"))
 		return
 	}
@@ -89,25 +91,35 @@ func (s *Service) handleListFiles(w http.ResponseWriter, r *http.Request) {
 		where = append(where, "n.parent_id = ?")
 		args = append(args, parentID)
 	}
-	if searchQ != "" {
-		where = append(where, "LOWER(n.display_name) LIKE ?")
-		args = append(args, "%"+strings.ToLower(searchQ)+"%")
-	}
-	if fileType != "" {
-		if fileType == "folder" {
-			where = append(where, "n.kind = 'folder'")
-		} else {
-			where = append(where, "n.file_type = ?")
-			args = append(args, fileType)
+	if browse {
+		extra, values, apiErr := s.browseFilters(q, searchQ, tag, fileType, mediaKind)
+		if apiErr != nil {
+			httpwrap.WriteError(w, r, apiErr)
+			return
 		}
-	}
-	if mediaKind != "" {
-		where = append(where, "n.media_kind = ?")
-		args = append(args, mediaKind)
-	}
-	if tag != "" {
-		where = append(where, "n.tags_json LIKE ?")
-		args = append(args, `%"`+tag+`"%`)
+		where = append(where, extra...)
+		args = append(args, values...)
+	} else {
+		if searchQ != "" {
+			where = append(where, "LOWER(n.display_name) LIKE ?")
+			args = append(args, "%"+strings.ToLower(searchQ)+"%")
+		}
+		if fileType != "" {
+			if fileType == "folder" {
+				where = append(where, "n.kind = 'folder'")
+			} else {
+				where = append(where, "n.file_type = ?")
+				args = append(args, fileType)
+			}
+		}
+		if mediaKind != "" {
+			where = append(where, "n.media_kind = ?")
+			args = append(args, mediaKind)
+		}
+		if tag != "" {
+			where = append(where, "n.tags_json LIKE ?")
+			args = append(args, `%"`+tag+`"%`)
+		}
 	}
 	if policyID != "" {
 		where = append(where, "n.policy_id = ?")
@@ -129,10 +141,14 @@ func (s *Service) handleListFiles(w http.ResponseWriter, r *http.Request) {
 	}
 
 	whereSQL := strings.Join(where, " AND ")
-	scopeHash := httpwrap.HashScope(
+	binding := []string{
 		p.UserID, parentID, scope, searchQ, fileType, mediaKind, tag, policyID,
 		sizeBucket, strconv.FormatBool(starred), sortBy, sortDir, strconv.Itoa(limit),
-	)
+	}
+	if browse {
+		binding = append(binding, "browse", q.Get("category"), q.Get("name"), q.Get("doc_type"))
+	}
+	scopeHash := httpwrap.HashScope(binding...)
 	offset, apiErr := httpwrap.DecodeCursor(s.cursorSecret(), strings.TrimSpace(q.Get("cursor")), p.UserID, scopeHash)
 	if apiErr != nil {
 		httpwrap.WriteError(w, r, apiErr)
@@ -159,14 +175,44 @@ func (s *Service) handleListFiles(w http.ResponseWriter, r *http.Request) {
 		sortExpr = "n.updated_at " + dirSQL
 	}
 	orderSQL := "CASE WHEN n.kind = 'folder' THEN 0 ELSE 1 END ASC, " + sortExpr + ", n.id " + dirSQL
+	if browse {
+		if sortBy == "recent" {
+			orderSQL = sortExpr + ", n.id " + dirSQL
+		}
+		if id := q.Get("locate_id"); id != "" {
+			if q.Get("cursor") != "" {
+				httpwrap.WriteError(w, r, errInvalid("定位和翻页请分开请求"))
+				return
+			}
+			var rank int
+			err := s.database.QueryRow(r.Context(), `SELECT pos FROM (
+				SELECT n.id, ROW_NUMBER() OVER (ORDER BY `+orderSQL+`) AS pos
+				FROM nodes n WHERE `+whereSQL+`) ranked WHERE id = ?`, append(args, id)...).Scan(&rank)
+			if err == sql.ErrNoRows {
+				httpwrap.WriteError(w, r, errNotFound())
+				return
+			}
+			if err != nil {
+				httpwrap.WriteError(w, r, browseError("定位文件失败"))
+				return
+			}
+			offset = (rank - 1) / limit * limit
+		} else if offset > 0 && int64(offset) >= total {
+			// A mutation may have removed the last page.
+			offset = max(0, int(total)-1) / limit * limit
+		}
+	}
 
 	queryArgs := append(append([]any{}, args...), limit+1, offset)
+	// Sort IDs first so a deep page never materializes preceding nodes' metadata.
 	rows, err := s.database.Query(r.Context(), `
 		SELECT `+nodeSelectColumns+`
 		FROM nodes n
-		WHERE `+whereSQL+`
+		JOIN (
+			SELECT n.id FROM nodes n WHERE `+whereSQL+`
+			ORDER BY `+orderSQL+` LIMIT ? OFFSET ?
+		) page_ids ON n.id = page_ids.id
 		ORDER BY `+orderSQL+`
-		LIMIT ? OFFSET ?
 	`, queryArgs...)
 	if err != nil {
 		httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "查询文件列表失败", true))
@@ -195,6 +241,10 @@ func (s *Service) handleListFiles(w http.ResponseWriter, r *http.Request) {
 	if hasMore {
 		next := httpwrap.EncodeCursor(s.cursorSecret(), p.UserID, scopeHash, offset+limit)
 		page.NextCursor = &next
+	}
+	if browse {
+		s.writeBrowsePage(w, r, p.UserID, parentID, scope, scopeHash, offset, limit, nodes, page)
+		return
 	}
 	httpwrap.WriteList(w, r, http.StatusOK, nodes, page)
 }
@@ -250,14 +300,23 @@ func (s *Service) handleCreateFolder(w http.ResponseWriter, r *http.Request) {
 	now := nowString()
 	nodeID := newID("node")
 	etag := computeETag(nodeID, 1, now, displayName)
-	_, err = s.database.Exec(r.Context(), `
+	err = s.database.WithTx(r.Context(), func(tx *db.Tx) error {
+		if ae := CheckDAVLock(r.Context(), tx, p.UserID, parentID, false); ae != nil {
+			return ae
+		}
+		_, err := tx.Exec(r.Context(), `
 		INSERT INTO nodes (id, space_id, owner_id, parent_id, display_name, normalized_name, kind, file_type, media_kind,
 			version, object_id, policy_id, size_bytes, sha256, etag, mime_type, tags_json, custom_meta_json,
 			starred, locked, folder_color, folder_emoji, original_parent_id, deleted_at, purge_at, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, 'folder', 'folder', '', 1, NULL, ?, 0, '', ?, '', '[]', '{}', 0, 0, '', '', '', NULL, NULL, ?, ?)
 	`, nodeID, p.UserID, p.UserID, parentID, displayName, normName, policyID, etag, now, now)
+		if err != nil || strings.TrimSpace(req.PolicyID) == "" {
+			return err
+		}
+		return s.setFolderPolicyTx(r.Context(), tx, nodeID, policyID)
+	})
 	if err != nil {
-		httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "创建目录失败", true))
+		httpwrap.WriteError(w, r, asAPIError(err, 500, domain.CodeInternalError, "创建目录失败"))
 		return
 	}
 	node, _, apiErr := s.loadOwnedNode(r.Context(), p.UserID, nodeID, false)
@@ -308,13 +367,14 @@ func (s *Service) handleCreateMarkdown(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, errConflict("同一目录下已存在同名项目"))
 		return
 	}
-	policyID, driver, policyInfo, apiErr := s.resolvePolicy(r.Context(), p.UserID, req.PolicyID)
+	const mimeType = "text/markdown; charset=utf-8"
+	contentBytes := []byte(req.Content)
+	size := int64(len(contentBytes))
+	policyID, driver, policyInfo, apiErr := s.resolveWritePolicy(r.Context(), p.UserID, parentID, req.PolicyID, mimeType, size)
 	if apiErr != nil {
 		httpwrap.WriteError(w, r, apiErr)
 		return
 	}
-	contentBytes := []byte(req.Content)
-	size := int64(len(contentBytes))
 	if size > s.policyMaxFileSize(policyInfo) {
 		httpwrap.WriteError(w, r, errInvalid("文件大小超过存储策略上限"))
 		return
@@ -327,7 +387,6 @@ func (s *Service) handleCreateMarkdown(w http.ResponseWriter, r *http.Request) {
 	nodeID := newID("node")
 	objectID := newID("obj")
 	storageKey := "m/" + p.UserID + "/" + nodeID
-	mimeType := "text/markdown; charset=utf-8"
 	meta, err := driver.PutObject(r.Context(), storageKey, mimeType, bytes.NewReader(contentBytes), size)
 	if err != nil || meta == nil {
 		_ = s.authSvc.ReleaseQuota(r.Context(), p.UserID, opID)
@@ -346,6 +405,12 @@ func (s *Service) handleCreateMarkdown(w http.ResponseWriter, r *http.Request) {
 	now := nowString()
 	dbQuotaHandled := false
 	err = s.database.WithTx(r.Context(), func(tx *db.Tx) error {
+		if ae := CheckDAVLock(r.Context(), tx, p.UserID, parentID, false); ae != nil {
+			return ae
+		}
+		if ae := s.checkWritePolicyTx(r.Context(), tx, p.UserID, policyID, mimeType, size, ""); ae != nil {
+			return ae
+		}
 		_, err := tx.Exec(r.Context(), `
 			INSERT INTO objects (id, policy_id, storage_key, size_bytes, sha256, etag, mime_type, ref_count, created_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
@@ -555,6 +620,22 @@ func (s *Service) handlePatchFile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if ae := CheckDAVLock(r.Context(), s.database, p.UserID, id, node.Kind == "folder" && (parentID != node.ParentID || displayName != node.DisplayName)); ae != nil {
+		httpwrap.WriteError(w, r, ae)
+		return
+	}
+	if parentID != node.ParentID || displayName != node.DisplayName {
+		if ae := CheckDAVLock(r.Context(), s.database, p.UserID, node.ParentID, false); ae != nil {
+			httpwrap.WriteError(w, r, ae)
+			return
+		}
+	}
+	if parentID != node.ParentID {
+		if ae := CheckDAVLock(r.Context(), s.database, p.UserID, parentID, false); ae != nil {
+			httpwrap.WriteError(w, r, ae)
+			return
+		}
+	}
 	if parentID != node.ParentID && node.Kind == "folder" {
 		inside, err := s.isDescendantOrSelf(r.Context(), p.UserID, parentID, node.ID)
 		if err != nil {
@@ -677,6 +758,12 @@ func (s *Service) handleDeleteFile(w http.ResponseWriter, r *http.Request) {
 		updateArgs = append(updateArgs, v)
 	}
 	err = s.database.WithTx(r.Context(), func(tx *db.Tx) error {
+		if ae := CheckDAVLock(r.Context(), tx, p.UserID, node.ParentID, false); ae != nil {
+			return ae
+		}
+		if ae := CheckDAVLock(r.Context(), tx, p.UserID, id, true); ae != nil {
+			return ae
+		}
 		if _, err := tx.Exec(r.Context(), `
 			UPDATE nodes SET deleted_at = ?, purge_at = ?, original_parent_id = parent_id, deleted_root_id = ?
 			WHERE owner_id = ? AND deleted_at IS NULL AND id IN (`+ph+`)
@@ -694,7 +781,7 @@ func (s *Service) handleDeleteFile(w http.ResponseWriter, r *http.Request) {
 		return err
 	})
 	if err != nil {
-		httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "移入回收站失败", true))
+		httpwrap.WriteError(w, r, asAPIError(err, 500, domain.CodeInternalError, "移入回收站失败"))
 		return
 	}
 	s.recordAudit(r.Context(), r, p, "file.trash", "node", id, map[string]any{"subtree_count": len(ids), "purge_at": purgeAt, "original_parent_id": node.ParentID})
@@ -737,6 +824,10 @@ func (s *Service) handleCopyFile(w http.ResponseWriter, r *http.Request) {
 	targetParent, apiErr = s.validateParent(r.Context(), p.UserID, targetParent)
 	if apiErr != nil {
 		httpwrap.WriteError(w, r, apiErr)
+		return
+	}
+	if ae := CheckDAVLock(r.Context(), s.database, p.UserID, targetParent, false); ae != nil {
+		httpwrap.WriteError(w, r, ae)
 		return
 	}
 	if source.Kind == "folder" {
@@ -967,6 +1058,9 @@ func (s *Service) handleCopyFile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	err = s.database.WithTx(r.Context(), func(tx *db.Tx) error {
+		if ae := CheckDAVLock(r.Context(), tx, p.UserID, targetParent, false); ae != nil {
+			return ae
+		}
 		for _, src := range order {
 			if src.isFolder {
 				etag := computeETag(src.newID, 1, now, src.displayName)
@@ -982,6 +1076,9 @@ func (s *Service) handleCopyFile(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			newObjID := newID("obj")
+			if ae := s.checkWritePolicyTx(r.Context(), tx, p.UserID, src.policyID, src.mimeType, src.sizeBytes, ""); ae != nil {
+				return ae
+			}
 			if _, err := tx.Exec(r.Context(), `
 				INSERT INTO objects (id, policy_id, storage_key, size_bytes, sha256, etag, mime_type, ref_count, created_at)
 				VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
@@ -1016,7 +1113,7 @@ func (s *Service) handleCopyFile(w http.ResponseWriter, r *http.Request) {
 		if totalBytes > 0 {
 			_ = s.authSvc.AdjustUsedQuota(r.Context(), p.UserID, -totalBytes)
 		}
-		httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "复制失败", true))
+		httpwrap.WriteError(w, r, asAPIError(err, 500, domain.CodeInternalError, "复制失败"))
 		return
 	}
 	newRootID := rootSrc.newID
@@ -1116,7 +1213,7 @@ func (s *Service) handleDownloadFile(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", mimeType)
 	w.Header().Set("Accept-Ranges", "bytes")
-	w.Header().Set("Content-Disposition", `attachment; filename="`+sanitizeFilename(node.DisplayName)+`"`)
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": sanitizeFilename(node.DisplayName)}))
 	w.Header().Set("Content-Length", strconv.FormatInt(length, 10))
 	status := http.StatusOK
 	if isRange {
@@ -1125,7 +1222,7 @@ func (s *Service) handleDownloadFile(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(status)
 	if length > 0 && r.Method != "HEAD" {
-		_, _ = io.Copy(w, io.LimitReader(rc, length))
+		_, _ = io.Copy(httpwrap.ThrottleDownload(r, s.database, p.UserID, w), io.LimitReader(rc, length))
 	}
 }
 
@@ -1207,7 +1304,7 @@ func (s *Service) handlePreviewFile(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Accept-Ranges", "bytes")
-	w.Header().Set("Content-Disposition", `inline; filename="`+sanitizeFilename(node.DisplayName)+`"`)
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("inline", map[string]string{"filename": sanitizeFilename(node.DisplayName)}))
 	w.Header().Set("Content-Length", strconv.FormatInt(length, 10))
 	status := http.StatusOK
 	if isRange {
@@ -1216,6 +1313,6 @@ func (s *Service) handlePreviewFile(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(status)
 	if length > 0 && r.Method != "HEAD" {
-		_, _ = io.Copy(w, io.LimitReader(rc, length))
+		_, _ = io.Copy(httpwrap.ThrottleDownload(r, s.database, p.UserID, w), io.LimitReader(rc, length))
 	}
 }

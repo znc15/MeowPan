@@ -20,12 +20,13 @@ const (
 
 // FeatureFlags exposes M0-M3 gated capabilities to the frontend bootstrap contract.
 type FeatureFlags struct {
-	PublicShareEnabled  bool `json:"public_share_enabled"`
-	RegistrationEnabled bool `json:"registration_enabled"`
-	OfflineEnabled      bool `json:"offline_enabled"`
-	BillingEnabled      bool `json:"billing_enabled"`
-	DownloadEnabled     bool `json:"download_enabled"`
-	DriveEnabled        bool `json:"drive_enabled"`
+	PublicShareEnabled   bool `json:"public_share_enabled"`
+	RegistrationEnabled  bool `json:"registration_enabled"`
+	OfflineEnabled       bool `json:"offline_enabled"`
+	BillingEnabled       bool `json:"billing_enabled"`
+	DownloadEnabled      bool `json:"download_enabled"`
+	WindowsSyncAvailable bool `json:"windows_sync_available"`
+	DriveEnabled         bool `json:"drive_enabled"`
 }
 
 // S3Config holds optional S3-compatible policy credentials.
@@ -69,6 +70,7 @@ type Config struct {
 	BaseURL               string
 	AllowedOrigins        []string
 	DataDir               string
+	WindowsSyncPath       string
 	DatabaseURL           string // postgres://... or sqlite path (default ./data/meowpan.db)
 	CookieSecure          bool
 	CookieSameSite        string // lax | none (for cross-origin standalone frontend over HTTPS)
@@ -198,21 +200,22 @@ func Load() *Config {
 	oneDriveTenant := envStr("MEOWPAN_ONEDRIVE_TENANT_ID", "common")
 
 	return &Config{
-		Env:            envMode,
-		Addr:           envStr("MEOWPAN_ADDR", "127.0.0.1:8080"),
-		Role:           envStr("MEOWPAN_ROLE", "all"),
-		WebMode:        webMode,
-		WebDistDir:     webDistDir,
-		BaseURL:        baseURL,
-		AllowedOrigins: origins,
-		DataDir:        dataDir,
-		DatabaseURL:    dbURL,
-		CookieSecure:   envBool("MEOWPAN_COOKIE_SECURE", strings.HasPrefix(baseURL, "https://")),
-		CookieSameSite: strings.ToLower(envStr("MEOWPAN_COOKIE_SAMESITE", "lax")),
-		SessionSecret:  sessionSecret,
-		CursorSecret:   cursorSecret,
-		MasterKeys:     keys,
-		ActiveKeyVer:   activeVer,
+		Env:             envMode,
+		Addr:            envStr("MEOWPAN_ADDR", "127.0.0.1:8080"),
+		Role:            envStr("MEOWPAN_ROLE", "all"),
+		WebMode:         webMode,
+		WebDistDir:      webDistDir,
+		BaseURL:         baseURL,
+		AllowedOrigins:  origins,
+		DataDir:         dataDir,
+		WindowsSyncPath: strings.TrimSpace(os.Getenv("MEOWPAN_WINDOWS_SYNC_PATH")),
+		DatabaseURL:     dbURL,
+		CookieSecure:    envBool("MEOWPAN_COOKIE_SECURE", strings.HasPrefix(baseURL, "https://")),
+		CookieSameSite:  strings.ToLower(envStr("MEOWPAN_COOKIE_SAMESITE", "lax")),
+		SessionSecret:   sessionSecret,
+		CursorSecret:    cursorSecret,
+		MasterKeys:      keys,
+		ActiveKeyVer:    activeVer,
 
 		SessionIdleTTL:     time.Duration(envInt("MEOWPAN_SESSION_IDLE_MINUTES", 30)) * time.Minute,
 		SessionAbsoluteTTL: time.Duration(envInt("MEOWPAN_SESSION_ABSOLUTE_HOURS", 12)) * time.Hour,
