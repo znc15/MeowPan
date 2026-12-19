@@ -35,6 +35,9 @@ type policyRecord struct {
 	Enabled          int
 	QuotaTotalBytes  int64
 	QuotaUsedBytes   int64
+	ReservedBytes    int64
+	OpenUploads      int
+	UpdatedAt        string
 	FileCount        int
 }
 
@@ -43,6 +46,8 @@ const adminPolicySelectSQL = `
 		p.max_file_size_bytes, p.allowed_mime_types, p.capabilities_json, p.options_json, p.is_default, p.enabled,
 		p.quota_total_bytes,
 		` + storage.PolicyUsageSQL + `,
+		CAST(COALESCE((SELECT SUM(us.total_size_bytes) FROM upload_sessions us WHERE us.policy_id=p.id AND us.status='open'),0) AS BIGINT),
+		(SELECT COUNT(*) FROM upload_sessions us WHERE us.policy_id=p.id AND us.status='open'), p.updated_at,
  (SELECT COUNT(*) FROM nodes n WHERE n.policy_id=p.id AND n.deleted_at IS NULL AND n.kind='file')
  FROM storage_policies p
 `
@@ -52,7 +57,7 @@ func scanPolicyRecord(sc scanner) (*policyRecord, error) {
 	err := sc.Scan(
 		&rec.ID, &rec.Name, &rec.Label, &rec.Driver, &rec.Region, &rec.Endpoint, &rec.Bucket, &rec.Prefix, &rec.SecretRef,
 		&rec.MaxFileSizeBytes, &rec.AllowedMimeTypes, &rec.CapabilitiesJSON, &rec.OptionsJSON, &rec.IsDefault, &rec.Enabled,
-		&rec.QuotaTotalBytes, &rec.QuotaUsedBytes, &rec.FileCount,
+		&rec.QuotaTotalBytes, &rec.QuotaUsedBytes, &rec.ReservedBytes, &rec.OpenUploads, &rec.UpdatedAt, &rec.FileCount,
 	)
 	if err != nil {
 		return nil, err
@@ -250,9 +255,13 @@ func isForeignKeyConstraintError(err error) bool {
 
 type policyView struct {
 	domain.StoragePolicyInfo
-	FileCount        int            `json:"file_count"`
-	AllowedMimeTypes []string       `json:"allowed_mime_types"`
-	Options          map[string]any `json:"options"`
+	ReservedBytes    string              `json:"quota_reserved_bytes"`
+	AvailableBytes   string              `json:"quota_available_bytes"`
+	OpenUploads      int                 `json:"open_upload_count"`
+	LastProbe        *domain.ProbeResult `json:"last_probe,omitempty"`
+	FileCount        int                 `json:"file_count"`
+	AllowedMimeTypes []string            `json:"allowed_mime_types"`
+	Options          map[string]any      `json:"options"`
 }
 
 func viewPolicy(rec *policyRecord) policyView {
@@ -265,7 +274,12 @@ func viewPolicy(rec *policyRecord) policyView {
 	if info.Options == nil {
 		info.Options = map[string]any{}
 	}
-	return policyView{StoragePolicyInfo: info, FileCount: rec.FileCount, AllowedMimeTypes: allowed, Options: info.Options}
+	return policyView{
+		StoragePolicyInfo: info, FileCount: rec.FileCount, AllowedMimeTypes: allowed, Options: info.Options,
+		ReservedBytes:  domain.FormatBytesString(rec.ReservedBytes),
+		AvailableBytes: domain.FormatBytesString(max(0, rec.QuotaTotalBytes-rec.QuotaUsedBytes-rec.ReservedBytes)),
+		OpenUploads:    rec.OpenUploads,
+	}
 }
 
 func (s *Service) listPolicies(r *http.Request) (any, error) {
@@ -278,7 +292,11 @@ func (s *Service) listPolicies(r *http.Request) (any, error) {
 		if err != nil {
 			return policyView{}, err
 		}
-		return viewPolicy(rec), nil
+		v := viewPolicy(rec)
+		if reg, ok := s.storageReg.(*storage.Registry); ok && v.Enabled {
+			v.LastProbe = reg.LastProbe(rec.ID, rec.UpdatedAt)
+		}
+		return v, nil
 	})
 }
 
@@ -491,7 +509,7 @@ func (s *Service) savePolicy(r *http.Request, create bool) (any, error) {
 
 func (s *Service) deletePolicy(r *http.Request) (any, error) {
 	ctx, id := r.Context(), r.PathValue("id")
-	return nil, s.mutate(r, "policy.delete", "storage_policy", id, func(tx *db.Tx) error {
+	err := s.mutate(r, "policy.delete", "storage_policy", id, func(tx *db.Tx) error {
 		var def bool
 		if err := tx.QueryRow(ctx, s.lock("SELECT is_default FROM storage_policies WHERE id=?"), id).Scan(&def); err != nil {
 			return err
@@ -516,6 +534,10 @@ func (s *Service) deletePolicy(r *http.Request) (any, error) {
 		_, err := tx.Exec(ctx, "DELETE FROM storage_policies WHERE id=?", id)
 		return err
 	})
+	if reg, ok := s.storageReg.(*storage.Registry); ok && err == nil {
+		reg.InvalidateProbe(id)
+	}
+	return nil, err
 }
 
 func (s *Service) probePolicy(r *http.Request) (any, error) {
@@ -528,9 +550,10 @@ func (s *Service) probePolicy(r *http.Request) (any, error) {
 	var result *domain.ProbeResult
 	if s.storageReg != nil {
 		res, ae := s.storageReg.ProbePolicy(ctx, id)
-		if ae == nil {
-			result = res
+		if ae != nil {
+			return nil, ae
 		}
+		result = res
 	}
 	if result == nil {
 		result = &domain.ProbeResult{PolicyID: id, Driver: driver, LatencyMs: time.Since(start).Milliseconds(), CheckedAt: domain.NowUTC(), Message: "驱动不可用，请检查策略配置和服务连接"}

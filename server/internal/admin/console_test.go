@@ -247,6 +247,47 @@ func TestConcurrentAdminChanges(t *testing.T) {
 	e.checkInt(1, "SELECT COUNT(*) FROM users WHERE status='active' AND role='admin'")
 }
 
+func TestPolicyCapacityAndRecentHealth(t *testing.T) {
+	e := newAdminEnv(t)
+	e.svc.storageReg = storage.NewRegistry(e.db, e.cfg)
+	e.exec("UPDATE storage_policies SET quota_total_bytes=100 WHERE id='pol-local'")
+	e.exec(`INSERT INTO objects(id,policy_id,storage_key,size_bytes,created_at) VALUES
+	('old','pol-local','old',20,'now'),('current','pol-local','current',10,'now')`)
+	e.exec(`INSERT INTO nodes(id,space_id,owner_id,display_name,normalized_name,kind,policy_id,object_id,size_bytes,created_at,updated_at)
+	 VALUES('a','usr-admin','usr-admin','a','a','file','pol-local','current',10,'now','now')`)
+	for _, status := range []string{"open", "completed", "expired", "canceled"} {
+		e.exec(`INSERT INTO upload_sessions(id,user_id,display_name,normalized_name,policy_id,storage_key,total_size_bytes,confirmed_bytes,operation_id,status,expires_at,created_at,updated_at)
+		 VALUES(?,'usr-admin',?,?,'pol-local',?,40,15,?,?,'later','now','now')`, status, status, status, status, status, status)
+	}
+	get := func() policyView {
+		t.Helper()
+		var list []policyView
+		e.call("GET", "policies", "", 200, &list)
+		for _, v := range list {
+			if v.ID == "pol-local" {
+				return v
+			}
+		}
+		t.Fatal("local policy not listed")
+		return policyView{}
+	}
+	if v := get(); v.QuotaUsedBytes != "30" || v.FileCount != 1 || v.ReservedBytes != "40" || v.AvailableBytes != "30" || v.OpenUploads != 1 || v.LastProbe != nil {
+		t.Fatalf("initial capacity: %+v", v)
+	}
+	e.call("POST", "policies/pol-local/probe", "", 200, nil)
+	if p := get().LastProbe; p == nil || !p.Healthy || p.CheckedAt == "" || p.PolicyID != "pol-local" {
+		t.Fatalf("recent probe: %+v", p)
+	}
+	e.call("PATCH", "policies/pol-local", `{"quota_total_bytes":"50"}`, 200, nil)
+	if v := get(); v.AvailableBytes != "0" || v.LastProbe != nil {
+		t.Fatal("stale health or negative free capacity")
+	}
+	e.exec("UPDATE upload_sessions SET status='canceled' WHERE id='open'")
+	if v := get(); v.ReservedBytes != "0" || v.OpenUploads != 0 || v.AvailableBytes != "20" {
+		t.Fatalf("release: %+v", v)
+	}
+}
+
 func TestPolicyDriversProbeSettingsAndReseed(t *testing.T) {
 	e := newAdminEnv(t)
 	e.svc.storageReg = storage.NewRegistry(e.db, e.cfg)
