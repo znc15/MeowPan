@@ -1029,11 +1029,11 @@ func nextCopyName(ctx context.Context, q db.Reader, uid, parent, base string, fo
 }
 
 type copyNodeRow struct {
-	id, parent, name, normalized string
-	kind, fileType, mediaKind    string
-	nodePolicy, color, emoji     string
-	policy, sourceKey, mime      string
-	object                       domain.ObjectMeta
+	id, parent, name, normalized          string
+	kind, fileType, mediaKind             string
+	nodePolicy, color, emoji              string
+	policy, sourcePolicy, sourceKey, mime string
+	object                                domain.ObjectMeta
 }
 
 // Read the source tree and object metadata together. Parents come first so each
@@ -1082,6 +1082,7 @@ func (s *Service) copyTree(ctx context.Context, uid, id, parent, name string) ([
 				return nil, 0, errStorageUnavailable("源文件存储对象不可用")
 			}
 			n.fileType = normalizeFileType(n.fileType)
+			n.sourcePolicy = n.policy
 			n.color, n.emoji = "", ""
 			total += n.object.SizeBytes
 		}
@@ -1183,14 +1184,108 @@ func (s *Service) copyNodes(ctx context.Context, uid string, source *domain.Node
 	if err != nil {
 		return "", 0, err
 	}
+	b := copyBatch{tree: tree, total: total}
+	if requested == "" {
+		b.autoBase, _ = normalizeName(source.DisplayName)
+	}
+	if ifMatch {
+		b.match = source
+	}
+	if err := s.publishCopy(ctx, uid, b); err != nil {
+		return "", 0, err
+	}
+	return tree[0].id, total, nil
+}
+
+type copyBatch struct {
+	tree     []*copyNodeRow
+	total    int64
+	autoBase string
+	match    *domain.NodeDTO
+	shared   bool
+	finish   func(*db.Tx, string) error
+}
+
+func (s *Service) checkCopyParent(ctx context.Context, q db.Reader, uid, parent string, shared bool) *domain.APIError {
+	if parent == "root" {
+		return nil
+	}
+	query := "SELECT locked FROM nodes WHERE id=? AND owner_id=? AND kind='folder' AND deleted_at IS NULL"
+	if _, ok := q.(*db.Tx); ok {
+		query = s.forUpdate(query)
+	}
+	var locked bool
+	err := q.QueryRow(ctx, query, parent, uid).Scan(&locked)
+	if err == sql.ErrNoRows {
+		return errInvalid("目标目录已变化")
+	}
+	if err != nil {
+		return statusErr(500, domain.CodeInternalError, "查询目标目录失败", true)
+	}
+	if shared && locked {
+		return fileLocked()
+	}
+	return nil
+}
+
+func (n *copyNodeRow) transfer(ctx context.Context, src, dst domain.StorageDriver) error {
+	var meta *domain.ObjectMeta
+	var err error
+	samePolicy := n.sourcePolicy == n.policy
+	if samePolicy {
+		meta, err = dst.CopyObject(ctx, n.sourceKey, n.object.StorageKey)
+	} else {
+		body, e := openPolicyObject(ctx, src, n.sourceKey, n.object.SizeBytes)
+		if e != nil {
+			return e
+		}
+		defer body.Close()
+		meta, err = dst.PutObject(ctx, n.object.StorageKey, n.mime, body, n.object.SizeBytes)
+	}
+	if meta != nil && meta.StorageKey != "" {
+		n.object.StorageKey = meta.StorageKey
+	}
+	if err != nil || meta == nil {
+		return errStorageUnavailable("复制存储对象失败")
+	}
+	// Server-side copies on S3 and WebDAV omit the size. PutObject reports it.
+	if (!samePolicy || meta.SizeBytes != 0) && meta.SizeBytes != n.object.SizeBytes {
+		return errStorageUnavailable("复制对象大小不一致")
+	}
+	if meta.SHA256 != "" {
+		n.object.SHA256 = meta.SHA256
+	}
+	if meta.ETag != "" || !samePolicy {
+		n.object.ETag = meta.ETag
+	}
+	return nil
+}
+
+func (s *Service) publishCopy(ctx context.Context, uid string, b copyBatch) error {
+	root := b.tree[0]
 	op := newID("copy")
-	if total > 0 {
-		if ae := s.authSvc.ReserveQuota(ctx, uid, op, total); ae != nil {
-			return "", 0, ae
+	reserve := b.total > 0 || b.shared
+	if reserve {
+		if ae := s.authSvc.ReserveQuota(ctx, uid, op, b.total); ae != nil {
+			return ae
 		}
 	}
 
 	drivers := make(map[string]domain.StorageDriver)
+	driverFor := func(policy string) (domain.StorageDriver, error) {
+		if d := drivers[policy]; d != nil {
+			return d, nil
+		}
+		d, ae := domain.DriverForIO(ctx, s.storageReg, policy)
+		if ae != nil {
+			return nil, ae
+		}
+		if d == nil {
+			return nil, errStorageUnavailable("复制存储对象失败")
+		}
+		drivers[policy] = d
+		return d, nil
+	}
 	staged := make(map[string][]*copyNodeRow)
 	committed := false
 	defer func() {
@@ -1198,7 +1293,7 @@ func (s *Service) copyNodes(ctx context.Context, uid string, source *domain.Node
 			return
 		}
 		cleanup := context.WithoutCancel(ctx)
-		if total > 0 {
+		if reserve {
 			_ = s.authSvc.ReleaseQuota(cleanup, uid, op)
 		}
 		for policy, files := range staged {
@@ -1208,64 +1303,46 @@ func (s *Service) copyNodes(ctx context.Context, uid string, source *domain.Node
 		}
 	}()
 
-	for _, n := range tree {
+	for _, n := range b.tree {
 		if n.kind == "folder" {
 			continue
 		}
 		if err := ctx.Err(); err != nil {
-			return "", 0, err
+			return err
 		}
-		driver := drivers[n.policy]
-		if driver == nil {
-			var ae *domain.APIError
-			driver, ae = domain.DriverForIO(ctx, s.storageReg, n.policy)
-			if ae != nil {
-				return "", 0, ae
-			}
-			if driver == nil {
-				return "", 0, errStorageUnavailable("复制存储对象失败")
-			}
-			drivers[n.policy] = driver
+		src, err := driverFor(n.sourcePolicy)
+		if err != nil {
+			return err
+		}
+		dst, err := driverFor(n.policy)
+		if err != nil {
+			return err
 		}
 		// A failed or canceled copy may already have written the destination.
 		n.object.StorageKey = "c/" + uid + "/" + n.id
 		staged[n.policy] = append(staged[n.policy], n)
-		meta, err := driver.CopyObject(ctx, n.sourceKey, n.object.StorageKey)
-		if meta != nil && meta.StorageKey != "" {
-			n.object.StorageKey = meta.StorageKey
-		}
-		if err != nil || meta == nil {
-			return "", 0, errStorageUnavailable("复制存储对象失败")
-		}
-		// Server-side copies on S3 and WebDAV omit the size.
-		if meta.SizeBytes != 0 && meta.SizeBytes != n.object.SizeBytes {
-			return "", 0, errStorageUnavailable("复制对象大小不一致")
-		}
-		if meta.SHA256 != "" {
-			n.object.SHA256 = meta.SHA256
-		}
-		if meta.ETag != "" {
-			n.object.ETag = meta.ETag
+		if err := n.transfer(ctx, src, dst); err != nil {
+			return err
 		}
 	}
 
 	now := nowString()
 	var quotaHandled bool
-	err = s.database.WithTx(ctx, func(tx *db.Tx) error {
+	err := s.database.WithTx(ctx, func(tx *db.Tx) error {
 		var free int64
 		if err := tx.QueryRow(ctx, s.forUpdate("SELECT quota_limit_bytes-quota_used_bytes-quota_reserved_bytes FROM users WHERE id=? AND status='active'"), uid).Scan(&free); err != nil {
 			return err
 		}
-		if total > 0 && free < 0 {
+		if reserve && free < 0 {
 			return errQuota("可用空间不足")
 		}
-		if ae := CheckDAVLock(ctx, tx, uid, parent, false); ae != nil {
+		if ae := CheckDAVLock(ctx, tx, uid, root.parent, false); ae != nil {
 			return ae
 		}
 		if err := s.checkCopyPolicies(ctx, tx, uid, staged); err != nil {
 			return err
 		}
-		if ifMatch {
+		if source := b.match; source != nil {
 			var version int
 			err := tx.QueryRow(ctx, s.forUpdate("SELECT version FROM nodes WHERE id=? AND owner_id=? AND deleted_at IS NULL"), source.ID, uid).Scan(&version)
 			if err == sql.ErrNoRows || err == nil && version != source.Version {
@@ -1275,42 +1352,48 @@ func (s *Service) copyNodes(ctx context.Context, uid string, source *domain.Node
 				return err
 			}
 		}
-		if parent != "root" {
-			var check string
-			err := tx.QueryRow(ctx, s.forUpdate("SELECT id FROM nodes WHERE id=? AND owner_id=? AND kind='folder' AND deleted_at IS NULL"), parent, uid).Scan(&check)
-			if err == sql.ErrNoRows {
-				return errInvalid("目标目录已变化")
-			}
-			if err != nil {
-				return err
+		if ae := s.checkCopyParent(ctx, tx, uid, root.parent, b.shared); ae != nil {
+			return ae
+		}
+		if b.shared && root.kind == "folder" && len(staged[root.nodePolicy]) == 0 {
+			if _, ae := s.folderPolicyID(ctx, tx, uid, root.nodePolicy); ae != nil {
+				return ae
 			}
 		}
-		for _, n := range tree {
+		for _, n := range b.tree {
 			var autoBase string
-			if n == tree[0] && requested == "" {
-				autoBase, _ = normalizeName(source.DisplayName)
+			if n == root {
+				autoBase = b.autoBase
 			}
 			if err := n.insert(ctx, tx, uid, now, autoBase); err != nil {
 				return err
 			}
 		}
-		if total > 0 {
+		if reserve {
 			var err error
-			quotaHandled, err = s.commitQuotaInTx(ctx, tx, uid, op, total, now)
-			return err
+			quotaHandled, err = s.commitQuotaInTx(ctx, tx, uid, op, b.total, now)
+			if err != nil {
+				return err
+			}
+			if b.shared && !quotaHandled {
+				return errQuota("配额预留失效")
+			}
+		}
+		if b.finish != nil {
+			return b.finish(tx, root.id)
 		}
 		return nil
 	})
 	if err != nil {
-		return "", 0, err
+		return err
 	}
 	committed = true
-	if total > 0 && !quotaHandled {
-		if ae := s.authSvc.CommitQuota(context.WithoutCancel(ctx), uid, op, total); ae != nil {
-			return "", 0, ae
+	if reserve && !quotaHandled {
+		if ae := s.authSvc.CommitQuota(context.WithoutCancel(ctx), uid, op, b.total); ae != nil {
+			return ae
 		}
 	}
-	return tree[0].id, total, nil
+	return nil
 }
 
 func normalizeFileType(ft string) string {

@@ -131,7 +131,7 @@ func (s *Service) checkTargetTx(ctx context.Context, tx *db.Tx, uid, policy, mim
 	return rules[0].Check(mime, size)
 }
 
-func weightedIndex(candidates []storage.WriteRule) int {
+func weightedIndex(candidates []*storage.WriteRule) int {
 	var sum int64
 	for _, p := range candidates {
 		sum += p.Weight.Int64
@@ -164,38 +164,84 @@ func (s *Service) writeHealthy(ctx context.Context, id string) bool {
 func (s *Service) selectWriteRule(ctx context.Context, uid, parent, requested, mime string, size int64, tried map[string]bool) (storage.WriteRule, string, *domain.APIError) {
 	var none storage.WriteRule
 	requested = strings.TrimSpace(requested)
-	rules, ae := s.writeRules(ctx, s.database, uid, requested, "", false)
+	if requested != "" {
+		rules, ae := s.writeRules(ctx, s.database, uid, requested, "", false)
+		if ae != nil {
+			return none, "", ae
+		}
+		return rules[0], "manual", rules[0].Check(mime, size)
+	}
+	routes, ae := s.writeRoutes(ctx, uid, parent)
 	if ae != nil {
 		return none, "", ae
 	}
-	if requested != "" {
-		return rules[0], "manual", rules[0].Check(mime, size)
+	rule, reason, ae := s.selectRoute(ctx, uid, routes, mime, size, tried)
+	if rule == nil {
+		return none, reason, ae
+	}
+	return *rule, reason, ae
+}
+
+// A batch shares one routing snapshot. Its files draw from the same remaining
+// capacity, but may need different policies for their size or MIME type.
+type writeRoutes struct {
+	rules     []storage.WriteRule
+	preferred []*storage.WriteRule
+	balanced  sql.NullBool
+	health    map[string]bool
+}
+
+func (s *Service) writeRoutes(ctx context.Context, uid, parent string) (*writeRoutes, *domain.APIError) {
+	rules, ae := s.writeRules(ctx, s.database, uid, "", "", false)
+	if ae != nil {
+		return nil, ae
 	}
 	prefs, ae := s.preferences(ctx, uid, parent)
 	if ae != nil {
-		return none, "", ae
+		return nil, ae
 	}
+	routes := &writeRoutes{rules: rules, health: make(map[string]bool)}
 	for _, pref := range prefs {
-		for _, rule := range rules {
-			if rule.ID == pref.Policy && !tried[rule.ID] && rule.Check(mime, size) == nil {
-				tried[rule.ID] = true
-				if s.writeHealthy(ctx, rule.ID) {
-					return rule, "folder", nil
-				}
+		for i := range rules {
+			if rules[i].ID == pref.Policy {
+				routes.preferred = append(routes.preferred, &rules[i])
+				break
 			}
 		}
 	}
-	var balanced bool
-	if err := s.database.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM group_policies gp JOIN users u ON u.group_id=gp.group_id WHERE u.id=? AND gp.weight IS NOT NULL)`, uid).Scan(&balanced); err != nil {
-		return none, "", errStorageUnavailable("读取分配权重失败")
+	return routes, nil
+}
+
+func (s *Service) selectRoute(ctx context.Context, uid string, routes *writeRoutes, mime string, size int64, tried map[string]bool) (*storage.WriteRule, string, *domain.APIError) {
+	healthy := func(id string) bool {
+		if v, ok := routes.health[id]; ok {
+			return v
+		}
+		v := s.writeHealthy(ctx, id)
+		routes.health[id] = v
+		return v
 	}
-	var choices []storage.WriteRule
+	for _, rule := range routes.preferred {
+		if !tried[rule.ID] && rule.Check(mime, size) == nil {
+			tried[rule.ID] = true
+			if healthy(rule.ID) {
+				return rule, "folder", nil
+			}
+		}
+	}
+	if !routes.balanced.Valid {
+		if err := s.database.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM group_policies gp JOIN users u ON u.group_id=gp.group_id WHERE u.id=? AND gp.weight IS NOT NULL)`, uid).Scan(&routes.balanced); err != nil {
+			return nil, "", errStorageUnavailable("读取分配权重失败")
+		}
+	}
+	var choices []*storage.WriteRule
 	var rejection *domain.APIError
-	for _, rule := range rules {
+	for i := range routes.rules {
+		rule := &routes.rules[i]
 		if tried[rule.ID] {
 			continue
 		}
-		if !balanced && rule.ID == rule.Default {
+		if !routes.balanced.Bool && rule.ID == rule.Default {
 			return rule, "default", rule.Check(mime, size)
 		}
 		if rule.Weight.Int64 <= 0 || rule.RegionFilter != "" && rule.Region != rule.RegionFilter {
@@ -208,18 +254,18 @@ func (s *Service) selectWriteRule(ctx context.Context, uid, parent, requested, m
 		choices = append(choices, rule)
 	}
 	if len(choices) == 0 && rejection != nil {
-		return none, "", rejection
+		return nil, "", rejection
 	}
 	for len(choices) > 0 {
 		i := weightedIndex(choices)
 		p := choices[i]
 		tried[p.ID] = true
-		if s.writeHealthy(ctx, p.ID) {
+		if healthy(p.ID) {
 			return p, "weighted", nil
 		}
 		choices = append(choices[:i], choices[i+1:]...)
 	}
-	return none, "", errStorageUnavailable("没有符合条件的可用存储")
+	return nil, "", errStorageUnavailable("没有符合条件的可用存储")
 }
 
 func (s *Service) resolveWritePolicy(ctx context.Context, uid, parent, requested, mime string, size int64) (string, domain.StorageDriver, *domain.StoragePolicyInfo, *domain.APIError) {
