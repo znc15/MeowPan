@@ -90,9 +90,7 @@ export default function SelectionBar() {
   };
 
   const handleShare = () => {
-    const first = state.files.find((f) => f.id === ids[0]) ?? selected[0];
-    if (!first) return;
-    openModal(<ShareDialog file={first} />);
+    openModal(count === 1 ? <ShareDialog file={selected[0]} /> : <ShareDialog files={selected} />);
   };
 
   const handleDelete = async () => {
@@ -237,9 +235,14 @@ export default function SelectionBar() {
               {pack ? (en ? 'Download separately' : '分别下载') : zipLabel}
             </button>
           )}
-          <button id="batch-share-btn" type="button" disabled={busy} onClick={handleShare}>
+          <button
+            id="batch-share-btn"
+            type="button"
+            disabled={busy || selected.length !== count}
+            onClick={handleShare}
+          >
             <Icon name="share-2" className="h-3.5 w-3.5" />
-            {count > 1 ? (en ? 'Share first item' : '分享首项') : en ? 'Share' : '分享'}
+            {en ? 'Share' : '分享'}
           </button>
           <button
             id="batch-delete-btn"

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import ShareAccess from '../features/ShareAccess';
 import ShareAppeals from '../features/ShareAppeals';
+import { EditShareCollection } from '../features/ShareCollection';
 import ShareExpiry from '../features/ShareExpiry';
 import { SharedInbox, SubmissionInbox } from '../features/SharedInbox';
 import { CollectionError, Popup, Tabs } from '../components/ui/Common';
@@ -265,9 +266,14 @@ export default function SharesPage() {
   const list = shareList.data;
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    const timer = window.setTimeout(() => setNow(Date.now()), 60_000 - (Date.now() % 60_000));
+    const expiry = list?.next_expiry ? Date.parse(list.next_expiry) : 0;
+    const minute = 60_000 - (Date.now() % 60_000);
+    const timer = window.setTimeout(
+      () => setNow(Date.now()),
+      expiry > now ? Math.min(minute, expiry - Date.now()) : minute,
+    );
     return () => window.clearTimeout(timer);
-  }, [now]);
+  }, [now, list?.next_expiry]);
   useEffect(() => {
     if (list?.next_expiry && Date.parse(list.next_expiry) <= now) void refreshShares();
   }, [list?.next_expiry, now, refreshShares]);
@@ -332,29 +338,37 @@ export default function SharesPage() {
   const manage = (trigger: HTMLButtonElement, share: Share, expired: boolean) => {
     const items: MenuItem[] = [];
     if (!expired) {
-      const title = en ? 'Access and pricing' : '权限与定价';
-      items.push({
-        label: title,
-        icon: 'shield',
-        onClick: () =>
-          openModal(
-            <Popup title={title}>
-              <ShareAccess
-                id={share.id}
-                url={share.url}
-                root={{
-                  id: share.fileId,
-                  display_name: share.fileName,
-                  kind: share.nodeKind ?? 'file',
-                }}
-                done={() => {
-                  closeModal();
-                  void refreshShares();
-                }}
-              />
-            </Popup>,
-          ),
-      });
+      if (share.isCollection) {
+        items.push({
+          label: en ? 'Manage contents' : '管理内容',
+          icon: 'layers',
+          onClick: () => openModal(<EditShareCollection share={share} />),
+        });
+      } else {
+        const title = en ? 'Access and pricing' : '权限与定价';
+        items.push({
+          label: title,
+          icon: 'shield',
+          onClick: () =>
+            openModal(
+              <Popup title={title}>
+                <ShareAccess
+                  id={share.id}
+                  url={share.url}
+                  root={{
+                    id: share.fileId,
+                    display_name: share.fileName,
+                    kind: share.nodeKind ?? 'file',
+                  }}
+                  done={() => {
+                    closeModal();
+                    void refreshShares();
+                  }}
+                />
+              </Popup>,
+            ),
+        });
+      }
       if (share.hasPassword) {
         items.push({
           label: en ? 'Reset code' : '重置提取码',
@@ -504,19 +518,32 @@ export default function SharesPage() {
                       <div
                         key={share.id}
                         data-share-id={share.id}
+                        data-share-collection={share.isCollection || undefined}
                         className="md-container flex min-w-0 flex-col gap-3 rounded-[16px] p-4"
                       >
                         <div className="flex items-start gap-3">
                           <div
                             className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-[12px] ${meta.bg} ${meta.text}`}
                           >
-                            <Icon name={meta.icon} className="h-5 w-5" />
+                            <Icon
+                              name={share.isCollection ? 'layers' : meta.icon}
+                              className="h-5 w-5"
+                            />
                           </div>
                           <div className="min-w-0 flex-1">
                             <div className="truncate text-[15px] font-semibold md-text">
                               {share.fileName}
                             </div>
                             <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                              {share.isCollection && (
+                                <span className="text-[12px] font-medium tabular-nums md-text-variant">
+                                  {en ? 'Collection' : '合集'}
+                                  {share.itemCount != null &&
+                                    (en
+                                      ? ` (${share.itemCount} item${share.itemCount === 1 ? '' : 's'})`
+                                      : ` ${share.itemCount} 项`)}
+                                </span>
+                              )}
                               <span
                                 className={`rounded-[6px] px-2 py-0.5 text-[12px] font-semibold ${
                                   share.hasPassword ? 'mp-status-info' : 'mp-status-success'

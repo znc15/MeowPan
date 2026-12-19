@@ -7,7 +7,7 @@ import Select from '../ui/Select';
 import { useCallback, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { api, apiUrl, ApiError, formatApiErrorMessage } from '../../lib/api';
 import { useApp } from '../../lib/store';
-import { getFileMeta } from '../../lib/format';
+import { ShareForm, type ShareTarget } from '../../features/ShareCollection';
 import type { FileItem, MenuItem } from '../../lib/types';
 import { Icon } from '../ui/Icon';
 import { triggerDownload, useFileActions } from './fileUtils';
@@ -103,7 +103,7 @@ interface ShareResult {
   expiresAt: string | null;
 }
 
-export function ShareDialog({ file }: { file: FileItem }) {
+export function ShareDialog(props: { file: FileItem } | { files: FileItem[] }) {
   const {
     state: { workspacePrefs: defaults, locale },
     toast,
@@ -117,19 +117,12 @@ export function ShareDialog({ file }: { file: FileItem }) {
   const [minimum, setMinimum] = useState('');
   const [expiryError, setExpiryError] = useState('');
   const dateInput = useRef<HTMLInputElement>(null);
-  const [allowPreview, setAllowPreview] = useState(defaults.share_preview);
-  const [allowDownload, setAllowDownload] = useState(defaults.share_download);
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState('');
   const [result, setResult] = useState<ShareResult | null>(null);
   const [copyFailed, setCopyFailed] = useState(false);
   const linkInputRef = useRef<HTMLInputElement>(null);
-  const meta = getFileMeta(file.type);
+  const files = 'file' in props ? [props.file] : props.files;
 
-  const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    if (submitting) return;
-    setError('');
+  const handleSubmit = async (target: ShareTarget) => {
     let expiresAt: string | undefined;
     if (expiry === 'custom') {
       const raw = dateInput.current?.value ?? '';
@@ -147,32 +140,23 @@ export function ShareDialog({ file }: { file: FileItem }) {
       }
       expiresAt = date.toISOString();
     }
-    setSubmitting(true);
     const code = pwd.trim();
-    try {
-      const created = await api.shares.create({
-        node_id: file.id,
-        auto_password: usePwd && !code,
-        password: usePwd && code ? code : undefined,
-        ...(expiresAt ? { expires_at: expiresAt } : { expires_in_days: Number(expiry) }),
-        allow_preview: allowPreview,
-        allow_download: allowDownload,
-      });
-      const fullUrl = created.url.startsWith('http')
-        ? created.url
-        : `${window.location.origin}${created.url}`;
-      setResult({
-        url: fullUrl,
-        extractCode: created.extract_code || '',
-        expiresAt: created.expires_at,
-      });
-      await refreshCounts();
-      toast(en ? 'Link created' : '分享链接已创建', 'success');
-    } catch (err) {
-      setError(formatApiErrorMessage(err));
-    } finally {
-      setSubmitting(false);
-    }
+    const created = await api.shares.create({
+      ...target,
+      auto_password: usePwd && !code,
+      password: usePwd && code ? code : undefined,
+      ...(expiresAt ? { expires_at: expiresAt } : { expires_in_days: Number(expiry) }),
+    });
+    const fullUrl = created.url.startsWith('http')
+      ? created.url
+      : `${window.location.origin}${created.url}`;
+    setResult({
+      url: fullUrl,
+      extractCode: created.extract_code || '',
+      expiresAt: created.expires_at,
+    });
+    await refreshCounts();
+    toast(en ? 'Link created' : '分享链接已创建', 'success');
   };
 
   const copyValue = async (value: string, okMessage: string) => {
@@ -309,153 +293,79 @@ export function ShareDialog({ file }: { file: FileItem }) {
   }
 
   return (
-    <>
-      <div className="flex items-center justify-between px-6 pt-5 pb-2">
-        <div className="text-lg font-semibold md-text">
-          {en ? 'Create share link' : '创建分享链接'}
-        </div>
-        <button
-          type="button"
-          data-close-modal
-          aria-label={en ? 'Close' : '关闭'}
-          onClick={closeModal}
-          className="md-btn-text flex h-8 w-8 items-center justify-center rounded-[8px]"
-        >
-          <Icon name="x" className="h-5 w-5" />
-        </button>
+    <ShareForm files={files} onCreate={handleSubmit}>
+      <div className="flex items-center justify-between gap-3">
+        <label htmlFor="share-use-pwd" className="font-medium md-text">
+          {en ? 'Require an access code' : '使用提取码保护'}
+        </label>
+        <input
+          id="share-use-pwd"
+          type="checkbox"
+          checked={usePwd}
+          onChange={(e) => setUsePwd(e.target.checked)}
+          className="md-switch"
+        />
       </div>
-      <form noValidate onSubmit={handleSubmit} className="space-y-4 px-6 pb-6 pt-2 text-[14px]">
-        <div className="md-container flex items-center gap-3 rounded-2xl px-4 py-3">
-          <Icon
-            name={meta.icon}
-            className="h-5 w-5 shrink-0"
-            style={{ color: 'var(--md-primary)' }}
-          />
-          <span className="truncate font-semibold md-text">{file.name}</span>
-        </div>
-        <div className="flex items-center justify-between gap-3">
-          <label htmlFor="share-use-pwd" className="font-medium md-text">
-            {en ? 'Require an access code' : '使用提取码保护'}
-          </label>
-          <input
-            id="share-use-pwd"
-            type="checkbox"
-            checked={usePwd}
-            onChange={(e) => setUsePwd(e.target.checked)}
-            className="md-switch"
-          />
-        </div>
-        <div id="share-pwd-wrap" className={usePwd ? '' : 'hidden'}>
-          <label
-            htmlFor="share-pwd-input"
-            className="mb-1.5 block text-xs font-medium md-text-variant"
-          >
-            {en ? 'Access code' : '提取码'}
-          </label>
-          <input
-            id="share-pwd-input"
-            type="text"
-            value={pwd}
-            maxLength={16}
-            placeholder={en ? 'Leave blank to generate a code' : '留空则自动生成'}
-            onChange={(e) => setPwd(e.target.value)}
-            className="mp-input"
-          />
-        </div>
+      <div id="share-pwd-wrap" className={usePwd ? '' : 'hidden'}>
+        <input
+          id="share-pwd-input"
+          aria-label={en ? 'Access code' : '提取码'}
+          type="text"
+          value={pwd}
+          maxLength={16}
+          placeholder={en ? 'Leave blank to generate a code' : '留空则自动生成'}
+          onChange={(e) => setPwd(e.target.value)}
+          className="mp-input"
+        />
+      </div>
+      <div className="flex items-center justify-between gap-3">
+        <label htmlFor="share-expire-select" className="font-medium md-text">
+          {en ? 'Expires after' : '有效期'}
+        </label>
+        <Select
+          id="share-expire-select"
+          label={en ? 'Expires after' : '有效期'}
+          value={expiry}
+          onChange={(value) => {
+            setExpiry(value);
+            setExpiryError('');
+            if (value === 'custom') setMinimum(localMinute(new Date(Date.now() + 60_000)));
+          }}
+          options={
+            en
+              ? { 0: 'Never', 1: '1 day', 7: '7 days', 30: '30 days', custom: 'Custom' }
+              : { 0: '永不过期', 1: '1 天', 7: '7 天', 30: '30 天', custom: '自定义' }
+          }
+        />
+      </div>
+      {expiry === 'custom' && (
         <div className="mp-field">
-          <label htmlFor="share-expire-select" className="md-text-variant">
-            {en ? 'Expires after' : '有效期'}
+          <label htmlFor="share-expires-at" className="md-text-variant">
+            {en ? 'Expiration (local time)' : '到期时间（本地时间）'}
           </label>
-          <Select
-            id="share-expire-select"
-            label={en ? 'Expires after' : '有效期'}
-            value={expiry}
-            onChange={(value) => {
-              setExpiry(value);
+          <input
+            ref={dateInput}
+            id="share-expires-at"
+            name="expires_at"
+            type="datetime-local"
+            min={minimum}
+            max="9999-12-31T23:59"
+            step={60}
+            required
+            aria-invalid={!!expiryError}
+            aria-describedby={expiryError ? 'share-expiry-error' : undefined}
+            onChange={() => {
               setExpiryError('');
-              setError('');
-              if (value === 'custom') setMinimum(localMinute(new Date(Date.now() + 60_000)));
             }}
-            options={
-              en
-                ? { 0: 'Never', 1: '1 day', 7: '7 days', 30: '30 days', custom: 'Custom' }
-                : { 0: '永不过期', 1: '1 天', 7: '7 天', 30: '30 天', custom: '自定义' }
-            }
           />
+          {expiryError && (
+            <span id="share-expiry-error" role="alert" className="text-[var(--rx-red-11)]">
+              {expiryError}
+            </span>
+          )}
         </div>
-        {expiry === 'custom' && (
-          <div className="mp-field">
-            <label htmlFor="share-expires-at" className="md-text-variant">
-              {en ? 'Expiration (local time)' : '到期时间（本地时间）'}
-            </label>
-            <input
-              ref={dateInput}
-              id="share-expires-at"
-              name="expires_at"
-              type="datetime-local"
-              min={minimum}
-              max="9999-12-31T23:59"
-              step={60}
-              required
-              aria-invalid={!!expiryError}
-              aria-describedby={expiryError ? 'share-expiry-error' : undefined}
-              onChange={() => {
-                setExpiryError('');
-                setError('');
-              }}
-            />
-            {expiryError && (
-              <span id="share-expiry-error" role="alert" className="text-[var(--rx-red-11)]">
-                {expiryError}
-              </span>
-            )}
-          </div>
-        )}
-        <div className="grid grid-cols-2 gap-2">
-          <label className="md-container flex items-center justify-between gap-2 rounded-[12px] px-3 py-2.5 text-[12px] font-medium md-text">
-            <span>{en ? 'Allow previews' : '允许预览'}</span>
-            <input
-              type="checkbox"
-              checked={allowPreview}
-              onChange={(e) => setAllowPreview(e.target.checked)}
-              className="md-switch"
-            />
-          </label>
-          <label className="md-container flex items-center justify-between gap-2 rounded-[12px] px-3 py-2.5 text-[12px] font-medium md-text">
-            <span>{en ? 'Allow downloads' : '允许下载'}</span>
-            <input
-              type="checkbox"
-              checked={allowDownload}
-              onChange={(e) => setAllowDownload(e.target.checked)}
-              className="md-switch"
-            />
-          </label>
-        </div>
-        {error ? (
-          <div role="alert" className="mp-status-error rounded-[10px] px-3 py-2 text-[12px]">
-            {error}
-          </div>
-        ) : null}
-        <div className="flex items-center justify-end gap-2 pt-2">
-          <button
-            type="button"
-            data-close-modal
-            onClick={closeModal}
-            className="md-btn-text md-ripple rounded-[10px] px-5 py-2 text-xs font-semibold"
-          >
-            {en ? 'Cancel' : '取消'}
-          </button>
-          <button
-            type="submit"
-            disabled={submitting}
-            aria-busy={submitting}
-            className="md-btn-filled md-ripple rounded-[10px] px-5 py-2 text-xs font-semibold disabled:opacity-60"
-          >
-            {submitting ? (en ? 'Creating…' : '生成中…') : en ? 'Create link' : '生成分享链接'}
-          </button>
-        </div>
-      </form>
-    </>
+      )}
+    </ShareForm>
   );
 }
 
