@@ -119,6 +119,17 @@ type StorageRegistry interface {
 	ProbePolicy(ctx context.Context, policyID string) (*ProbeResult, *APIError)
 }
 
+// DriverForIO skips quota aggregation when a caller only needs a live driver.
+func DriverForIO(ctx context.Context, registry StorageRegistry, id string) (StorageDriver, *APIError) {
+	if r, ok := registry.(interface {
+		DriverForIO(context.Context, string) (StorageDriver, *APIError)
+	}); ok {
+		return r.DriverForIO(ctx, id)
+	}
+	driver, _, ae := registry.DriverForPolicy(ctx, id)
+	return driver, ae
+}
+
 // JobEnqueuer allows modules to enqueue asynchronous jobs into the PostgreSQL/SQLite job table.
 type JobEnqueuer interface {
 	Enqueue(ctx context.Context, userID, kind string, payload map[string]any, requestID string) (string, error)

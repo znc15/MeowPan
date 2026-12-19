@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"golang.org/x/sync/singleflight"
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
+
+	"golang.org/x/sync/singleflight"
 
 	"github.com/meowpan/server/internal/config"
 	"github.com/meowpan/server/internal/db"
@@ -23,13 +25,16 @@ type Registry struct {
 	refresh  singleflight.Group
 	database *db.DB
 	cfg      *config.Config
+
+	probeMu sync.Mutex
+	probes  map[string]*policyProbe
 }
 
 var _ domain.StorageRegistry = (*Registry)(nil)
 
 // NewRegistry creates a storage policy registry.
 func NewRegistry(database *db.DB, cfg *config.Config) *Registry {
-	return &Registry{database: database, cfg: cfg}
+	return &Registry{database: database, cfg: cfg, probes: make(map[string]*policyProbe)}
 }
 
 type policyRow struct {
@@ -50,6 +55,7 @@ type policyRow struct {
 	Enabled          int
 	QuotaTotalBytes  int64
 	QuotaUsedBytes   int64
+	UpdatedAt        string
 }
 
 const policySelectColumns = `
@@ -78,6 +84,28 @@ func (r *Registry) loadPolicy(ctx context.Context, policyID string) (*policyRow,
 	}
 	query := `SELECT ` + policySelectColumns + ` FROM storage_policies p WHERE p.id = ?`
 	return scanPolicyRow(r.database.QueryRow(ctx, query, policyID).Scan)
+}
+
+// Driver resolution and probes need current configuration, not object usage.
+func (r *Registry) loadDriverPolicy(ctx context.Context, id string) (*policyRow, *domain.APIError) {
+	if r.database == nil {
+		return nil, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "存储策略数据库不可用", true)
+	}
+	row := &policyRow{ID: id}
+	err := r.database.QueryRow(ctx, `SELECT driver,region,endpoint,bucket,prefix,secret_ref,options_json,enabled,updated_at
+		FROM storage_policies WHERE id=?`, id).Scan(&row.Driver, &row.Region, &row.Endpoint, &row.Bucket, &row.Prefix,
+		&row.SecretRef, &row.OptionsJSON, &row.Enabled, &row.UpdatedAt)
+	if err != nil {
+		return nil, policyLoadError(err)
+	}
+	return row, nil
+}
+
+func policyLoadError(err error) *domain.APIError {
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.NewAPIError(http.StatusNotFound, domain.CodeResourceNotFound, "存储策略不存在", false)
+	}
+	return domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "加载存储策略失败", true)
 }
 
 func defaultCapsForDriver(driver string) map[string]bool {
@@ -286,18 +314,28 @@ func (r *Registry) buildDriver(row *policyRow) (domain.StorageDriver, *domain.AP
 		fmt.Sprintf("不支持的存储驱动: %s", row.Driver), false)
 }
 
+func (r *Registry) enabledDriver(row *policyRow) (domain.StorageDriver, *domain.APIError) {
+	if row.Enabled != 1 {
+		return nil, domain.NewAPIError(http.StatusServiceUnavailable, domain.CodeStorageUnavailable, "存储策略未启用", false)
+	}
+	return r.buildDriver(row)
+}
+
+// DriverForIO resolves a live driver without computing policy usage.
+func (r *Registry) DriverForIO(ctx context.Context, id string) (domain.StorageDriver, *domain.APIError) {
+	row, ae := r.loadDriverPolicy(ctx, id)
+	if ae != nil {
+		return nil, ae
+	}
+	return r.enabledDriver(row)
+}
+
 func (r *Registry) DriverForPolicy(ctx context.Context, policyID string) (domain.StorageDriver, *domain.StoragePolicyInfo, *domain.APIError) {
 	row, err := r.loadPolicy(ctx, policyID)
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, nil, domain.NewAPIError(http.StatusNotFound, domain.CodeResourceNotFound, "存储策略不存在", false)
-		}
-		return nil, nil, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "加载存储策略失败", true)
+		return nil, nil, policyLoadError(err)
 	}
-	if row.Enabled != 1 {
-		return nil, nil, domain.NewAPIError(http.StatusServiceUnavailable, domain.CodeStorageUnavailable, "存储策略未启用", false)
-	}
-	driver, apiErr := r.buildDriver(row)
+	driver, apiErr := r.enabledDriver(row)
 	if apiErr != nil {
 		return nil, nil, apiErr
 	}
@@ -326,48 +364,27 @@ func probeFailureMessage(driver string) string {
 	}
 }
 
-func (r *Registry) ProbePolicy(ctx context.Context, policyID string) (*domain.ProbeResult, *domain.APIError) {
-	row, err := r.loadPolicy(ctx, policyID)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, domain.NewAPIError(http.StatusNotFound, domain.CodeResourceNotFound, "存储策略不存在", false)
-		}
-		return nil, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "加载存储策略失败", true)
-	}
-	result := &domain.ProbeResult{
+func (r *Registry) probeDriver(ctx context.Context, row *policyRow) (domain.ProbeResult, domain.StorageDriver) {
+	result := domain.ProbeResult{
 		PolicyID:  row.ID,
 		Driver:    row.Driver,
 		CheckedAt: domain.NowUTC(),
 	}
-	if row.Enabled != 1 {
-		result.Healthy = false
-		result.Message = "存储策略已停用"
-		return result, nil
-	}
 	driver, apiErr := r.buildDriver(row)
 	if apiErr != nil {
-		result.Healthy = false
 		result.Message = "存储策略配置无效"
 		return result, nil
-	}
-	if ctx == nil {
-		ctx = context.Background()
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	latency, probeErr := driver.Probe(probeCtx)
-	result.LatencyMs = latency
-	if result.LatencyMs < 0 {
-		result.LatencyMs = 0
-	}
-	if probeErr != nil {
-		result.Healthy = false
-		result.Message = probeFailureMessage(row.Driver)
-		return result, nil
-	}
-	result.Healthy = true
+	result.LatencyMs = max(0, latency)
+	result.Healthy = probeErr == nil
 	result.Message = "ok"
-	return result, nil
+	if probeErr != nil {
+		result.Message = probeFailureMessage(row.Driver)
+	}
+	return result, driver
 }
 
 // RegisterRoutes mounts storage policy and driver catalog HTTP endpoints.
