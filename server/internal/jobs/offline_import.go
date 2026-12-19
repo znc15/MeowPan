@@ -64,8 +64,11 @@ func (r *Runner) importFiles(ctx context.Context, j *jobRow, p map[string]any, b
 	if e = r.db.QueryRow(ctx, "SELECT u.quota_limit_bytes-u.quota_used_bytes-u.quota_reserved_bytes,g.default_policy_id FROM users u JOIN groups g ON g.id=u.group_id WHERE u.id=?", j.UserID).Scan(&free, &def); e != nil {
 		return errors.New("无法读取可用空间")
 	}
-	if policy == "" {
-		policy = def
+	// Only directory metadata needs a concrete policy. An empty file policy
+	// lets StoreStream resolve the nearest folder preference and group rules.
+	folderPolicy := policy
+	if folderPolicy == "" {
+		folderPolicy = def
 	}
 	saved := map[string]string{}
 	rows, e := r.db.Query(ctx, "SELECT relative_path,node_id FROM offline_saved WHERE job_id=?", j.ID)
@@ -83,27 +86,29 @@ func (r *Runner) importFiles(ctx context.Context, j *jobRow, p map[string]any, b
 	if e != nil || rows.Err() != nil {
 		return errors.New("无法读取转存进度")
 	}
+	// The peer's manifest may arrive in a different order on retry.
+	res := b.result(p)
+	res.bytes(total, total)
 	required := total
 	for _, f := range list {
-		if saved[f.Name] != "" {
+		if id := saved[f.Name]; id != "" {
 			required -= f.Size
+			res.Saved++
+			if res.Node == "" {
+				res.Node = id
+			}
 		}
 	}
 	if required > free {
 		return errors.New("可用空间不足")
 	}
-	res := b.result()
 	var offset int64
 	last := 80
 	folders := map[string]string{".": parent}
-	for i, f := range list {
+	for _, f := range list {
 		sizeBefore := offset
 		offset += f.Size
-		if id := saved[f.Name]; id != "" {
-			if res.Node == "" {
-				res.Node = id
-			}
-			res.Saved++
+		if saved[f.Name] != "" {
 			continue
 		}
 		if ctx.Err() != nil {
@@ -115,7 +120,7 @@ func (r *Runner) importFiles(ctx context.Context, j *jobRow, p map[string]any, b
 			for _, segment := range strings.Split(folder, "/") {
 				prefix = path.Join(prefix, segment)
 				if folders[prefix] == "" {
-					id, err := r.offlineFolder(ctx, j, dest, policy, segment)
+					id, err := r.offlineFolder(ctx, j, dest, folderPolicy, segment)
 					if err != nil {
 						return err
 					}
@@ -146,7 +151,7 @@ func (r *Runner) importFiles(ctx context.Context, j *jobRow, p map[string]any, b
 			}
 			res.Saved++
 			result, _ := json.Marshal(res)
-			if i == len(list)-1 {
+			if res.Saved == len(list) {
 				return db.Changed(tx.Exec(ctx, "UPDATE jobs SET result_json=?,status='succeeded',stage='completed',progress=100,lease_until=NULL,updated_at=? WHERE id=? AND status='running' AND attempt=?", string(result), domain.NowUTC(), j.ID, j.Attempt))
 			}
 			return db.Changed(tx.Exec(ctx, "UPDATE jobs SET result_json=?,updated_at=? WHERE id=? AND status='running' AND attempt=?", string(result), domain.NowUTC(), j.ID, j.Attempt))

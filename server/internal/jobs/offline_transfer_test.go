@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -96,7 +97,7 @@ func (e *offlineEnv) assertBytes(job, executor string) {
 		e.t.Fatalf("job: %+v %v", row, err)
 	}
 	result := row.toDTO().Result
-	if result["mode"] != "drive" || result["executor_id"] != executor || result["saved_count"] != float64(2) {
+	if result["mode"] != "drive" || result["executor_id"] != executor || result["saved_count"] != float64(2) || result["downloaded_bytes"] != "10" || result["total_bytes"] != "10" {
 		e.t.Fatalf("unexpected result: %v", result)
 	}
 	for name, want := range map[string]string{"a.txt": "hello", "b.txt": "world"} {
@@ -259,6 +260,14 @@ func TestOfflineImportPeers(t *testing.T) {
 				j := env.submit(requested, torrent)
 				env.run()
 				env.assertBytes(j.ID, id)
+				finished, err := env.runner.loadJobRow(env.ctx, j.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				result := finished.toDTO().Result
+				if (result["reassigned"] == true) != (requested != id) || result["preferred_name"] != j.Payload["preferred_name"] {
+					t.Fatalf("unexpected dispatch %v", result)
+				}
 				mu.Lock()
 				defer mu.Unlock()
 				if engine == "qbittorrent" && !deleted {
@@ -382,20 +391,29 @@ func TestOfflineLegacyAriaDirect(t *testing.T) {
 		t.Fatal(err)
 	}
 	dto := row.toDTO()
-	if dto.Status != "succeeded" || dto.Result["mode"] != "node" || dto.Result["executor_id"] != legacyAria || dto.Result["node_id"] != nil {
+	if dto.Status != "succeeded" || dto.Result["mode"] != "node" || dto.Result["executor_id"] != legacyAria || dto.Result["node_id"] != nil || dto.Result["downloaded_bytes"] != "8" {
 		t.Fatalf("legacy result: %+v", dto)
 	}
 }
 
 func TestOfflineCheckpointAndInvalidManifest(t *testing.T) {
 	e := newOfflineEnv(t)
+	if _, err := e.db.Exec(e.ctx, `INSERT INTO storage_policies(id,name,label,driver,region,endpoint,quota_total_bytes,max_file_size_bytes,created_at,updated_at)
+ VALUES ('cold','cold','归档','local','east',?,32,12,'','')`, t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{`INSERT INTO group_policies(group_id,policy_id) VALUES('grp-admin','cold')`, `INSERT INTO folder_policies(node_id,policy_id) VALUES('dest','cold')`} {
+		if _, err := e.db.Exec(e.ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
 	job := e.submit(e.node("aria2", "http://127.0.0.1:0"), false)
 	j, err := e.runner.claimNext(e.ctx, true)
 	if err != nil || j == nil {
 		t.Fatal(err)
 	}
 	n := taskNode{ID: "test", nodeConfig: nodeConfig{Mount: e.mount, Engine: "aria2"}}
-	b, err := e.runner.startRun(e.ctx, j, n)
+	b, err := e.runner.startRun(e.ctx, j, n, job.Payload)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -427,11 +445,22 @@ func TestOfflineCheckpointAndInvalidManifest(t *testing.T) {
 	if _, err = e.db.Exec(e.ctx, "UPDATE nodes SET normalized_name='other',display_name='other' WHERE parent_id=? AND kind='folder'", folder); err != nil {
 		t.Fatal(err)
 	}
+	slices.Reverse(list)
 	if err = e.runner.importFiles(e.ctx, j, job.Payload, b, list, 10); err != nil {
 		t.Fatal(err)
 	}
+	finished, err := e.runner.loadJobRow(e.ctx, j.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if finished.Status != "succeeded" || finished.toDTO().Result["saved_count"] != float64(2) {
+		t.Fatal("checkpoint must count already saved files regardless of order")
+	}
 	if err = e.db.QueryRow(e.ctx, "SELECT COUNT(*) FROM node_versions").Scan(&count); err != nil || count != 2 {
 		t.Fatalf("versions %d %v", count, err)
+	}
+	if err = e.db.QueryRow(e.ctx, "SELECT COUNT(*) FROM nodes WHERE parent_id=? AND kind='file' AND policy_id='cold'", folder).Scan(&count); err != nil || count != 2 {
+		t.Fatalf("nested imports did not inherit destination: %d %v", count, err)
 	}
 }
 
@@ -486,6 +515,13 @@ func TestOfflineRestartPauseCancel(t *testing.T) {
 	stop := run()
 	e.waitCondition("fetching", 2*time.Second, func() bool { s, _ := e.getJob(j.ID); return s.Progress > 2 })
 	stop()
+	current, err := e.runner.loadJobRow(e.ctx, j.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result := current.toDTO().Result; result["downloaded_bytes"] != "5" || result["total_bytes"] != "10" {
+		t.Fatalf("interrupted progress: %v", result)
+	}
 	stop = run()
 	e.waitCondition("resumed", 2*time.Second, func() bool { s, _ := e.getJob(j.ID); return s.Attempt == 2 && s.Progress > 2 && s.Stage == "fetch" })
 	e.call("POST", "jobs/"+j.ID+"/pause", nil, 200, nil)
@@ -502,5 +538,160 @@ func TestOfflineRestartPauseCancel(t *testing.T) {
 	e.waitCondition("peer removed", 2*time.Second, func() bool { entries, _ := os.ReadDir(e.mount); return stops.Load() > 0 && len(entries) == 1 })
 	if adds.Load() != 1 {
 		t.Fatalf("resubmitted %d", adds.Load())
+	}
+}
+
+func TestOfflineDispatchModeAndLoad(t *testing.T) {
+	e := newOfflineEnv(t)
+	var starts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var call struct{ Method string }
+		if err := json.NewDecoder(r.Body).Decode(&call); err != nil {
+			t.Error(err)
+			return
+		}
+		switch call.Method {
+		case "aria2.getVersion":
+			fmt.Fprint(w, `{"result":{"version":"1.37"}}`)
+		case "aria2.addUri":
+			starts.Add(1)
+			fmt.Fprint(w, `{"result":"gid"}`)
+		case "aria2.tellStatus":
+			fmt.Fprint(w, `{"result":{"status":"complete","completedLength":"8","totalLength":"8"}}`)
+		default:
+			t.Error(call.Method)
+		}
+	}))
+	defer srv.Close()
+	drive := e.node("aria2", "http://127.0.0.1:0")
+	e.call("POST", "jobs/offline", map[string]string{"url": testMagnet, "mode": "node"}, 403, nil)
+	e.call("POST", "jobs/offline", map[string]string{"url": testMagnet, "node_id": drive, "mode": "node"}, 400, nil)
+	e.call("POST", "jobs/offline", map[string]string{"url": testMagnet, "mode": "invalid"}, 400, nil)
+	e.call("POST", "jobs/offline", map[string]string{"url": "https://example.test/a.txt", "mode": "node"}, 400, nil)
+	var ids []string
+	for _, name := range []string{"北区", "南区"} {
+		var res struct{ ID string }
+		e.call("POST", "admin/offline-nodes", map[string]any{"engine": "aria2", "name": name, "endpoint": srv.URL, "enabled": true}, 201, &res)
+		ids = append(ids, res.ID)
+	}
+	slices.Sort(ids)
+	// Auto selection stays within the chosen destination even if no matching peer responds.
+	var rejected domain.JobDTO
+	e.call("POST", "jobs/offline", map[string]string{"url": testMagnet, "mode": "drive", "parent_id": "dest"}, 201, &rejected)
+	e.run()
+	if s, err := e.getJob(rejected.ID); err != nil || s.Status != "failed" || starts.Load() != 0 {
+		t.Fatalf("unexpected node-only fallback: %+v %v", s, err)
+	}
+	// Keep the first eligible node busy while a second task is claimed.
+	var queued domain.JobDTO
+	e.call("POST", "jobs/offline", map[string]string{"url": testMagnet, "mode": "node"}, 201, &queued)
+	busy, err := e.runner.claimNext(e.ctx, true)
+	if err != nil || busy == nil {
+		t.Fatal(err)
+	}
+	if _, err = e.db.Exec(e.ctx, "INSERT INTO offline_runs(job_id,run_id,node_id,sealed_node) VALUES(?,?,?,?)", busy.ID, "occupied", ids[0], ""); err != nil {
+		t.Fatal(err)
+	}
+	e.call("POST", "jobs/offline", map[string]string{"url": testMagnet, "mode": "node"}, 201, &queued)
+	e.run()
+	row, err := e.runner.loadJobRow(e.ctx, queued.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := row.toDTO()
+	if job.Status != "succeeded" || job.Result["executor_id"] != ids[1] || job.Result["mode"] != "node" || job.Result["reassigned"] != nil || starts.Load() != 1 {
+		t.Fatalf("auto: %+v", job)
+	}
+}
+
+func TestOfflineHTTPProgress(t *testing.T) {
+	for _, known := range []bool{true, false} {
+		t.Run(fmt.Sprintf("known=%t", known), func(t *testing.T) {
+			e := newOfflineEnv(t)
+			var size = 2 << 20
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if known {
+					w.Header().Set("Content-Length", fmt.Sprint(size))
+				}
+				w.(http.Flusher).Flush()
+				_, _ = w.Write(make([]byte, size))
+			}))
+			defer srv.Close()
+			e.runner.offline.client.Transport = http.DefaultTransport
+			sub := &subscriber{userID: "usr-admin", ch: make(chan []byte, 120)}
+			e.runner.subscribe(sub)
+			defer e.runner.unsubscribe(sub)
+			var queued domain.JobDTO
+			e.call("POST", "jobs/offline", map[string]string{"url": srv.URL + "/data.bin", "parent_id": "dest"}, 201, &queued)
+			e.run()
+			sawFetch := false
+			for len(sub.ch) > 0 {
+				var frame domain.JobDTO
+				raw := bytes.TrimSpace(bytes.TrimPrefix(<-sub.ch, []byte("event: job\ndata: ")))
+				if err := json.Unmarshal(raw, &frame); err != nil {
+					t.Fatal(err)
+				}
+				if frame.Stage == "fetch" {
+					sawFetch = true
+					if frame.Result["executor_id"] != "local" || frame.Result["downloaded_bytes"] == nil || known && frame.Result["total_bytes"] != fmt.Sprint(size) || !known && (frame.Result["total_bytes"] != nil || frame.Progress != 5) {
+						t.Fatalf("fetch: %+v", frame)
+					}
+				}
+			}
+			row, err := e.runner.loadJobRow(e.ctx, queued.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			j := row.toDTO()
+			if !sawFetch || j.Status != "succeeded" || j.Result["node_id"] == nil || j.Result["downloaded_bytes"] != fmt.Sprint(size) || j.Result["total_bytes"] != fmt.Sprint(size) {
+				t.Fatalf("stored: %+v", j)
+			}
+		})
+	}
+}
+
+// A restarted worker may have both unfinished pause cleanup and a slow probe.
+// Neither request should have to finish before the other can even start.
+func TestOfflineMaintenanceIndependence(t *testing.T) {
+	e := newOfflineEnv(t)
+	started := make(chan string, 2)
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var msg struct{ Method string }
+		if err := json.NewDecoder(req.Body).Decode(&msg); err != nil {
+			t.Error(err)
+			return
+		}
+		started <- msg.Method
+		<-release
+		fmt.Fprint(w, `{"result":{"status":"paused","version":"1.37"}}`)
+	}))
+	defer srv.Close()
+	id := e.node("aria2", srv.URL)
+	submitted := e.submit(id, false)
+	j, err := e.runner.claimNext(e.ctx, true)
+	if err != nil || j == nil {
+		t.Fatal(err)
+	}
+	node := taskNode{ID: id, nodeConfig: nodeConfig{Engine: "aria2", Endpoint: srv.URL, Mount: e.mount}}
+	if _, err = e.runner.startRun(e.ctx, j, node, submitted.Payload); err != nil {
+		t.Fatal(err)
+	}
+	e.call("POST", "jobs/"+j.ID+"/pause", nil, 200, nil)
+	ctx, cancel := context.WithCancel(e.ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); e.runner.Start(ctx) }()
+	defer func() { close(release); cancel(); <-done }()
+	methods := map[string]bool{}
+	for range 2 {
+		select {
+		case method := <-started:
+			methods[method] = true
+		case <-time.After(3 * time.Second):
+			t.Fatalf("maintenance blocked with requests %v", methods)
+		}
+	}
+	if !methods["aria2.tellStatus"] || !methods["aria2.getVersion"] {
+		t.Fatal(methods)
 	}
 }

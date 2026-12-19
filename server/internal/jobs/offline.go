@@ -109,6 +109,7 @@ type offlineRequest struct {
 	Parent   string `json:"parent_id"`
 	Policy   string `json:"policy_id"`
 	Node     string `json:"node_id"`
+	Mode     string `json:"mode"`
 }
 
 func (r *Runner) destination(ctx context.Context, uid, parent, policy string) error {
@@ -137,6 +138,9 @@ func (r *Runner) createOffline(req *http.Request) (any, error) {
 	if ae := httpwrap.DecodeJSON(req, &in); ae != nil {
 		return nil, ae
 	}
+	if in.Mode != "" && in.Mode != "drive" && in.Mode != "node" {
+		return nil, invalidOffline("请选择有效的保存位置")
+	}
 	in.Filename = strings.TrimSpace(in.Filename)
 	raw, source, mode := in.URL, "http", "drive"
 	if in.Torrent != "" {
@@ -155,7 +159,7 @@ func (r *Runner) createOffline(req *http.Request) (any, error) {
 		}
 		switch {
 		case webURL(u):
-			if in.Node != "" {
+			if in.Node != "" || in.Mode == "node" {
 				return nil, invalidOffline("HTTP 下载请使用本站节点")
 			}
 			if in.Filename == "" {
@@ -176,25 +180,34 @@ func (r *Runner) createOffline(req *http.Request) (any, error) {
 	if in.Filename == "" || len(in.Filename) > 255 || strings.ContainsAny(in.Filename, "/\\:\x00\r\n") || in.Filename == "." || in.Filename == ".." {
 		return nil, invalidOffline("文件名无效")
 	}
+	preferredName := ""
 	if source != "http" {
 		list, _, err := r.allowedNodes(ctx, uid, st)
 		if err != nil {
 			return nil, err
 		}
-		if in.Node == "" {
-			// Prefer drive imports, but preserve the original direct-only deployment.
-			if len(list) == 0 {
-				return nil, nodeDenied()
-			}
-			if !slices.ContainsFunc(list, func(n taskNode) bool { return n.mode() == "drive" }) {
-				mode = "node"
-			}
-		} else {
+		if in.Node != "" {
 			index := slices.IndexFunc(list, func(n taskNode) bool { return n.ID == in.Node })
 			if index < 0 {
 				return nil, nodeDenied()
 			}
 			mode = list[index].mode()
+			if in.Mode != "" && in.Mode != mode {
+				return nil, invalidOffline("节点保存位置已变更，请刷新节点")
+			}
+			preferredName = list[index].Name
+		} else {
+			// Older clients leave mode unset and prefer importing to the drive.
+			mode = in.Mode
+			if mode == "" {
+				mode = "node"
+				if slices.ContainsFunc(list, func(n taskNode) bool { return n.mode() == "drive" }) {
+					mode = "drive"
+				}
+			}
+			if !slices.ContainsFunc(list, func(n taskNode) bool { return n.mode() == mode }) {
+				return nil, nodeDenied()
+			}
 		}
 	}
 	if mode == "drive" {
@@ -207,6 +220,9 @@ func (r *Runner) createOffline(req *http.Request) (any, error) {
 		return nil, e
 	}
 	payload := map[string]any{"filename": in.Filename, "parent_id": in.Parent, "policy_id": in.Policy, "node_id": in.Node, "source": source, "mode": mode}
+	if preferredName != "" {
+		payload["preferred_name"] = preferredName
+	}
 	var id string
 	if source == "torrent" {
 		// Keep binary payloads out of job lists, SSE snapshots and the outbox.
@@ -303,28 +319,40 @@ func (r *Runner) download(ctx context.Context, p map[string]any) error {
 	if resp.ContentLength > st.OfflineMaxSize {
 		return errors.New("超过离线下载大小上限")
 	}
-	_ = UpdateProgress(ctx, "fetch", 5)
-	last := 5
+	execution := OfflineExecution{ExecutorName: "本站", ExecutorID: "local", Mode: "drive"}
+	execution.bytes(0, resp.ContentLength)
+	if e = updateProgress(ctx, "fetch", 5, &execution); e != nil {
+		return e
+	}
+	last, lastUpdate := 5, time.Now()
 	in := files.StreamWrite{User: j.UserID, Source: "offline", Policy: p["policy_id"].(string), Parent: p["parent_id"].(string), Name: p["filename"].(string), Mime: resp.Header.Get("Content-Type"), Max: st.OfflineMaxSize, Size: resp.ContentLength}
 	in.Progress = func(stage string, n int64) error {
-		v := 95
+		v, total := 95, n
 		switch stage {
 		case "fetch":
-			v = 5 + int(80*float64(n)/float64(max(in.Size, 1)))
-			if in.Size < 0 {
-				v = min(84, 5+int(n>>20))
+			total = in.Size
+			v = 5
+			if total > 0 {
+				v += int(80 * float64(n) / float64(total))
+			}
+			// Unknown-length streams have a byte counter, not an invented percentage.
+			elapsed := time.Since(lastUpdate)
+			if elapsed < 500*time.Millisecond || v == last && elapsed < 5*time.Second {
+				return nil
 			}
 		case "verify":
 			v = 90
+			if in.Size >= 0 {
+				total = in.Size
+			}
 		}
-		if v <= last {
-			return nil
-		}
-		last = v
-		return UpdateProgress(ctx, stage, v)
+		execution.bytes(n, total)
+		last, lastUpdate = v, time.Now()
+		return updateProgress(ctx, stage, v, &execution)
 	}
 	in.Finish = func(tx *db.Tx, node string) error {
-		result, _ := json.Marshal(map[string]string{"node_id": node, "executor_name": "本站", "executor_id": "local", "mode": "drive"})
+		execution.Node = node
+		result, _ := json.Marshal(execution)
 		return db.Changed(tx.Exec(ctx, "UPDATE jobs SET result_json=?,status='succeeded',stage='completed',progress=100,lease_until=NULL,updated_at=? WHERE id=? AND status='running' AND attempt=?", string(result), domain.NowUTC(), id, j.Attempt))
 	}
 	var body io.Reader = resp.Body

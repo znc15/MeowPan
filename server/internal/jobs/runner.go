@@ -237,7 +237,9 @@ func (r *Runner) Start(ctx context.Context) {
 	var workers sync.WaitGroup
 	defer workers.Wait()
 	if r.offline != nil {
-		workers.Go(func() { r.maintainOffline(ctx) })
+		// Slow peers must not delay pause/cancel cleanup, or vice versa.
+		workers.Go(func() { runPeriodic(ctx, time.Minute, r.heartbeat) })
+		workers.Go(func() { runPeriodic(ctx, 10*time.Second, r.reconcileOffline) })
 	}
 	downloads := make(chan struct{}, 2)
 	poll := r.PollInterval
@@ -506,6 +508,11 @@ func SanitizeJobErrorMessage(raw string) string {
 
 // UpdateProgress updates stage/progress for the currently executing job.
 func UpdateProgress(ctx context.Context, stage string, progress int) error {
+	return updateProgress(ctx, stage, progress, nil)
+}
+
+// Commit bytes and stage together so a subscriber never sees a mixed snapshot.
+func updateProgress(ctx context.Context, stage string, progress int, result *OfflineExecution) error {
 	r, ok := ctx.Value(runnerCtxKey{}).(*Runner)
 	if !ok || r == nil {
 		return nil
@@ -521,7 +528,15 @@ func UpdateProgress(ctx context.Context, stage string, progress int) error {
 		progress = 100
 	}
 	attempt, _ := ctx.Value(ctxKeyAttempt).(int)
-	err := db.Changed(r.db.Exec(ctx, `UPDATE jobs SET stage=?,progress=?,updated_at=? WHERE id=? AND status='running' AND attempt=?`, stage, progress, domain.NowUTC(), jobID, attempt))
+	var raw any
+	if result != nil {
+		b, err := json.Marshal(result)
+		if err != nil {
+			return err
+		}
+		raw = string(b)
+	}
+	err := db.Changed(r.db.Exec(ctx, `UPDATE jobs SET stage=?,progress=?,result_json=COALESCE(?, result_json),updated_at=? WHERE id=? AND status='running' AND attempt=?`, stage, progress, raw, domain.NowUTC(), jobID, attempt))
 	if err == nil {
 		r.broadcastJob(ctx, jobID)
 	}
@@ -540,6 +555,12 @@ func (r *Runner) cancelRunning(jobID string) {
 }
 
 func (r *Runner) broadcastJob(ctx context.Context, jobID string) {
+	r.subMu.Lock()
+	listening := len(r.subs) > 0
+	r.subMu.Unlock()
+	if !listening {
+		return
+	}
 	job, err := r.loadJobRow(ctx, jobID)
 	if err != nil {
 		return

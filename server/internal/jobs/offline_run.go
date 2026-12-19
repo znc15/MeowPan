@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -20,18 +21,43 @@ type btRun struct {
 }
 
 type OfflineExecution struct {
-	ExecutorID   string `json:"executor_id"`
-	ExecutorName string `json:"executor_name"`
-	Engine       string `json:"engine"`
-	Region       string `json:"region"`
-	Mode         string `json:"mode"`
-	Node         string `json:"node_id,omitempty"`
-	Saved        int    `json:"saved_count,omitempty"`
+	ExecutorID    string `json:"executor_id"`
+	ExecutorName  string `json:"executor_name"`
+	Engine        string `json:"engine"`
+	Region        string `json:"region"`
+	Mode          string `json:"mode"`
+	Node          string `json:"node_id,omitempty"`
+	Saved         int    `json:"saved_count,omitempty"`
+	PreferredName string `json:"preferred_name,omitempty"`
+	Reassigned    bool   `json:"reassigned,omitempty"`
+	Downloaded    string `json:"downloaded_bytes,omitempty"`
+	Total         string `json:"total_bytes,omitempty"`
 }
 
-func (b *btRun) result() OfflineExecution {
+func (b *btRun) result(p map[string]any) OfflineExecution {
 	n := b.Peer.n
-	return OfflineExecution{ExecutorID: n.ID, ExecutorName: n.Name, Engine: n.Engine, Region: n.Region, Mode: n.mode()}
+	id, _ := p["node_id"].(string)
+	name, _ := p["preferred_name"].(string)
+	return OfflineExecution{ExecutorID: n.ID, ExecutorName: n.Name, Engine: n.Engine, Region: n.Region,
+		Mode: n.mode(), PreferredName: name, Reassigned: id != "" && id != n.ID}
+}
+
+func (b *btRun) dispatchResult(j *jobRow, p map[string]any) OfflineExecution {
+	result := b.result(p)
+	// The worker may have already committed some files before a retry.
+	var previous OfflineExecution
+	if j.Attempt > 1 && json.Unmarshal([]byte(j.ResultJSON), &previous) == nil && previous.Saved > 0 {
+		result.Node, result.Saved = previous.Node, previous.Saved
+	}
+	return result
+}
+
+func (e *OfflineExecution) bytes(done, total int64) {
+	e.Downloaded = strconv.FormatInt(done, 10)
+	e.Total = ""
+	if total >= 0 {
+		e.Total = strconv.FormatInt(total, 10)
+	}
 }
 
 type nodeSnapshot struct {
@@ -62,6 +88,29 @@ func (r *Runner) chooseNode(ctx context.Context, nodes []taskNode, preferred, mo
 	if preferred != "" && !slices.ContainsFunc(nodes, func(n taskNode) bool { return n.ID == preferred }) {
 		return taskNode{}, errors.New("所选节点已停用、保存位置或用户组权限已变更")
 	}
+	// Within the same health tier, prefer the least busy eligible downloader.
+	var active map[string]int
+	if len(nodes) > 1 && preferred == "" {
+		rows, err := r.db.Query(ctx, `SELECT b.node_id,COUNT(*) FROM offline_runs b
+			JOIN jobs j ON j.id=b.job_id WHERE j.status='running' GROUP BY b.node_id`)
+		if err != nil {
+			return taskNode{}, errors.New("无法读取下载节点负载")
+		}
+		active = make(map[string]int)
+		for rows.Next() {
+			var id string
+			var count int
+			if err := rows.Scan(&id, &count); err != nil {
+				rows.Close()
+				return taskNode{}, err
+			}
+			active[id] = count
+		}
+		rows.Close()
+		if rows.Err() != nil {
+			return taskNode{}, rows.Err()
+		}
+	}
 	score := func(n taskNode) int {
 		if n.ID == preferred {
 			return 0
@@ -74,9 +123,17 @@ func (r *Runner) chooseNode(ctx context.Context, nodes []taskNode, preferred, mo
 		}
 		return 2
 	}
-	slices.SortStableFunc(nodes, func(a, b taskNode) int { return score(a) - score(b) })
+	slices.SortStableFunc(nodes, func(a, b taskNode) int {
+		if d := score(a) - score(b); d != 0 {
+			return d
+		}
+		return active[a.ID] - active[b.ID]
+	})
 	var failure error = errors.New("节点未启用或用户组无使用权限")
 	for _, n := range nodes {
+		if ctx.Err() != nil {
+			return taskNode{}, ctx.Err()
+		}
 		if e := r.unlockNode(ctx, &n); e != nil {
 			failure = e
 			continue
@@ -99,14 +156,14 @@ func (r *Runner) chooseNode(ctx context.Context, nodes []taskNode, preferred, mo
 	return taskNode{}, failure
 }
 
-func (r *Runner) startRun(ctx context.Context, j *jobRow, n taskNode) (*btRun, error) {
+func (r *Runner) startRun(ctx context.Context, j *jobRow, n taskNode, payload map[string]any) (*btRun, error) {
 	b := &btRun{Run: "mp-" + uuid.NewString(), Peer: newPeer(n)}
 	raw, _ := json.Marshal(nodeSnapshot{Node: n, Secret: n.secret})
 	sealed, e := r.offline.cfg.Seal(string(raw), b.Run)
 	if e != nil {
 		return nil, e
 	}
-	result, _ := json.Marshal(b.result())
+	result, _ := json.Marshal(b.dispatchResult(j, payload))
 	e = r.db.WithTx(ctx, func(tx *db.Tx) error {
 		if err := db.Changed(tx.Exec(ctx, "UPDATE jobs SET result_json=?,updated_at=? WHERE id=? AND status='running' AND attempt=?", string(result), domain.NowUTC(), j.ID, j.Attempt)); err != nil {
 			return err
@@ -135,13 +192,14 @@ func (r *Runner) bitTorrent(ctx context.Context, j *jobRow, p map[string]any, ra
 		if err != nil {
 			return err
 		}
-		b, e = r.startRun(ctx, j, n)
+		b, e = r.startRun(ctx, j, n, p)
 	} else if e == nil && !slices.ContainsFunc(nodes, func(n taskNode) bool { return n.ID == b.Peer.n.ID && n.mode() == mode }) {
 		return errors.New("原节点已停用或用户组权限已变更")
 	}
 	if e != nil {
 		return errors.New("任务节点记录不可用")
 	}
+	execution := b.dispatchResult(j, p)
 	if !fresh && b.ID == "" {
 		s, err := b.Peer.status(ctx, b.Run, "")
 		if err == nil {
@@ -168,6 +226,8 @@ func (r *Runner) bitTorrent(ctx context.Context, j *jobRow, p map[string]any, ra
 		return errors.New("下载任务状态已变更")
 	}
 	last := -1
+	var lastUpdate time.Time
+	var lastBytes string
 	for tries := 0; ; tries++ {
 		s, err := b.Peer.status(ctx, b.Run, b.ID)
 		if err != nil {
@@ -188,14 +248,23 @@ func (r *Runner) bitTorrent(ctx context.Context, j *jobRow, p map[string]any, ra
 			if s.Total > limit || s.Completed > limit {
 				return errors.New("超过离线下载大小上限")
 			}
+			total := s.Total
+			if total <= 0 && !s.Done {
+				// The peer may still be fetching the torrent manifest.
+				total = -1
+			}
+			execution.bytes(s.Completed, total)
 			if s.Done {
 				if mode == "node" {
+					if e = updateProgress(ctx, "fetch", 99, &execution); e != nil {
+						return e
+					}
 					if b.Peer.n.Engine == "qbittorrent" && !s.Paused {
 						return b.Peer.control(ctx, s.ID, "pause")
 					}
 					return nil
 				}
-				if e = UpdateProgress(ctx, "verify", 80); e != nil {
+				if e = updateProgress(ctx, "verify", 80, &execution); e != nil {
 					return e
 				}
 				if b.Peer.n.Engine == "qbittorrent" {
@@ -215,12 +284,15 @@ func (r *Runner) bitTorrent(ctx context.Context, j *jobRow, p map[string]any, ra
 			if mode == "node" {
 				end = 99
 			}
-			progress := max(2, min(end, int(float64(end)*float64(s.Completed)/float64(max(1, s.Total)))))
-			if progress != last {
-				if e = UpdateProgress(ctx, "fetch", progress); e != nil {
+			progress := 2
+			if s.Total > 0 {
+				progress = max(2, min(end, int(float64(end)*float64(s.Completed)/float64(s.Total))))
+			}
+			if progress != last || time.Since(lastUpdate) >= 5*time.Second && execution.Downloaded != lastBytes {
+				if e = updateProgress(ctx, "fetch", progress, &execution); e != nil {
 					return errors.New("任务已停止")
 				}
-				last = progress
+				last, lastBytes, lastUpdate = progress, execution.Downloaded, time.Now()
 			}
 		}
 		select {
@@ -329,21 +401,16 @@ func (r *Runner) reconcileOffline(ctx context.Context) {
 	}
 }
 
-func (r *Runner) maintainOffline(ctx context.Context) {
-	sweep := time.NewTicker(10 * time.Second)
-	beat := time.NewTicker(time.Minute)
-	defer beat.Stop()
-	defer sweep.Stop()
-	r.reconcileOffline(ctx)
-	r.heartbeat(ctx)
+func runPeriodic(ctx context.Context, interval time.Duration, run func(context.Context)) {
+	timer := time.NewTimer(0)
+	defer timer.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-sweep.C:
-			r.reconcileOffline(ctx)
-		case <-beat.C:
-			r.heartbeat(ctx)
+		case <-timer.C:
+			run(ctx)
+			timer.Reset(interval)
 		}
 	}
 }
