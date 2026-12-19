@@ -108,6 +108,33 @@ func TestBillingGrantLedger(t *testing.T) {
 	}
 }
 
+func TestAdminOrderCustomer(t *testing.T) {
+	e := newAdminEnv(t)
+	e.insertUser("customer", "customer@example.com", "松树", "grp-user", "user", "active", 100, 0)
+	o := billingCall(e, "POST", "billing/orders", `{"type":"points","product_id":"500","cycle":"once"}`, "customer", 201)
+	if _, ok := o["user_name"]; ok {
+		t.Fatal("customer details should only be in the admin list")
+	}
+	find := func(q string) billingJSON {
+		t.Helper()
+		page := billingCall(e, "GET", "admin/billing/orders?q="+q, "", "usr-admin", 200)
+		items := page["items"].([]any)
+		if len(items) != 1 {
+			t.Fatal("order not found", q)
+		}
+		return items[0].(map[string]any)
+	}
+	if item := find("松树"); item["user_name"] != "松树" || item["user_id"] != "customer" {
+		t.Fatal("wrong customer", item)
+	}
+	if _, err := e.db.Exec(t.Context(), `DELETE FROM users WHERE id='customer'`); err != nil {
+		t.Fatal(err)
+	}
+	if item := find("customer"); item["user_name"] != nil || item["user_id"] != "customer" {
+		t.Fatal("missing order after account deletion", item)
+	}
+}
+
 func TestBillingManualOrder(t *testing.T) {
 	e := newAdminEnv(t)
 	e.insertUser("buyer", "buyer@example.com", "Buyer", "grp-user", "user", "active", 100, 0)

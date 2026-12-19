@@ -189,6 +189,7 @@ type order struct {
 	ID          string  `json:"id"`
 	Number      string  `json:"order_no"`
 	User        string  `json:"user_id"`
+	UserName    *string `json:"user_name"`
 	Type        string  `json:"type"`
 	Product     string  `json:"product_id"`
 	Name        string  `json:"product_name"`
@@ -210,10 +211,12 @@ func (s *Service) orders(r *http.Request) (any, error) {
 	for _, k := range []string{"user_id", "status", "type", "product_id"} {
 		f.equal(k, q.Get(k))
 	}
-	f.search(q.Get("q"), "order_no", "product_name")
-	return paginate(r.Context(), s.db, r, orderColumns+",transaction_id FROM orders", f, "created_at", map[string]string{"amount_cents": "amount_cents", "created_at": "created_at"}, func(sc scanner) (order, error) {
+	f.search(q.Get("q"), "order_no", "product_name", "user_name", "user_id")
+	const listing = orderColumns + `,transaction_id,buyer.user_name FROM orders
+		LEFT JOIN (SELECT id AS buyer_id, name AS user_name FROM users) buyer ON buyer.buyer_id=orders.user_id`
+	return paginate(r.Context(), s.db, r, listing, f, "created_at", map[string]string{"amount_cents": "amount_cents", "created_at": "created_at"}, func(sc scanner) (order, error) {
 		var o order
-		e := sc.Scan(&o.ID, &o.Number, &o.User, &o.Type, &o.Product, &o.Name, &o.Cycle, &o.Amount, &o.Status, &o.Payment, &o.Created, &o.Paid, &o.Expires, &o.Version, &o.Refunded, &o.Until, &o.Request, &o.Transaction)
+		e := sc.Scan(&o.ID, &o.Number, &o.User, &o.Type, &o.Product, &o.Name, &o.Cycle, &o.Amount, &o.Status, &o.Payment, &o.Created, &o.Paid, &o.Expires, &o.Version, &o.Refunded, &o.Until, &o.Request, &o.Transaction, &o.UserName)
 		return o, e
 	})
 }
