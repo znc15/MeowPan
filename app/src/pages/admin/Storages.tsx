@@ -4,12 +4,9 @@ import {
   Plus,
   Globe,
   Server,
-  Cloud,
-  Database,
   Eye,
   EyeOff,
   Check as Tick,
-  Boxes,
   FolderSync,
 } from 'lucide-react';
 import {
@@ -32,6 +29,20 @@ import { bytes } from './data';
 import { storageCallback, draftKey, type StorageReturn } from '../../lib/storageCallback';
 import { Action, Badge, Empty, ErrorBar, Meter, Resource } from './ui';
 import PolicyBatches from './PolicyBatches';
+import alibaba from './brands/alibabacloud.svg';
+import backblaze from './brands/backblaze.svg';
+import box from './brands/box.svg';
+import cloudflare from './brands/cloudflare.svg';
+import dropbox from './brands/dropbox.svg';
+import googleDrive from './brands/google-drive.svg';
+import huawei from './brands/huaweicloud.svg';
+import minio from './brands/minio.svg';
+import onedrive from './brands/onedrive.svg';
+import qiniu from './brands/qiniu.svg';
+import tencent from './brands/tencentcloud.svg';
+import upyun from './brands/upyun.svg';
+import yandex from './brands/yandex-disk.svg';
+import './storageDrivers.css';
 
 const load = () => Promise.all([admin.listPolicies(), api.storage.drivers(), admin.listGroups()]);
 export default function Storages() {
@@ -90,7 +101,7 @@ export default function Storages() {
               {list.map((p) => (
                 <article key={p.id} className="adm-panel adm-box">
                   <div className="adm-row">
-                    <HardDrive size={19} />
+                    <DriverMark driver={p.driver} />
                     <h2>{p.label}</h2>
                     {p.is_default && <Badge>默认</Badge>}
                     <Badge tone={p.enabled ? 'success' : 'warn'}>
@@ -151,6 +162,18 @@ export default function Storages() {
     </Resource>
   );
 }
+function ConnectionStatus({ result }: { result: ProbeResultDTO }) {
+  const label = result.healthy ? '连接正常' : '连接失败';
+  return (
+    <span className="adm-row adm-feedback" role="status" title={when(result.checked_at)}>
+      <Badge tone={result.healthy ? 'success' : 'error'}>
+        {label} / {result.latency_ms == null ? '暂无数据' : result.latency_ms + ' ms'}
+      </Badge>
+      {result.message && result.message !== label && <small>{result.message}</small>}
+    </span>
+  );
+}
+
 function Probe({ id }: { id: string }) {
   const [result, setResult] = useState<ProbeResultDTO>();
   const { busy, error, run } = useAction();
@@ -163,14 +186,7 @@ function Probe({ id }: { id: string }) {
       <button className="adm-secondary" onClick={test} disabled={busy}>
         {busy ? '正在测试…' : '连接测试'}
       </button>
-      {!busy && !error && result && (
-        <>
-          <Badge tone={result.healthy ? 'success' : 'error'}>
-            {result.healthy ? '连接正常' : '连接失败'} / {result.latency_ms} ms
-          </Badge>
-          <small title={when(result.checked_at)}>{result.message || when(result.checked_at)}</small>
-        </>
-      )}
+      {!busy && !error && result && <ConnectionStatus result={result} />}
       <ErrorBar message={error} retry={test} />
     </div>
   );
@@ -208,6 +224,40 @@ function initialValues(d?: StorageDriverDTO, p?: AdminPolicy) {
   }
   return vals;
 }
+const brandIcons: Record<string, string> = {
+  oss: alibaba,
+  cos: tencent,
+  obs: huawei,
+  r2: cloudflare,
+  b2: backblaze,
+  qiniu,
+  upyun,
+  onedrive,
+  google_drive: googleDrive,
+  dropbox,
+  box,
+  yandex_disk: yandex,
+};
+
+function DriverMark({ driver }: { driver: string }) {
+  if (driver === 's3') {
+    return (
+      <span className="adm-driver-platforms" aria-hidden="true">
+        <span>S3</span>
+        <img src={minio} alt="" />
+        <span>OCI</span>
+      </span>
+    );
+  }
+  const icon = brandIcons[driver];
+  const Icon = driver === 'local' ? HardDrive : driver === 'remote' ? Server : Globe;
+  return (
+    <span className="adm-driver-mark" aria-hidden="true">
+      {icon ? <img src={icon} alt="" /> : <Icon size={24} strokeWidth={1.75} />}
+    </span>
+  );
+}
+
 function DriverCard({
   driver: d,
   selected,
@@ -217,20 +267,6 @@ function DriverCard({
   selected: boolean;
   pick: () => void;
 }) {
-  const Icon =
-    d.driver === 'local'
-      ? HardDrive
-      : d.driver === 'remote'
-        ? Server
-        : d.driver === 'webdav'
-          ? Globe
-          : d.category === 'cloud_drive'
-            ? FolderSync
-            : d.driver === 's3'
-              ? Boxes
-              : d.driver === 'r2'
-                ? Cloud
-                : Database;
   const badges = [
     d.capabilities?.multipart && '分片',
     d.capabilities?.range && 'Range',
@@ -238,18 +274,19 @@ function DriverCard({
     d.oauth_supported && 'OAuth',
   ].filter(Boolean);
   return (
-    <button type="button" className="mp-driver" aria-pressed={selected} onClick={pick}>
-      <span className="adm-row">
-        <span className="adm-shape">
-          <Icon size={21} />
-        </span>
-        <strong>
-          {d.name}
-          {d.driver === 's3' ? ' / 甲骨文 OCI' : ''}
-        </strong>
-        {selected && <Tick size={16} className="ml-auto" />}
+    <button
+      type="button"
+      className="mp-driver"
+      aria-pressed={selected}
+      title={d.driver === 'google_drive' ? '选择 Google Drive' : undefined}
+      onClick={pick}
+    >
+      <span className="adm-driver-heading">
+        <DriverMark driver={d.driver} />
+        <strong>{d.name}</strong>
+        <Tick size={16} aria-hidden="true" />
       </span>
-      <small>{d.description}</small>
+      <small>{d.driver === 's3' ? 'Amazon S3、MinIO、甲骨文 OCI 等' : d.description}</small>
       <span className="mp-row mt-auto">
         {badges.map((label) => (
           <span key={String(label)} className="mp-pill md-container">
@@ -345,7 +382,7 @@ function Wizard({
   const { toast } = useApp();
   const [driver, setDriver] = useState(callback?.driver ?? policy?.driver ?? '');
   const d = drivers.find((x) => x.driver === driver);
-  const [step, go] = useState(d ? 1 : 0);
+  const [{ step, direction }, go] = useState({ step: d ? 1 : 0, direction: '' });
   const [fields, set] = useState<Values>(() => ({
     ...initialValues(d, policy?.driver === driver ? policy : undefined),
     ...callback?.fields,
@@ -398,7 +435,7 @@ function Wizard({
           : '';
   function next(n: number) {
     fail('');
-    go(n);
+    go({ step: n, direction: n > step ? 'forward' : 'back' });
     document.querySelector('.adm-scroll')?.scrollTo(0, 0);
   }
   function pick(x: StorageDriverDTO) {
@@ -541,7 +578,7 @@ function Wizard({
       </div>
     );
   return (
-    <section className="adm-box adm-panel">
+    <section className="adm-box adm-panel adm-wizard">
       <div className="mp-split">
         <h2>{policy ? '编辑存储 / ' + policy.label : '添加存储'}</h2>
         <button type="button" className="adm-link" onClick={close} disabled={busy}>
@@ -570,12 +607,12 @@ function Wizard({
           else next(step + 1);
         }}
       >
-        <fieldset disabled={busy} className="mp-stack" key={step}>
+        <fieldset disabled={busy} className="mp-stack" key={step} data-direction={direction}>
           {step === 0 &&
             Object.entries(categories).map(([k, label]) => (
               <section key={k}>
                 <h3 className="mb-3">{label}</h3>
-                <div className="mp-grid">
+                <div className="mp-grid" data-category={k}>
                   {drivers
                     .filter((x) => x.category === k)
                     .map((x) => (
@@ -592,7 +629,10 @@ function Wizard({
           {step === 1 && d && (
             <>
               <div className="mp-split">
-                <h2>{d.name}</h2>
+                <h2 className="adm-row">
+                  <DriverMark driver={d.driver} />
+                  {d.name}
+                </h2>
                 <small>{d.setup_guide}</small>
               </div>
               {d.oci_hint && (
@@ -648,23 +688,16 @@ function Wizard({
                   <button
                     type="button"
                     className="adm-link"
-                    onClick={() =>
-                      void run(async () => display(await admin.probePolicy(policy.id)))
-                    }
+                    onClick={() => {
+                      display(undefined);
+                      void run(async () => display(await admin.probePolicy(policy.id)));
+                    }}
                   >
                     测试已保存配置
                   </button>
                 )}
                 {missing && <small>{missing}</small>}
-                {result && (
-                  <>
-                    <Badge tone={result.healthy ? 'success' : 'error'}>
-                      {result.healthy ? '连接正常' : '连接失败'} /{' '}
-                      {result.latency_ms == null ? '暂无数据' : result.latency_ms + ' ms'}
-                    </Badge>
-                    <span>{result.message}</span>
-                  </>
-                )}
+                {result && <ConnectionStatus result={result} />}
               </div>
             </>
           )}
@@ -785,7 +818,11 @@ function Wizard({
         </fieldset>
         <ErrorBar message={error} />
         <footer className="mp-hairline-t mp-wizard-footer">
-          {step === 0 && d && <strong className="mr-auto">{d.name}</strong>}
+          {step === 0 && (
+            <strong className="mr-auto" aria-live="polite">
+              {d?.name}
+            </strong>
+          )}
           {step > 0 && (
             <button
               type="button"

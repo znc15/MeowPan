@@ -25,6 +25,7 @@ import Billing from './Billing';
 import Tasks from './Tasks';
 import Logs from './Logs';
 import Reports from './Reports';
+import './motion.css';
 
 const pages = {
   overview: Overview,
@@ -61,10 +62,8 @@ function Navigation({
   return (
     <aside className="adm-sidebar">
       <div className="adm-brand">
-        <span className="adm-shape">
-          <Cloud size={23} />
-        </span>
-        {!rail && <strong>{state.brand}</strong>}
+        <Cloud size={26} aria-hidden="true" />
+        <strong aria-hidden={rail}>{state.brand}</strong>
         {close && (
           <button className="adm-icon ml-auto" onClick={close} aria-label="关闭导航">
             <X size={20} />
@@ -76,18 +75,17 @@ function Navigation({
           const hidden = !rail && folded.includes(g.name);
           return (
             <section key={g.name}>
-              {!rail && (
-                <button
-                  className="adm-group"
-                  aria-expanded={!hidden}
-                  onClick={() =>
-                    setFolded(hidden ? folded.filter((x) => x !== g.name) : [...folded, g.name])
-                  }
-                >
-                  {g.name}
-                  <ChevronDown size={15} />
-                </button>
-              )}
+              <button
+                className="adm-group"
+                inert={rail}
+                aria-expanded={!hidden}
+                onClick={() =>
+                  setFolded(hidden ? folded.filter((x) => x !== g.name) : [...folded, g.name])
+                }
+              >
+                {g.name}
+                <ChevronDown size={15} />
+              </button>
               <div className="adm-collapse" inert={hidden}>
                 <div>
                   {g.items.map((key) => {
@@ -95,7 +93,6 @@ function Navigation({
                     return (
                       <a
                         key={key}
-                        data-tone={key}
                         href={route(key)}
                         aria-label={name}
                         title={rail ? name : undefined}
@@ -108,7 +105,7 @@ function Navigation({
                         }}
                       >
                         <Icon size={18} />
-                        {!rail && name}
+                        <span>{name}</span>
                       </a>
                     );
                   })}
@@ -118,9 +115,14 @@ function Navigation({
           );
         })}
       </nav>
-      <button className="adm-back mp-hairline-t" title="返回网盘" onClick={() => goNav('files')}>
+      <button
+        className="adm-back mp-hairline-t"
+        aria-label="返回网盘"
+        title="返回网盘"
+        onClick={() => goNav('files')}
+      >
         <ArrowLeft size={18} />
-        {!rail && '返回网盘'}
+        <span>返回网盘</span>
       </button>
     </aside>
   );
@@ -203,9 +205,7 @@ export default function AdminShell() {
         <main key={section} className="adm-scroll" data-tone={section}>
           <div className="adm-page">
             <div className="adm-title">
-              <span className="adm-shape">
-                <Icon size={23} />
-              </span>
+              <Icon size={24} aria-hidden="true" />
               <h1>{name}</h1>
             </div>
             <Page />

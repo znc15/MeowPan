@@ -1,0 +1,91 @@
+.adm-shell {
+  --adm-motion: 200ms ease-out;
+}
+.adm-shell > .adm-desktop {
+  transition: width var(--adm-motion);
+}
+.adm-group {
+  transition:
+    height var(--adm-motion),
+    opacity var(--adm-motion);
+}
+.adm-collapse {
+  transition: grid-template-rows var(--adm-motion);
+}
+.adm-brand strong,
+.adm-sidebar a span,
+.adm-back span {
+  transition: opacity var(--adm-motion);
+}
+.adm-group svg,
+.adm-table button[aria-expanded] svg.lucide-chevron-down,
+.adm .mp-select svg {
+  transition: transform var(--adm-motion);
+}
+.adm-table button[aria-expanded='true'] svg.lucide-chevron-down {
+  transform: rotate(180deg);
+}
+.adm-sidebar a,
+.adm .mp-tabs button,
+.adm [role='group'] button[aria-pressed] {
+  transition:
+    background-color var(--adm-motion),
+    color var(--adm-motion);
+}
+.adm :is(.md-switch, .md-checkbox),
+.adm :is(.md-switch, .md-checkbox)::after {
+  transition-duration: 200ms;
+  transition-timing-function: ease-out;
+}
+.adm-results[inert] > * {
+  transition: opacity var(--adm-motion) 200ms;
+}
+
+/* Only the section changes the scroll container's key. */
+.adm-scroll,
+.adm-wizard {
+  animation: adm-swap var(--adm-motion);
+}
+@keyframes adm-swap {
+  from {
+    opacity: 0.72;
+  }
+}
+
+.adm-dialog[open],
+.adm-dialog[open]::backdrop,
+.adm-table td > .adm-detail,
+.adm-feedback,
+.adm-error,
+.adm .mp-options,
+body:has(.adm-shell) > .mp-options {
+  animation: adm-reveal 200ms ease-out;
+}
+@keyframes adm-reveal {
+  from {
+    opacity: 0;
+  }
+}
+
+.adm-drawer,
+.adm-drawer::backdrop {
+  transition:
+    translate var(--adm-motion),
+    opacity var(--adm-motion),
+    display var(--adm-motion) allow-discrete,
+    overlay var(--adm-motion) allow-discrete;
+}
+.adm-drawer:not([open]) {
+  translate: -100% 0;
+}
+.adm-drawer:not([open])::backdrop {
+  opacity: 0;
+}
+@starting-style {
+  .adm-drawer[open] {
+    translate: -100% 0;
+  }
+  .adm-drawer[open]::backdrop {
+    opacity: 0;
+  }
+}

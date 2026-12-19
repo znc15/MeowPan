@@ -29,12 +29,26 @@ export function ErrorBar({ message, retry }: { message?: string; retry?: () => v
 export function Resource<T>({
   source,
   children,
+  keepPrevious = false,
 }: {
   source: { data?: T; error?: string; reload: () => void };
   children: (data: T) => ReactNode;
+  keepPrevious?: boolean;
 }) {
+  const [previous, setPrevious] = useState<T>();
+  if (keepPrevious && (source.data !== undefined || source.error) && source.data !== previous) {
+    setPrevious(() => source.data);
+  }
   if (source.error) return <ErrorBar message={source.error} retry={source.reload} />;
-  return source.data === undefined ? <Loading /> : children(source.data);
+  const refreshing = source.data === undefined;
+  const data = refreshing && keepPrevious ? previous : source.data;
+  if (data === undefined) return <Loading />;
+  if (!keepPrevious) return children(data);
+  return (
+    <div className="adm-results" inert={refreshing} aria-busy={refreshing}>
+      {children(data)}
+    </div>
+  );
 }
 export function Empty({ label = '暂无数据' }: { label?: string }) {
   return (
@@ -126,7 +140,7 @@ export function Results<T extends AdminPage<unknown>>({
   summary?: (data: T) => ReactNode;
 }) {
   return (
-    <Resource source={source}>
+    <Resource source={source} keepPrevious key={JSON.stringify(filters.params)}>
       {(page) => (
         <>
           {summary?.(page)}

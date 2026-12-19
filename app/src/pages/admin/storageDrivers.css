@@ -1,0 +1,93 @@
+.adm-wizard .mp-grid {
+  --min-driver-width: max(246px, 24%);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--min-driver-width)), 1fr));
+  gap: 12px;
+}
+.adm-wizard [data-category='cloud_drive'] {
+  --min-driver-width: max(260px, 32%);
+}
+.adm-wizard .mp-driver {
+  min-width: 0;
+  border-radius: var(--md-radius-inner);
+  scroll-margin-bottom: 80px;
+  transition:
+    background-color 200ms ease-out,
+    border-color 200ms ease-out;
+}
+.adm-driver-heading {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: 10px;
+  align-items: center;
+  width: 100%;
+}
+.adm-driver-heading > svg {
+  opacity: 0;
+  transition: opacity 200ms ease-out;
+}
+.mp-driver[aria-pressed='true'] .adm-driver-heading > svg {
+  opacity: 1;
+}
+.adm-wizard .mp-driver small {
+  text-wrap: balance;
+}
+.adm-driver-mark,
+.adm-driver-platforms {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  height: 38px;
+  color: var(--md-on-surface-variant);
+}
+.adm-driver-mark {
+  width: 38px;
+}
+.adm-driver-mark img {
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+}
+.adm-driver-platforms {
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 650;
+}
+.adm-driver-platforms img {
+  width: 26px;
+  height: 26px;
+}
+.adm-driver-platforms span:first-child {
+  color: var(--rx-green-11);
+}
+.adm-driver-platforms span:last-child {
+  color: var(--rx-red-11);
+}
+.dark .adm-driver-mark:has(img),
+.dark .adm-driver-platforms img {
+  background: var(--md-on-surface);
+  border-radius: var(--md-radius-ctrl-sm);
+}
+.dark .adm-driver-platforms img {
+  padding: 2px;
+}
+.adm-wizard .mp-steps b {
+  transition:
+    background-color 200ms ease-out,
+    color 200ms ease-out;
+}
+.adm-wizard [data-direction='forward'] {
+  --step-offset: 8px;
+}
+.adm-wizard [data-direction='back'] {
+  --step-offset: -8px;
+}
+.adm-wizard fieldset:is([data-direction='forward'], [data-direction='back']) {
+  animation: adm-step 200ms ease-out;
+}
+@keyframes adm-step {
+  from {
+    opacity: 0.6;
+    translate: var(--step-offset) 0;
+  }
+}

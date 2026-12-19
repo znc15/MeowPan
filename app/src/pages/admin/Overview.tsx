@@ -68,7 +68,7 @@ export default function Overview() {
   const source = useResource(load);
   const { goAdmin } = useApp();
   return (
-    <Resource source={source}>
+    <Resource source={source} keepPrevious>
       {([o, m]) => {
         const total = jobKeys.reduce((n, k) => n + o.jobs[k], 0);
         return (
