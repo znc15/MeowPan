@@ -1011,7 +1011,7 @@ func (s *Service) handlePublicDownload(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, apiErr)
 		return
 	}
-	driver, _, apiErr := s.storageReg.DriverForPolicy(r.Context(), policyID)
+	driver, apiErr := domain.DriverForIO(r.Context(), s.storageReg, policyID)
 	if apiErr != nil {
 		httpwrap.WriteError(w, r, apiErr)
 		return
@@ -1075,7 +1075,7 @@ func (s *Service) handlePublicPreview(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, apiErr)
 		return
 	}
-	driver, _, apiErr := s.storageReg.DriverForPolicy(r.Context(), policyID)
+	driver, apiErr := domain.DriverForIO(r.Context(), s.storageReg, policyID)
 	if apiErr != nil {
 		httpwrap.WriteError(w, r, apiErr)
 		return

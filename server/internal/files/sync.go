@@ -145,7 +145,7 @@ func (s *Service) syncDownload(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, syncPrecondition())
 		return
 	}
-	driver, _, ae := s.storageReg.DriverForPolicy(ctx, policy)
+	driver, ae := domain.DriverForIO(ctx, s.storageReg, policy)
 	if ae != nil {
 		httpwrap.WriteError(w, r, ae)
 		return

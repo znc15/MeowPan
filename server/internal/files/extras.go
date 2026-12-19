@@ -306,7 +306,7 @@ func (s *Service) writeArchive(ctx context.Context, out io.Writer, entries []arc
 		if e.folder || drivers[e.policy] != nil {
 			continue
 		}
-		d, _, ae := s.storageReg.DriverForPolicy(ctx, e.policy)
+		d, ae := domain.DriverForIO(ctx, s.storageReg, e.policy)
 		if ae != nil {
 			return ae
 		}

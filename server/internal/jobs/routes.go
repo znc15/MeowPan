@@ -463,7 +463,7 @@ func (r *Runner) PurgeObjects(ctx context.Context, payload map[string]any) (int,
 	}
 	var cleanupErr error
 	for _, ref := range refs {
-		driver, _, apiErr := r.storageReg.DriverForPolicy(ctx, ref.PolicyID)
+		driver, apiErr := domain.DriverForIO(ctx, r.storageReg, ref.PolicyID)
 		if apiErr != nil {
 			cleanupErr = fmt.Errorf("resolve policy %s: %s", ref.PolicyID, apiErr.Code)
 			continue
@@ -528,7 +528,7 @@ func (r *Runner) handleCleanupExpiredUploads(ctx context.Context, payload map[st
 			continue
 		}
 		if u.DriverUploadID != "" && r.storageReg != nil {
-			if driver, _, apiErr := r.storageReg.DriverForPolicy(ctx, u.PolicyID); apiErr == nil && driver != nil {
+			if driver, apiErr := domain.DriverForIO(ctx, r.storageReg, u.PolicyID); apiErr == nil && driver != nil {
 				if err := driver.AbortMultipart(ctx, u.StorageKey, u.DriverUploadID); err != nil {
 					r.logger.Warn("abort multipart failed", "upload_id", u.ID)
 				}

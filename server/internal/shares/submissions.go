@@ -45,7 +45,7 @@ func (s *Service) downloadSubmission(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, asError(err))
 		return
 	}
-	driver, _, ae := s.storageReg.DriverForPolicy(ctx, policy)
+	driver, ae := domain.DriverForIO(ctx, s.storageReg, policy)
 	if ae != nil {
 		httpwrap.WriteError(w, r, ae)
 		return

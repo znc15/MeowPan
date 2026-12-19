@@ -49,7 +49,7 @@ func (s *Service) appObject(ctx context.Context, uid, id string) (*appObject, *d
 	if ae != nil {
 		return nil, ae
 	}
-	d, _, ae := s.storageReg.DriverForPolicy(ctx, policy)
+	d, ae := domain.DriverForIO(ctx, s.storageReg, policy)
 	if ae != nil {
 		return nil, ae
 	}

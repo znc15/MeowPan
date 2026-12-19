@@ -263,7 +263,7 @@ func (s *Service) downloadVersion(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, ae)
 		return
 	}
-	d, _, ae := s.storageReg.DriverForPolicy(r.Context(), v.policy)
+	d, ae := domain.DriverForIO(r.Context(), s.storageReg, v.policy)
 	if ae != nil {
 		httpwrap.WriteError(w, r, ae)
 		return
