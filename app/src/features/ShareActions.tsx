@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { Upload, Share2 } from 'lucide-react';
-import { requestData, requestRaw, type NodeDTO } from '../lib/api';
-import { useAction } from '../lib/resources';
+import { ApiError, requestData, requestRaw, type NodeDTO } from '../lib/api';
+import { formatError } from '../lib/i18n/errors';
 import { useApp } from '../lib/store';
 import { CopyValue, Notice } from '../components/ui/Common';
 import { OfficeButton } from './FileApps';
@@ -9,6 +9,17 @@ import { OfficeButton } from './FileApps';
 export type SharedNode = NodeDTO & { actions?: string[] };
 export const can = (node: SharedNode | undefined, action: string) =>
   node?.actions?.includes(action) === true;
+
+const actionErrors: Record<string, string> = {
+  名称无效: 'Enter a valid name.',
+  文件名无效: 'Choose a file with a valid name.',
+  超过单文件大小上限: 'This file exceeds the upload limit.',
+  待审核文件已满: 'The review queue is full. Try again later.',
+  目录中有受保护的项目: 'This folder contains protected items.',
+  购买凭据已失效: 'Your purchase receipt has expired.',
+};
+
+type Mode = 'rename' | 'delete' | 'replace' | 'share' | '';
 
 export default function ShareActions({
   token,
@@ -22,8 +33,10 @@ export default function ShareActions({
   changed: (action: 'upload' | 'change' | 'delete') => void;
 }) {
   const { state, toast, refreshShares } = useApp();
-  const { run, error, busy } = useAction();
-  const [mode, select] = useState<'rename' | 'delete' | 'replace' | 'share' | ''>('');
+  const en = state.locale === 'en-US';
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>();
+  const [mode, setMode] = useState<Mode>('');
   const [name, setName] = useState(node.display_name);
   const [file, replace] = useState<File>();
   const [link, created] = useState('');
@@ -35,20 +48,70 @@ export default function ShareActions({
   const item = endpoint + '/nodes/' + encodeURIComponent(node.id) + query;
   const upload = folder ? can(node, 'create') : can(node, 'update');
   if (!upload && !can(node, 'update') && !can(node, 'delete') && !can(node, 'share')) return null;
+  const uploadLabel = folder ? (en ? 'Upload file' : '上传文件') : en ? 'Replace file' : '替换文件';
+  const confirmLabel = {
+    delete: en ? 'Delete' : '确认删除',
+    replace: en ? 'Replace' : '确认替换',
+    share: en ? 'Create link' : '生成链接',
+    rename: en ? 'Save' : '保存',
+  };
+  const linkReady = mode === 'share' && !!link;
 
-  function store(file: File) {
-    const params = new URLSearchParams(
-      folder ? { parent_id: node.id, name: file.name } : { node_id: node.id },
-    );
-    void run(async () => {
-      const result = await requestData<{ pending: boolean }>(
-        endpoint + '/content' + query + '&' + params,
-        { method: 'PUT', headers, rawBody: file },
-      );
-      toast(result.pending ? '已提交，等待审核' : folder ? '已上传' : '文件已替换');
-      if (!result.pending) changed(folder ? 'upload' : 'change');
-    }, '');
+  function select(next: Mode) {
+    setError(undefined);
+    setMode(next);
   }
+
+  function notify(zh: string, english: string, variant: 'info' | 'success' = 'info') {
+    toast(document.documentElement.lang === 'en-US' ? english : zh, variant);
+  }
+
+  async function submit(picked?: File) {
+    if (busy) return;
+    setBusy(true);
+    setError(undefined);
+    try {
+      if (picked) {
+        const params = new URLSearchParams(
+          folder ? { parent_id: node.id, name: picked.name } : { node_id: node.id },
+        );
+        const result = await requestData<{ pending: boolean }>(
+          endpoint + '/content' + query + '&' + params,
+          { method: 'PUT', headers, rawBody: picked },
+        );
+        if (result.pending) notify('已提交，等待审核', 'Submitted for review');
+        else {
+          if (folder) notify('已上传', 'File uploaded');
+          else notify('文件已替换', 'File replaced');
+          changed(folder ? 'upload' : 'change');
+        }
+      } else if (mode === 'rename') {
+        await requestRaw<void>(item, {
+          method: 'PATCH',
+          headers,
+          body: { display_name: name },
+        });
+        notify('已重命名', 'Renamed', 'success');
+        changed('change');
+      } else if (mode === 'delete') {
+        await requestRaw<void>(item, { method: 'DELETE', headers });
+        notify('已移入回收站', 'Moved to trash', 'success');
+        changed('delete');
+      } else if (mode === 'share' && !link) {
+        const data = await requestData<{ url: string }>(
+          endpoint + '/reshare' + query + '&node_id=' + encodeURIComponent(node.id),
+          { method: 'POST', headers },
+        );
+        created(new URL(data.url, location.origin).href);
+        void refreshShares();
+      }
+    } catch (err) {
+      setError(err);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div className="mp-stack">
       <input
@@ -59,7 +122,7 @@ export default function ShareActions({
           const picked = e.target.files?.[0];
           e.currentTarget.value = '';
           if (!picked) return;
-          if (folder) store(picked);
+          if (folder) void submit(picked);
           else {
             replace(picked);
             select('replace');
@@ -67,7 +130,7 @@ export default function ShareActions({
         }}
       />
       {!mode ? (
-        <div className="mp-row">
+        <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap max-sm:[&>button]:!min-h-11 max-sm:[&>button]:!whitespace-normal max-sm:[&>button]:!px-2 [&>button:only-child]:col-span-full">
           {state.authenticated &&
             !folder &&
             can(node, 'read') &&
@@ -81,7 +144,7 @@ export default function ShareActions({
               onClick={() => input.current?.click()}
             >
               <Upload size={16} />
-              {busy ? '处理中…' : folder ? '上传文件' : '替换文件'}
+              {busy ? (en ? 'Working…' : '处理中…') : uploadLabel}
             </button>
           )}
           {can(node, 'update') && (
@@ -91,7 +154,7 @@ export default function ShareActions({
               disabled={busy}
               onClick={() => select('rename')}
             >
-              重命名
+              {en ? 'Rename' : '重命名'}
             </button>
           )}
           {can(node, 'share') && (
@@ -102,7 +165,7 @@ export default function ShareActions({
               onClick={() => select('share')}
             >
               <Share2 size={16} />
-              再分享
+              {en ? 'Reshare' : '再分享'}
             </button>
           )}
           {can(node, 'delete') && (
@@ -112,7 +175,7 @@ export default function ShareActions({
               disabled={busy}
               onClick={() => select('delete')}
             >
-              删除
+              {en ? 'Delete' : '删除'}
             </button>
           )}
         </div>
@@ -121,79 +184,62 @@ export default function ShareActions({
           className="mp-stack"
           onSubmit={(e) => {
             e.preventDefault();
-            if (mode === 'replace' && file) store(file);
-            if (mode === 'rename')
-              void run(
-                () =>
-                  requestRaw<void>(item, {
-                    method: 'PATCH',
-                    headers,
-                    body: { display_name: name },
-                  }),
-                '已重命名',
-                () => changed('change'),
-              );
-            if (mode === 'delete')
-              void run(
-                () => requestRaw<void>(item, { method: 'DELETE', headers }),
-                '已移入回收站',
-                () => changed('delete'),
-              );
-            if (mode === 'share' && !link)
-              void run(async () => {
-                const data = await requestData<{ url: string }>(
-                  endpoint + '/reshare' + query + '&node_id=' + encodeURIComponent(node.id),
-                  { method: 'POST', headers },
-                );
-                created(new URL(data.url, location.origin).href);
-                void refreshShares();
-              }, '');
+            void submit(mode === 'replace' ? file : undefined);
           }}
         >
           {mode === 'rename' && (
             <label className="mp-field">
-              新名称
+              {en ? 'New name' : '新名称'}
               <input value={name} required onChange={(e) => setName(e.target.value)} />
             </label>
           )}
           {mode === 'delete' && (
             <span>
-              将「{node.display_name}」{folder ? '及其内容' : ''}移入分享者的回收站？
+              {en
+                ? `Move “${node.display_name}”${folder ? ' and its contents' : ''} to the owner’s trash?`
+                : `将「${node.display_name}」${folder ? '及其内容' : ''}移入分享者的回收站？`}
             </span>
           )}
           {mode === 'replace' && (
             <span>
-              用「{file?.name}」替换「{node.display_name}」？
+              {en
+                ? `Replace “${node.display_name}” with “${file?.name}”?`
+                : `用「${file?.name}」替换「${node.display_name}」？`}
             </span>
           )}
           {mode === 'share' &&
             (link ? (
               <CopyValue text={link} />
             ) : (
-              <span>为「{node.display_name}」生成只读链接？</span>
+              <span>
+                {en
+                  ? `Create a read-only link for “${node.display_name}”?`
+                  : `为「${node.display_name}」生成只读链接？`}
+              </span>
             ))}
-          <div className="mp-end">
+          <div className="mp-end max-sm:[&>button]:!min-h-11">
             <button type="button" className="mp-text" disabled={busy} onClick={() => select('')}>
-              {mode === 'share' && link ? '完成' : '取消'}
+              {linkReady ? (en ? 'Done' : '完成') : en ? 'Cancel' : '取消'}
             </button>
-            {!(mode === 'share' && link) && (
+            {!linkReady && (
               <button
                 className={mode === 'delete' ? 'mp-danger' : 'mp-button'}
                 disabled={busy || (mode === 'rename' && !name.trim())}
               >
-                {mode === 'delete'
-                  ? '确认删除'
-                  : mode === 'replace'
-                    ? '确认替换'
-                    : mode === 'share'
-                      ? '生成链接'
-                      : '保存'}
+                {confirmLabel[mode]}
               </button>
             )}
           </div>
         </form>
       )}
-      <Notice error={error} />
+      {error != null && (
+        <Notice
+          error={
+            (en && error instanceof ApiError && actionErrors[error.message]) ||
+            formatError(state.locale, error)
+          }
+        />
+      )}
     </div>
   );
 }

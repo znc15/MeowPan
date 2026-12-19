@@ -3,19 +3,24 @@ import { LockKeyhole } from 'lucide-react';
 import { Readout } from '../components/ui/Common';
 import { ApiError, requestData } from '../lib/api';
 import type { Methods, Purchase } from '../lib/billingPayments';
-import { money, useResource } from '../lib/resources';
-import { PaymentPanel } from './CheckoutDialog';
+import { money } from '../lib/resources';
+import { useApp } from '../lib/store';
+import { PaymentPanel, useCheckoutResource } from './CheckoutDialog';
 
 type Access = Methods & { paid: boolean; order?: Purchase; price_cents: number };
 type Props = { token: string; priceCents: number; onPaid: () => void };
 
 export default function ShareCheckout({ token, priceCents, onPaid }: Props) {
+  const en = useApp().state.locale === 'en-US';
   const path = '/api/v1/public/shares/' + encodeURIComponent(token) + '/checkout';
   const load = useCallback(() => requestData<Access>(path), [path]);
-  const source = useResource(load);
+  const source = useCheckoutResource(load);
   const paid = source.data?.paid;
   const price = source.data?.price_cents ?? priceCents;
   const pending = source.data?.order;
+  const priceNotice = en
+    ? 'The price changed. Confirm the new amount.'
+    : '分享价格已更新，请确认金额';
   useEffect(() => {
     if (paid) onPaid();
   }, [paid, onPaid]);
@@ -24,24 +29,26 @@ export default function ShareCheckout({ token, priceCents, onPaid }: Props) {
       <div className="mp-split">
         <h2 className="mp-row">
           <LockKeyhole size={18} />
-          解锁分享
+          {en ? 'Unlock share' : '解锁分享'}
         </h2>
-        <strong>{money(pending?.amount_cents ?? price)}</strong>
+        <strong className="tabular-nums">{money(pending?.amount_cents ?? price)}</strong>
       </div>
       {pending && pending.amount_cents !== price && (
-        <span role="status">本单按原价结算，分享现价 {money(price)}</span>
-      )}
-      {!pending && !paid && price !== priceCents && (
-        <span role="status">分享价格已更新，请确认金额</span>
+        <span role="status">
+          {en
+            ? `This order keeps the original price. Current price: ${money(price)}.`
+            : `本单按原价结算，分享现价 ${money(price)}`}
+        </span>
       )}
       <Readout source={source}>
         {(data) =>
           data.paid ? (
-            <span>已解锁</span>
+            <span>{en ? 'Unlocked' : '已解锁'}</span>
           ) : (
             <PaymentPanel
               key={token}
               order={data.order}
+              priceNotice={price !== priceCents ? priceNotice : undefined}
               amount={data.order?.amount_cents ?? data.price_cents}
               methods={data}
               pay={async (payment_method) => {
