@@ -95,6 +95,16 @@
 - `GET /auth/me/version-usage` 分列历史用量与其中的回收站历史。`GET/PUT /files/{id}/version-policy` 控制单文件历史保留数量，默认 10，可设 0 至 100。版本下载和还原分别使用 `GET /files/{id}/versions/{version_id}/download`、`POST /files/{id}/versions/{version_id}/restore`。
 - `POST /files/compress` 和 `POST /files/extract` 生成后台任务。ZIP 处理上限为 2,000 项、512 MiB。启用在线 Office 时将 `MEOWPAN_WOPI_URL` 指向启用 WOPI 的 ONLYOFFICE 服务，并确保该服务能通过 HTTPS 回访本站 `/api/v1/wopi/files/`。
 
+## 分享合集
+
+不同目录里的文件和文件夹可共用一个只读链接。`POST /shares` 传 `{"node_ids":["id1","id2"],"collection_name":"项目交付"}`，可同时设置提取码、有效期、预览和下载。原单项分享仍传 `node_id`。合集选择 1 至 100 个不同的项目；选中文件夹后，服务端会去掉同批已被它包含的子项。成员列表按选择顺序排列，文件夹展示当前内容。
+
+- `GET /shares` 返回的合集有 `is_collection: true`、`item_count`，`node_id` 为虚拟根（分享 ID），`node_name` 为合集标题。`q` 可以匹配标题或直接成员名。普通分享继续使用原始文件 ID。
+- `GET /shares/{id}/collection` 返回本人有效合集的 `items`、`collection_name`、`auth_version`、`allow_preview` 和 `allow_download`。有父目录时，`parents` 提供所有者可见的来源路径。`PUT` 同路径，传上述名称、版本、两个权限开关和完整 `node_ids`。版本过期返回 412，先刷新再保存。成功后链接地址不变，原有解锁凭据失效。
+- 访客解锁后可从 `GET /public/shares/{token}` 的 `children` 读取顶层成员。`GET /public/shares/{token}/children?parent_id=…&page=1&limit=10&q=…` 仅搜索合集中当前目录，返回 `data.items,total,page,limit,total_pages`；省略 `page` 返回原直接子项数组。顶层重名自动编号，访客看不到原目录路径。
+- `/preview?node_id=…` 与 `/download?node_id=…` 相对同一访客路径，按实时授权返回单文件。`GET /public/shares/{token}/archive` 流式下载整个合集，成功计一次下载。预览请求从本版起不再计入下载次数，历史累计值保持原样。
+- 合集仅支持只读分发。协作授权和定价沿用单项或目录分享。源项目移入回收站时自动脱离合集，最后一个成员离开时链接撤销。还原直接成员不会重新加入合集。
+
 ## 分享、通知与举报
 
 - `POST /shares` 可传 `expires_at` 指定带时区的 RFC 3339 到期时间，或传 `expires_in_days` 指定天数（0 表示永久有效）。两项都省略时默认 7 天。

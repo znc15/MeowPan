@@ -54,6 +54,8 @@ Group 可写字段：`name, default_policy_id, policy_ids, balance_weights, bala
 - 存储健康：`last_probe` 为当前服务进程对该配置的最近检测记录，`checked_at` 是实际检测时间。批量检测覆盖筛选出的全部页已启用策略，最多并发 3 项。手动检测始终访问驱动，读 `healthy` 判断结果。修改配置、写入失败或服务重启后，列表可能暂时无记录。
 - 策略配置：`name, label, driver, endpoint, region, bucket, prefix, secret_ref, options, capabilities, allowed_mime_types, quota_total_bytes, max_file_size_bytes, enabled, is_default`。驱动表单使用 `GET /api/v1/storage/drivers`。保留密钥时省略对应键。切换默认策略会同步跟随旧默认值的内置组。`group_ids` 将策略设为所选组的默认值。组内授权使用 `PATCH /groups/{id}`，`policy_ids` 包含默认策略，`balance_weights` 按策略 ID 分配 0 至 10000 的权重，`balance_region` 可限定地域。写入优先采用手动选择，其次为可用的目录首选，最后按组内权重或组默认分配。`speed_limit_kbps` 为每个下载响应的速率上限。
 - 文件排序键为 `updated_at`、`size_bytes`、`display_name`、`created_at`，默认更新时间倒序。`parent_id` 为同一用户目录 ID 或 `root`。移入回收站时撤销子树分享和直链，当前文件与保留的历史版本继续占用账户配额；永久删除释放配额，零引用对象进入 `purge_objects` 任务。`cleanup_pending=true` 表示物理清理尚有待重试项。
+- 分享合集返回 `is_collection: true`、`item_count` 和合集标题。`node_id` 为分享 ID，`node_path` 为合集名称。分享和举报搜索支持合集名、直接成员名及成员数量。文件详情的 `share_count` 包括直接分享该文件的链接和将它作为直接成员的合集。
+- 合集可统一修改预览、下载和有效期。回收站移走直接成员时，链接仍可访问其余成员；最后一项移除时链接撤销，空合集恢复请求返回 409。
 - 分享状态为 `active / expired / revoked`。`revoked: false` 恢复授权，过期分享还需更新有效期。`expires_at` 传 `null` 或空字符串表示永久，省略保留原值。
 
 ## 设置、接入与运维

@@ -571,17 +571,23 @@ paths:
     post:
       operationId: createShare
       tags: [Shares]
-      summary: 创建只读分享链接（提取码仅创建时返回一次）
+      summary: 创建单项分享或跨目录分享合集
+      description: 传 node_id 分享单项；传 node_ids 创建只读合集，按选择顺序保留未被所选父目录覆盖的成员。提取码仅在创建或重置时返回。
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [node_id]
+              oneOf:
+                - required: [node_id]
+                  not: { required: [collection_name] }
+                - required: [node_ids]
               not: { required: [expires_in_days, expires_at] }
               properties:
                 node_id: { type: string }
+                node_ids: { $ref: '#/components/schemas/ShareMemberIds' }
+                collection_name: { type: string, maxLength: 80, default: 分享合集 }
                 password: { type: string, writeOnly: true }
                 auto_password: { type: boolean }
                 allow_preview: { type: boolean, default: true }
@@ -598,7 +604,9 @@ paths:
         '400':
           $ref: '#/components/responses/ErrorResponse'
         '201':
-          description: 新创建的分享记录
+          description: 新创建的分享记录。合集返回 is_collection=true、item_count、虚拟目录 node_id（与分享 ID 相同）和 node_name（合集名称）。
+        '404':
+          $ref: '#/components/responses/ErrorResponse'
         '403':
           $ref: '#/components/responses/ErrorResponse'
   /shares/{id}:
@@ -614,6 +622,52 @@ paths:
       responses:
         '204':
           description: 已撤销
+  /shares/{id}/collection:
+    parameters:
+      - { in: path, name: id, required: true, schema: { type: string } }
+    get:
+      operationId: getShareCollection
+      tags: [Shares]
+      summary: 获取本人有效合集的成员、来源路径和权限版本
+      responses:
+        '200':
+          description: 按选择顺序排列的成员，parents 为所有者可见的来源目录
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ShareCollection' }
+        '404':
+          $ref: '#/components/responses/ErrorResponse'
+    put:
+      operationId: updateShareCollection
+      tags: [Shares]
+      summary: 替换本人合集的成员、标题、预览和下载权限，保留原链接
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [auth_version, collection_name, node_ids, allow_preview, allow_download]
+              properties:
+                auth_version: { type: integer, minimum: 1 }
+                collection_name: { type: string, minLength: 1, maxLength: 80 }
+                node_ids: { $ref: '#/components/schemas/ShareMemberIds' }
+                allow_preview: { type: boolean }
+                allow_download: { type: boolean }
+      responses:
+        '200':
+          description: 新的成员和权限版本，受保护的链接需要重新输入提取码
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ShareCollection' }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/ErrorResponse'
+        '412':
+          $ref: '#/components/responses/ErrorResponse'
   /shares/{id}/reset-code:
     post:
       operationId: resetShareCode
@@ -677,10 +731,40 @@ paths:
           in: path
           required: true
           schema: { type: string }
+        - { in: query, name: parent_id, schema: { type: string }, description: 默认分享根目录 }
+        - {
+            in: query,
+            name: page,
+            schema: { type: integer, minimum: 1 },
+            description: 合集目录分页,
+          }
+        - {
+            in: query,
+            name: limit,
+            schema: { type: integer, minimum: 1, maximum: 100, default: 10 },
+          }
+        - { in: query, name: q, schema: { type: string }, description: 分页时匹配当前目录下的名称 }
       responses:
         '200':
-          description: 授权子树文件列表
+          description: 默认 data 为直接子项数组。合集指定 page 时改为含 items、total、page、limit、total_pages 的对象。
         '403':
+          $ref: '#/components/responses/ErrorResponse'
+  /public/shares/{token}/archive:
+    get:
+      operationId: downloadShareCollection
+      tags: [Shares]
+      summary: 按访问和下载权限打包整个分享合集
+      parameters:
+        - { in: path, name: token, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: ZIP 文件流，重名成员自动编号
+          content:
+            application/zip:
+              schema: { type: string, format: binary }
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '404':
           $ref: '#/components/responses/ErrorResponse'
   /public/shares/{token}/download:
     get:
@@ -692,6 +776,7 @@ paths:
           in: path
           required: true
           schema: { type: string }
+        - { in: query, name: node_id, description: 合集或目录内的文件 ID, schema: { type: string } }
       responses:
         '200':
           description: 文件流
@@ -705,6 +790,7 @@ paths:
           in: path
           required: true
           schema: { type: string }
+        - { in: query, name: node_id, description: 合集或目录内的文件 ID, schema: { type: string } }
       responses:
         '200':
           description: 沙箱预览内容
@@ -7594,6 +7680,33 @@ components:
             properties:
               value: { type: string }
               group_id: { type: string }
+    ShareMemberIds:
+      type: array
+      minItems: 1
+      maxItems: 100
+      uniqueItems: true
+      items: { type: string, minLength: 1 }
+    ShareCollection:
+      allOf:
+        - { $ref: '#/components/schemas/Envelope' }
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [collection_name, auth_version, allow_preview, allow_download, items]
+              properties:
+                collection_name: { type: string }
+                auth_version: { type: integer }
+                allow_preview: { type: boolean }
+                allow_download: { type: boolean }
+                items: { type: array, items: { $ref: '#/components/schemas/Node' } }
+                parents:
+                  type: object
+                  additionalProperties:
+                    type: object
+                    properties:
+                      name: { type: string }
+                      parent_id: { type: string }
     PublicAccess:
       allOf:
         - { $ref: '#/components/schemas/Envelope' }
@@ -7605,7 +7718,13 @@ components:
                 share_id: { type: string }
                 locked: { type: boolean }
                 auth_version: { type: integer }
-                actions: { type: array, items: { type: string } }
+                node_name: { type: string }
+                node_kind: { type: string }
+                allow_preview: { type: boolean }
+                allow_download: { type: boolean }
+                is_collection: { type: boolean }
+                item_count: { type: integer, minimum: 0 }
+                children: { type: array, items: { $ref: '#/components/schemas/Node' } }
                 node: { $ref: '#/components/schemas/Node' }
                 price_cents: { type: integer }
                 payment_required: { type: boolean }
@@ -8083,6 +8202,7 @@ components:
         kind: { type: string }
         file_type: { type: string }
         media_kind: { type: string }
+        actions: { type: array, description: 访客可用操作, items: { type: string } }
         version: { type: integer }
         policy_id: { type: string }
         policy_name: { type: string }
@@ -8827,6 +8947,8 @@ components:
         price_cents: { type: integer, minimum: 0 }
         derived: { type: boolean }
         rule_count: { type: integer }
+        is_collection: { type: boolean }
+        item_count: { type: integer, minimum: 0 }
         id: { type: string }
         node_id: { type: string }
         node_name: { type: string }
