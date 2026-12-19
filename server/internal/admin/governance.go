@@ -18,8 +18,11 @@ import (
 func (s *Service) registerGovernance(mux *http.ServeMux, secure func(http.HandlerFunc) http.Handler) {
 	mux.Handle("POST /api/v1/public/reports", httpwrap.RequireOrigin(s.cfg.AllowedOrigins)(respond(201, s.fileReport)))
 	mux.Handle("GET /api/v1/public/reports/{id}", respond(200, s.reportStatus))
+	mux.Handle("GET /api/v1/reports", s.authSvc.RequireAuth(respond(200, s.ownerReports)))
+	mux.Handle("POST /api/v1/reports/{id}/appeal", s.authSvc.RequireAuth(s.authSvc.RequireCSRF(respond(201, s.submitAppeal))))
 	mux.Handle("GET /api/v1/admin/reports", secure(respond(200, s.listReports)))
 	mux.Handle("PATCH /api/v1/admin/reports/{id}", secure(respond(200, s.reviewReport)))
+	mux.Handle("PATCH /api/v1/admin/reports/{id}/appeal", secure(respond(200, s.reviewAppeal)))
 	mux.Handle("GET /api/v1/admin/audit-archives", secure(respond(200, s.listArchives)))
 	mux.Handle("POST /api/v1/admin/audit-archives", secure(respond(201, s.archiveAudit)))
 	mux.Handle("GET /api/v1/admin/audit-archives/{id}", secure(s.exportArchive))
@@ -54,19 +57,21 @@ func (s *Service) markAnnouncement(r *http.Request) (any, error) {
 }
 
 type abuseReport struct {
-	ID          string  `json:"id"`
-	Target      string  `json:"target"`
-	Share       string  `json:"share_id"`
-	Owner       string  `json:"owner_id"`
-	OwnerName   string  `json:"owner_name"`
-	File        string  `json:"file_name"`
-	Reason      string  `json:"reason"`
-	Description string  `json:"description"`
-	Status      string  `json:"status"`
-	Resolution  string  `json:"resolution"`
-	Reviewer    string  `json:"reviewer_id"`
-	Created     string  `json:"created_at"`
-	Reviewed    *string `json:"reviewed_at"`
+	ID           string        `json:"id"`
+	Target       string        `json:"target"`
+	Share        string        `json:"share_id"`
+	Owner        string        `json:"owner_id"`
+	OwnerName    string        `json:"owner_name"`
+	File         string        `json:"file_name"`
+	Reason       string        `json:"reason"`
+	Description  string        `json:"description"`
+	Status       string        `json:"status"`
+	Resolution   string        `json:"resolution"`
+	OwnerMessage string        `json:"owner_message"`
+	Appeal       *reportAppeal `json:"appeal"`
+	Reviewer     string        `json:"reviewer_id"`
+	Created      string        `json:"created_at"`
+	Reviewed     *string       `json:"reviewed_at"`
 }
 
 func (s *Service) fileReport(r *http.Request) (any, error) {
@@ -125,18 +130,33 @@ func (s *Service) listReports(r *http.Request) (any, error) {
 	f.equal("status", q.Get("status"))
 	f.equal("target", q.Get("target"))
 	f.search(q.Get("q"), "id", "share_id", "owner_id", "owner_name", "file_name")
+	order := "created_at"
+	if status := q.Get("appeal_status"); status != "" {
+		f.equal("appeal_status", status)
+		order = "appeal_created_at"
+	}
 	return paginate(r.Context(), s.db, r, `SELECT a.id,a.target,a.share_id,a.owner_id,COALESCE(u.name,'') AS owner_name,
-        COALESCE(n.display_name,'') AS file_name,a.reason,a.description,a.status,a.resolution,a.reviewer_id,a.created_at,a.reviewed_at
-        FROM abuse_reports a LEFT JOIN users u ON a.owner_id=u.id LEFT JOIN shares s ON a.share_id=s.id LEFT JOIN nodes n ON n.id=s.node_id`, f, "created_at", nil,
+        COALESCE(n.display_name,'') AS file_name,a.reason,a.description,a.status,a.resolution,a.reviewer_id,a.created_at,a.reviewed_at,
+        a.owner_message,COALESCE(p.reviewer_id,'') AS appeal_reviewer_id,`+appealColumns+`
+        FROM abuse_reports a LEFT JOIN users u ON a.owner_id=u.id LEFT JOIN shares s ON a.share_id=s.id LEFT JOIN nodes n ON n.id=s.node_id
+        LEFT JOIN report_appeals p ON p.report_id=a.id`, f, order, nil,
 		func(row scanner) (abuseReport, error) {
 			var v abuseReport
-			err := row.Scan(&v.ID, &v.Target, &v.Share, &v.Owner, &v.OwnerName, &v.File, &v.Reason, &v.Description, &v.Status, &v.Resolution, &v.Reviewer, &v.Created, &v.Reviewed)
+			var reviewer string
+			var err error
+			v.Appeal, err = scanAppeal(row, &v.ID, &v.Target, &v.Share, &v.Owner, &v.OwnerName, &v.File, &v.Reason, &v.Description, &v.Status, &v.Resolution, &v.Reviewer, &v.Created, &v.Reviewed, &v.OwnerMessage, &reviewer)
+			if v.Appeal != nil {
+				v.Appeal.Reviewer = reviewer
+			}
 			return v, err
 		})
 }
 
 func (s *Service) reviewReport(r *http.Request) (any, error) {
-	var in struct{ Status, Resolution string }
+	var in struct {
+		Status, Resolution string
+		OwnerMessage       string `json:"owner_message"`
+	}
 	if e := httpwrap.DecodeJSON(r, &in); e != nil {
 		return nil, e
 	}
@@ -149,18 +169,29 @@ func (s *Service) reviewReport(r *http.Request) (any, error) {
 	if n := utf8.RuneCountInString(in.Resolution); n == 0 || n > 1000 {
 		return nil, invalid("resolution", "请填写 1 至 1000 字处理意见")
 	}
+	in.OwnerMessage = strings.TrimSpace(in.OwnerMessage)
+	if in.Status == "dismissed" {
+		in.OwnerMessage = ""
+	} else if utf8.RuneCountInString(in.OwnerMessage) > 1000 {
+		return nil, invalid("owner_message", "给分享者的结论请控制在 1000 字以内")
+	}
 	ctx, id := r.Context(), r.PathValue("id")
 	err := s.mutate(r, "report."+in.Status, "report", id, func(tx *db.Tx) error {
 		now := domain.NowUTC()
-		if e := db.Changed(tx.Exec(ctx, `UPDATE abuse_reports SET status=?,resolution=?,reviewer_id=?,reviewed_at=? WHERE id=? AND status='pending'`,
-			in.Status, in.Resolution, domain.PrincipalFromContext(ctx).UserID, now, id)); e != nil {
+		if e := db.Changed(tx.Exec(ctx, `UPDATE abuse_reports SET status=?,resolution=?,owner_message=?,reviewer_id=?,reviewed_at=? WHERE id=? AND status='pending'`,
+			in.Status, in.Resolution, in.OwnerMessage, domain.PrincipalFromContext(ctx).UserID, now, id)); e != nil {
 			return e
 		}
-		if in.Status == "revoked" {
-			return db.Changed(tx.Exec(ctx, `UPDATE shares SET revoked_at=?,updated_at=?,auth_version=auth_version+1
-                WHERE id=(SELECT share_id FROM abuse_reports WHERE id=?) AND revoked_at IS NULL`, now, now, id))
+		if in.Status == "dismissed" {
+			return nil
 		}
-		return nil
+		if in.Status == "revoked" {
+			if err := db.Changed(tx.Exec(ctx, `UPDATE shares SET revoked_at=?,updated_at=?,auth_version=auth_version+1
+                WHERE id=(SELECT share_id FROM abuse_reports WHERE id=?) AND revoked_at IS NULL`, now, now, id)); err != nil {
+				return err
+			}
+		}
+		return notifyReportOwner(ctx, tx, id, "report.reviewed", in.Status, now)
 	})
 	return map[string]string{"id": id, "status": in.Status}, err
 }
