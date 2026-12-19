@@ -668,19 +668,94 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
         '412':
           $ref: '#/components/responses/ErrorResponse'
+  /shares/{id}/expiry:
+    patch:
+      operationId: updateShareExpiry
+      tags: [Shares]
+      summary: 修改本人分享链接的有效期或续期
+      description: 保留原链接和提取码。仅可续期未撤销且来源有效的分享。缩短期限时同步限制已有再分享，延长期限时不自动延长再分享。
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [current_expires_at]
+              oneOf:
+                - required: [expires_at]
+                - required: [expires_in_days]
+              properties:
+                current_expires_at:
+                  type: [string, 'null']
+                  format: date-time
+                  description: 列表中读取的到期时间，永久链接传 null。与当前值不符时返回 412。
+                expires_in_days:
+                  { type: integer, minimum: 0, description: 从现在起计算的天数，0 表示永久 }
+                expires_at: { type: string, format: date-time, description: 晚于当前时间，须含时区 }
+      responses:
+        '200':
+          description: 更新后的到期时间
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        required: [expires_at]
+                        properties:
+                          expires_at: { type: [string, 'null'], format: date-time }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/ErrorResponse'
+        '412':
+          $ref: '#/components/responses/ErrorResponse'
   /shares/{id}/reset-code:
     post:
       operationId: resetShareCode
       tags: [Shares]
-      summary: 重置提取码并仅本次返回新提取码
+      summary: 为有效链接添加或重置提取码，旧提取码和解锁凭据立即失效
       parameters:
         - name: id
           in: path
           required: true
           schema: { type: string }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                password:
+                  type: string
+                  writeOnly: true
+                  description: 自定义提取码为 4 至 32 个字符，留空或省略由服务器生成。
       responses:
         '200':
-          description: 新提取码
+          description: 仅本次返回新提取码
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        required: [id, extract_code, has_password]
+                        properties:
+                          id: { type: string }
+                          extract_code: { type: string, readOnly: true }
+                          has_password: { const: true }
+        default:
+          $ref: '#/components/responses/ErrorResponse'
   /public/shares/{token}:
     get:
       operationId: getPublicShare
@@ -748,6 +823,56 @@ paths:
         '200':
           description: 默认 data 为直接子项数组。合集指定 page 时改为含 items、total、page、limit、total_pages 的对象。
         '403':
+          $ref: '#/components/responses/ErrorResponse'
+  /public/shares/{token}/save:
+    post:
+      operationId: savePublicShare
+      tags: [Shares]
+      summary: 将获准下载的文件、文件夹或整个合集保存到当前账户
+      description: >
+        请求需要登录和当前分享的解锁、购买凭据。目录须可列出，所有内容须可下载。
+        整个合集传虚拟根节点，保存为同名文件夹；重名保留两份。
+        使用接收者的存储策略和配额。发布前重新校验授权与全部源文件，失败整批回滚。
+      parameters:
+        - { in: path, name: token, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [node_id, parent_id, version, auth_version]
+              properties:
+                node_id: { type: string, minLength: 1, description: 访客页节点 ID }
+                parent_id: { type: string, minLength: 1, description: 接收人的目标目录 ID 或 root }
+                version: { type: integer, minimum: 1, description: 选中节点的版本 }
+                auth_version: { type: integer, minimum: 1, description: 当前分享授权版本 }
+      responses:
+        '201':
+          description: 已保存的副本根节点
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Node' }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ErrorResponse'
+        '412':
+          $ref: '#/components/responses/ErrorResponse'
+        '423':
+          $ref: '#/components/responses/ErrorResponse'
+        '503':
           $ref: '#/components/responses/ErrorResponse'
   /public/shares/{token}/archive:
     get:

@@ -105,9 +105,27 @@
 - `/preview?node_id=…` 与 `/download?node_id=…` 相对同一访客路径，按实时授权返回单文件。`GET /public/shares/{token}/archive` 流式下载整个合集，成功计一次下载。预览请求从本版起不再计入下载次数，历史累计值保持原样。
 - 合集仅支持只读分发。协作授权和定价沿用单项或目录分享。源项目移入回收站时自动脱离合集，最后一个成员离开时链接撤销。还原直接成员不会重新加入合集。
 
+## 转存到我的网盘
+
+登录并完成分享所需的提取码或付费验证后，从访客页取 `auth_version`，从选中节点取 `id` 和 `version`。用接收人自己的目录 ID 指定位置，例如将整个合集保存到根目录：
+
+```http
+POST /api/v1/public/shares/{token}/save
+Content-Type: application/json
+X-CSRF-Token: {csrf_token}
+
+{"node_id":"shr-example","version":2,"auth_version":2,"parent_id":"root"}
+```
+
+单个文件、普通文件夹或合集内的项目使用实际节点 ID。目录需可列出，所有项目需可下载。成功返回 201，`data` 是新副本的根节点。按 `data.parent_id` 和 `data.id` 定位新文件；重名时以返回的 `display_name` 为准。转存记录 `share.save`，下载计数保持不变。
+
+服务端根据接收人目录和用户组选择目标存储，按当前文件版本总字节数预留配额。传输结束时再次校验整棵目录的内容与授权，整批提交或回滚。分享授权、内容发生变化时先重新加载；配额不足时使用 `QUOTA_EXCEEDED` 的 `params.required_bytes`（若提供）显示差额。再点一次保存会创建另一份副本。
+
 ## 分享、通知与举报
 
 - `POST /shares` 可传 `expires_at` 指定带时区的 RFC 3339 到期时间，或传 `expires_in_days` 指定天数（0 表示永久有效）。两项都省略时默认 7 天。
+- `PATCH /shares/{id}/expiry` 修改有效期或续期。例如将永久链接改为 14 天，传 `{"current_expires_at":null,"expires_in_days":14}`。已有到期时间时将列表中的 `expires_at` 原值传入 `current_expires_at`。新期限也可使用 `expires_at`。412 时重新读取再编辑。缩短原链接期限会同步缩短超出期限的再分享，续期时再分享保留自己的到期时间。
+- `POST /shares/{id}/reset-code` 为有效链接添加或替换提取码。提交 `{}` 自动生成，或传 `password`（4 至 32 个字符）。保存响应中的 `extract_code`，旧码及旧解锁凭据随即失效。
 - `GET/PUT /shares/{id}/access` 读取或更新 `auth_version,public_read,price_cents,rules`。`GET /shares/incoming` 返回授权项目和组默认分享；`/share-submissions` 供所有者检查及处理匿名投稿。目录直链以 `/d/{token}/` 为前缀，按路径段编码，默认 7 天有效。
 - 全站登录提示使用 `GET /announcement`，确认后 `POST /announcement/read` 传回该次 `revision`。收件箱及订阅、邮件验证和 Webhook 配置使用 `/notifications` 下的接口。
 - 通知中心使用 `GET /notifications/unread?announcements=1`。`unread` 仍为收件箱未读数；`announcements` 单独返回未读数、优先级最高的未读弹窗和 `next_change_at`。客户端以 `server_time` 为基准，在下次生效或到期时刷新。
