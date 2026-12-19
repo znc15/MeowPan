@@ -112,18 +112,7 @@ export function getBreadcrumbPath(state: AppState): Array<{ id: string; name: st
   return chain;
 }
 
-export function getFilteredShares(state: AppState) {
-  return state.shares.filter((s) => {
-    const isPrivate = Boolean(s.hasPassword || s.password);
-    return state.shareFilter === 'all'
-      ? true
-      : state.shareFilter === 'private'
-        ? isPrivate
-        : !isPrivate;
-  });
-}
-
-export function getCountLabel(state: AppState): string {
+export function getCountLabel(state: AppState, collectionTotal?: number): string {
   const en = state.locale === 'en-US';
   const count = (n: number, unit: string, noun: string) =>
     en ? `${n.toLocaleString(state.locale)} ${noun}${n === 1 ? '' : 's'}` : `共 ${n} ${unit}`;
@@ -145,18 +134,11 @@ export function getCountLabel(state: AppState): string {
       return count(n, '项', 'item');
     }
     case 'shares':
-      if (state.shareCount === null || state.sharesError) return '';
-      return count(
-        state.shareFilter === 'all' ? state.shareCount : getFilteredShares(state).length,
-        '条分享',
-        'share',
-      );
+      return collectionTotal === undefined ? '' : count(collectionTotal, '条分享', 'share');
     case 'tasks':
       return count(state.jobCounts.all, '个任务', 'task');
     case 'trash':
-      return state.trashCount === null || state.trashError
-        ? ''
-        : count(state.trashCount, '项', 'item');
+      return collectionTotal === undefined ? '' : count(collectionTotal, '项', 'item');
     case 'settings':
       if (state.settingsTab !== 'policies') return '';
       return messages[state.locale].availablePolicies(

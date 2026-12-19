@@ -1,16 +1,18 @@
-import { useEffect, useState, type CSSProperties } from 'react';
+import { useEffect, useState } from 'react';
 import ShareAccess from '../features/ShareAccess';
 import ShareExpiry from '../features/ShareExpiry';
 import { SharedInbox, SubmissionInbox } from '../features/SharedInbox';
 import { CollectionError, Popup, Tabs } from '../components/ui/Common';
 import { Icon } from '../components/ui/Icon';
-import Pagination, { usePagination } from '../components/ui/Pagination';
+import Pagination from '../components/ui/Pagination';
+import CollectionSearch from '../components/ui/CollectionSearch';
+import Select from '../components/ui/Select';
 import Spinner from '../components/ui/Spinner';
 import { api, formatApiErrorMessage } from '../lib/api';
 import { formatBytes, getFileMeta } from '../lib/format';
-import { getFilteredShares } from '../lib/select';
-import { useApp } from '../lib/store';
-import type { Share } from '../lib/types';
+import { mapShareDTO, useApp, type AppState } from '../lib/store';
+import type { MenuItem, Share } from '../lib/types';
+import './shares-page.css';
 
 function copyFallback(text: string): boolean {
   const ta = document.createElement('textarea');
@@ -31,7 +33,8 @@ function copyFallback(text: string): boolean {
 }
 
 function ResetCodeDialog({ share }: { share: Share }) {
-  const { toast, closeModal, refreshShares } = useApp();
+  const { state, toast, closeModal, refreshShares } = useApp();
+  const en = state.locale === 'en-US';
   const [phase, setPhase] = useState<'confirm' | 'loading' | 'result'>('confirm');
   const [code, setCode] = useState('');
   const [error, setError] = useState('');
@@ -52,11 +55,13 @@ function ResetCodeDialog({ share }: { share: Share }) {
 
   const copyCode = () => {
     const fallback = () => {
-      if (copyFallback(code)) toast('已复制提取码');
-      else toast('复制失败，请手动选择输入框中的提取码', 'error');
+      if (copyFallback(code)) toast(en ? 'Code copied' : '已复制提取码');
+      else toast(en ? 'Select and copy the code manually' : '请手动选择并复制提取码', 'error');
     };
     if (navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(code).then(() => toast('已复制提取码'), fallback);
+      void navigator.clipboard
+        .writeText(code)
+        .then(() => toast(en ? 'Code copied' : '已复制提取码'), fallback);
     } else {
       fallback();
     }
@@ -66,11 +71,17 @@ function ResetCodeDialog({ share }: { share: Share }) {
     <>
       <div className="flex items-center justify-between px-6 pt-5 pb-2">
         <h2 className="text-[15px] font-semibold md-text">
-          {phase === 'result' ? '新提取码' : '重置提取码'}
+          {phase === 'result'
+            ? en
+              ? 'New access code'
+              : '新提取码'
+            : en
+              ? 'Reset code'
+              : '重置提取码'}
         </h2>
         <button
           type="button"
-          aria-label="关闭"
+          aria-label={en ? 'Close' : '关闭'}
           onClick={closeModal}
           className="md-btn-text flex h-8 w-8 items-center justify-center rounded-[8px]"
         >
@@ -81,11 +92,13 @@ function ResetCodeDialog({ share }: { share: Share }) {
         <div className="space-y-4 px-6 pb-6 pt-2 text-[15px]">
           <div className="mp-status-info flex items-center gap-2.5 rounded-[12px] px-3.5 py-3 text-[12px]">
             <Icon name="key-round" className="h-4 w-4 shrink-0" />
-            <span>提取码仅显示一次，请立即保存。</span>
+            <span>
+              {en ? 'Save this code now. It is shown only once.' : '提取码仅显示一次，请立即保存。'}
+            </span>
           </div>
           <div>
             <label htmlFor="reset-code-value" className="mb-1.5 block text-[12px] md-text-variant">
-              提取码
+              {en ? 'Access code' : '提取码'}
             </label>
             <input
               id="reset-code-value"
@@ -101,14 +114,14 @@ function ResetCodeDialog({ share }: { share: Share }) {
               onClick={copyCode}
               className="md-btn-tonal md-ripple rounded-[10px] px-4 py-2 text-[12px] font-semibold"
             >
-              复制提取码
+              {en ? 'Copy code' : '复制提取码'}
             </button>
             <button
               type="button"
               onClick={closeModal}
               className="md-btn-filled md-ripple rounded-[10px] px-4 py-2 text-[12px] font-semibold"
             >
-              我已保存
+              {en ? 'Saved' : '我已保存'}
             </button>
           </div>
         </div>
@@ -116,7 +129,9 @@ function ResetCodeDialog({ share }: { share: Share }) {
         <div className="space-y-4 px-6 pb-6 pt-2 text-[15px]">
           <div className="md-container rounded-[12px] px-3.5 py-3">
             <div className="truncate font-semibold md-text">{share.fileName}</div>
-            <div className="mt-0.5 text-[12px] md-text-variant">旧提取码将立即失效</div>
+            <div className="mt-0.5 text-[12px] md-text-variant">
+              {en ? 'The previous code will expire immediately.' : '旧提取码将立即失效'}
+            </div>
           </div>
           {error ? (
             <div className="mp-status-error flex items-start gap-2 rounded-[12px] px-3.5 py-2.5 text-[12px]">
@@ -131,7 +146,7 @@ function ResetCodeDialog({ share }: { share: Share }) {
               disabled={phase === 'loading'}
               className="md-btn-text md-ripple rounded-[10px] px-4 py-2 text-[12px] font-semibold disabled:opacity-50"
             >
-              取消
+              {en ? 'Cancel' : '取消'}
             </button>
             <button
               type="button"
@@ -139,7 +154,13 @@ function ResetCodeDialog({ share }: { share: Share }) {
               disabled={phase === 'loading'}
               className="md-btn-filled md-ripple rounded-[10px] px-4 py-2 text-[12px] font-semibold disabled:opacity-50"
             >
-              {phase === 'loading' ? '重置中...' : '确认重置'}
+              {phase === 'loading'
+                ? en
+                  ? 'Resetting…'
+                  : '重置中…'
+                : en
+                  ? 'Reset code'
+                  : '确认重置'}
             </button>
           </div>
         </div>
@@ -149,7 +170,8 @@ function ResetCodeDialog({ share }: { share: Share }) {
 }
 
 function RevokeDialog({ share }: { share: Share }) {
-  const { toast, closeModal, refreshShares } = useApp();
+  const { state, toast, closeModal, refreshShares } = useApp();
+  const en = state.locale === 'en-US';
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -162,7 +184,7 @@ function RevokeDialog({ share }: { share: Share }) {
       await refreshShares();
       closed = true;
       closeModal();
-      toast('已撤销分享');
+      toast(en ? 'Link revoked' : '已撤销分享');
     } catch (err) {
       setError(formatApiErrorMessage(err));
     } finally {
@@ -173,10 +195,10 @@ function RevokeDialog({ share }: { share: Share }) {
   return (
     <>
       <div className="flex items-center justify-between px-6 pt-5 pb-2">
-        <h2 className="text-[15px] font-semibold md-text">撤销分享</h2>
+        <h2 className="text-[15px] font-semibold md-text">{en ? 'Revoke link' : '撤销分享'}</h2>
         <button
           type="button"
-          aria-label="关闭"
+          aria-label={en ? 'Close' : '关闭'}
           onClick={closeModal}
           className="md-btn-text flex h-8 w-8 items-center justify-center rounded-[8px]"
         >
@@ -186,7 +208,11 @@ function RevokeDialog({ share }: { share: Share }) {
       <div className="space-y-4 px-6 pb-6 pt-2 text-[15px]">
         <div className="md-container rounded-[12px] px-3.5 py-3">
           <div className="truncate font-semibold md-text">{share.fileName}</div>
-          <div className="mt-0.5 text-[12px] md-text-variant">撤销后新访客访问与下载立即失效</div>
+          <div className="mt-0.5 text-[12px] md-text-variant">
+            {en
+              ? 'Visitors will lose access to the link and downloads.'
+              : '撤销后新访客访问与下载立即失效'}
+          </div>
         </div>
         {error ? (
           <div className="mp-status-error flex items-start gap-2 rounded-[12px] px-3.5 py-2.5 text-[12px]">
@@ -201,7 +227,7 @@ function RevokeDialog({ share }: { share: Share }) {
             disabled={busy}
             className="md-btn-text md-ripple rounded-[10px] px-4 py-2 text-[12px] font-semibold disabled:opacity-50"
           >
-            取消
+            {en ? 'Cancel' : '取消'}
           </button>
           <button
             type="button"
@@ -210,7 +236,7 @@ function RevokeDialog({ share }: { share: Share }) {
             className="md-ripple rounded-[10px] px-4 py-2 text-[12px] font-semibold text-white disabled:opacity-50"
             style={{ backgroundColor: 'var(--rx-red-9)' }}
           >
-            {busy ? '撤销中...' : '确认撤销'}
+            {busy ? (en ? 'Revoking…' : '撤销中…') : en ? 'Revoke' : '确认撤销'}
           </button>
         </div>
       </div>
@@ -229,51 +255,35 @@ export default function SharesPage() {
     openOverlay,
     navigatePath,
     goNav,
+    shareList,
+    openMenu,
     refreshShares,
   } = useApp();
-  const animCls = state.animateEntrance ? 'md-stagger' : '';
   const en = state.locale === 'en-US';
-  const [loadedUser, setLoadedUser] = useState<string>();
-
-  useEffect(() => {
-    let active = true;
-    void refreshShares().then(() => {
-      if (active) setLoadedUser(state.user.id);
-    });
-    return () => {
-      active = false;
-    };
-  }, [refreshShares, state.user.id]);
-
-  const [tab, setTab] = useState<'mine' | 'incoming' | 'pending'>('mine');
+  const tab = state.shareTab;
+  const list = shareList.data;
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const timer = window.setTimeout(() => setNow(Date.now()), 60_000 - (Date.now() % 60_000));
     return () => window.clearTimeout(timer);
   }, [now]);
-  const shares = state.shares;
-  const list = usePagination(
-    getFilteredShares(state),
-    10,
-    `${state.user.id}:${tab}:${state.shareFilter}`,
-  );
+  useEffect(() => {
+    if (list?.next_expiry && Date.parse(list.next_expiry) <= now) void refreshShares();
+  }, [list?.next_expiry, now, refreshShares]);
   useEffect(() => {
     if (tab === 'mine') document.getElementById('content-scroll')?.scrollTo(0, 0);
-  }, [tab, list.page, state.shareFilter]);
-  const activeCount = shares.filter(
-    (s) => !s.revokedAt && (!s.expiresAt || Date.parse(s.expiresAt) > now),
-  ).length;
-  const totalViews = shares.reduce((sum, s) => sum + (s.views || 0), 0);
-  const totalDownloads = shares.reduce((sum, s) => sum + (s.downloads || 0), 0);
+  }, [tab, list?.page, state.shareFilter, state.shareStatus]);
 
   const openManualCopyModal = (url: string) => {
     openModal(
       <div>
         <div className="flex items-center justify-between px-6 pt-5 pb-2">
-          <h2 className="text-[15px] font-semibold md-text">手动复制链接</h2>
+          <h2 className="text-[15px] font-semibold md-text">
+            {en ? 'Copy link manually' : '手动复制链接'}
+          </h2>
           <button
             type="button"
-            aria-label="关闭"
+            aria-label={en ? 'Close' : '关闭'}
             onClick={closeModal}
             className="md-btn-text flex h-8 w-8 items-center justify-center rounded-[8px]"
           >
@@ -284,7 +294,7 @@ export default function SharesPage() {
           <input
             readOnly
             value={url}
-            aria-label="分享链接"
+            aria-label={en ? 'Share link' : '分享链接'}
             onFocus={(e) => e.currentTarget.select()}
             className="md-sheet mp-hairline md-text w-full rounded-[10px] px-3 py-2.5 font-mono text-[12px]"
           />
@@ -294,7 +304,7 @@ export default function SharesPage() {
               onClick={closeModal}
               className="md-btn-filled md-ripple rounded-[10px] px-4 py-2 text-[12px] font-semibold"
             >
-              关闭
+              {en ? 'Close' : '关闭'}
             </button>
           </div>
         </div>
@@ -307,7 +317,7 @@ export default function SharesPage() {
       if (copyFallback(text)) {
         toast(okMessage);
       } else {
-        toast('复制失败，请手动复制', 'error');
+        toast(en ? 'Copy the link manually' : '请手动复制链接', 'error');
         onManual?.();
       }
     };
@@ -318,6 +328,49 @@ export default function SharesPage() {
     }
   };
 
+  const manage = (trigger: HTMLButtonElement, share: Share, expired: boolean) => {
+    const items: MenuItem[] = [];
+    if (!expired) {
+      const title = en ? 'Access and pricing' : '权限与定价';
+      items.push({
+        label: title,
+        icon: 'shield',
+        onClick: () =>
+          openModal(
+            <Popup title={title}>
+              <ShareAccess
+                id={share.id}
+                url={share.url}
+                root={{
+                  id: share.fileId,
+                  display_name: share.fileName,
+                  kind: share.nodeKind ?? 'file',
+                }}
+                done={() => {
+                  closeModal();
+                  void refreshShares();
+                }}
+              />
+            </Popup>,
+          ),
+      });
+      if (share.hasPassword) {
+        items.push({
+          label: en ? 'Reset code' : '重置提取码',
+          icon: 'key-round',
+          onClick: () => openModal(<ResetCodeDialog share={share} />),
+        });
+      }
+    }
+    items.push({
+      label: en ? 'Revoke link' : '撤销分享',
+      icon: 'unlink',
+      danger: true,
+      onClick: () => openModal(<RevokeDialog share={share} />),
+    });
+    const rect = trigger.getBoundingClientRect();
+    openMenu(rect.right - 208, rect.bottom + 4, items);
+  };
   const openPreview = (share: Share) => {
     const token = share.token || share.url.split('/s/')[1]?.split('?')[0] || '';
     patch({ guestShareToken: token || null, activeShareOverlayId: share.id });
@@ -335,235 +388,218 @@ export default function SharesPage() {
               : { mine: '我创建的', incoming: '与我共享', pending: '投稿审核' }
           }
           current={tab}
-          onChange={setTab}
+          onChange={(next) => set('shareTab', next)}
         />
       </div>
       {tab === 'incoming' ? (
         <SharedInbox key={state.user.id} />
       ) : tab === 'pending' ? (
         <SubmissionInbox key={state.user.id} />
-      ) : loadedUser !== state.user.id ? (
-        <Spinner />
-      ) : state.sharesError ? (
-        <CollectionError error={state.sharesError} retry={refreshShares} />
       ) : (
         <>
-          <div className="mb-5 grid grid-cols-3 gap-3">
-            <div className="md-container rounded-[16px] p-4">
-              <div className="text-[12px] font-medium md-text-variant">
-                {en ? 'Active links' : '有效分享'}
-              </div>
-              <div className="tabular-nums mt-1 text-[20px] font-semibold md-text">
-                {activeCount}
-              </div>
-            </div>
-            <div className="md-container rounded-[16px] p-4">
-              <div className="text-[12px] font-medium md-text-variant">
-                {en ? 'Total views' : '累计浏览'}
-              </div>
-              <div className="tabular-nums mt-1 text-[20px] font-semibold md-text">
-                {totalViews}
-              </div>
-            </div>
-            <div className="md-container rounded-[16px] p-4">
-              <div className="text-[12px] font-medium md-text-variant">
-                {en ? 'Total downloads' : '累计下载'}
-              </div>
-              <div className="tabular-nums mt-1 text-[20px] font-semibold md-text">
-                {totalDownloads}
-              </div>
+          <div className="mp-share-tools mb-4">
+            <CollectionSearch
+              label={en ? 'Search shared files' : '搜索分享文件名'}
+              value={state.shareSearch}
+              onChange={(value) => set('shareSearch', value)}
+            />
+            <div className="mp-share-filters">
+              <Select
+                label={en ? 'Access code' : '提取码'}
+                value={state.shareFilter}
+                options={
+                  en
+                    ? { all: 'All links', private: 'With code', public: 'No code' }
+                    : { all: '全部外链', private: '提取码保护', public: '无提取码' }
+                }
+                onChange={(v) => set('shareFilter', v as AppState['shareFilter'])}
+              />
+              <Select
+                label={en ? 'Link status' : '分享状态'}
+                value={state.shareStatus}
+                options={
+                  en
+                    ? {
+                        all: 'All statuses',
+                        active: 'Active',
+                        expired: 'Expired',
+                        revoked: 'Revoked',
+                      }
+                    : { all: '全部状态', active: '有效', expired: '已过期', revoked: '已撤销' }
+                }
+                onChange={(value) => set('shareStatus', value as AppState['shareStatus'])}
+              />
             </div>
           </div>
-
-          {list.total === 0 ? (
-            <div className="md-container rounded-[16px] p-10 text-center">
-              <div className="text-[15px] font-semibold md-text">
-                {shares.length === 0
-                  ? en
-                    ? 'No links yet'
-                    : '还没有创建分享'
-                  : en
-                    ? 'No links match this filter'
-                    : '当前筛选条件下没有匹配的分享'}
-              </div>
-              {shares.length > 0 ? (
-                <button
-                  type="button"
-                  onClick={() => set('shareFilter', 'all')}
-                  className="md-btn-tonal md-ripple mt-4 rounded-[10px] px-4 py-2 text-[12px] font-semibold"
-                >
-                  {en ? 'Show all' : '查看全部'}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => goNav('files')}
-                  className="md-btn-tonal md-ripple mt-4 rounded-[10px] px-4 py-2 text-[12px] font-semibold"
-                >
-                  {en ? 'Go to My files' : '前往我的文件'}
-                </button>
-              )}
-            </div>
+          {shareList.error ? (
+            <CollectionError error={shareList.error} retry={refreshShares} />
+          ) : !list ? (
+            <Spinner />
           ) : (
-            <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
-              {list.items.map((share, idx) => {
-                const meta = getFileMeta(share.fileType);
-                const revoked = Boolean(share.revokedAt);
-                const expired = !!share.expiresAt && Date.parse(share.expiresAt) <= now;
-                return (
-                  <div
-                    key={share.id}
-                    style={{ '--i': idx } as CSSProperties}
-                    className={`md-block-card ${animCls} flex flex-col justify-between gap-3 p-4`}
-                  >
-                    <div className="flex items-start gap-3">
+            <>
+              <dl className="md-container mb-4 grid grid-cols-3 gap-1 rounded-[14px] px-2 py-3 text-center">
+                {[
+                  [en ? 'Active links' : '有效分享', list.active_count],
+                  [en ? 'Views' : '累计浏览', list.total_views],
+                  [en ? 'Downloads' : '累计下载', list.total_downloads],
+                ].map(([title, n]) => (
+                  <div key={title}>
+                    <dt className="text-[12px] font-medium md-text-variant">{title}</dt>
+                    <dd className="mt-1 break-words text-[18px] font-semibold tabular-nums md-text">
+                      {n.toLocaleString(state.locale)}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+              {list.total === 0 ? (
+                <div className="md-container rounded-[16px] p-10 text-center">
+                  <div className="text-[15px] font-semibold md-text">
+                    {list.all_total === 0
+                      ? en
+                        ? 'No links yet'
+                        : '还没有创建分享'
+                      : en
+                        ? 'No links match this filter'
+                        : '当前筛选条件下没有匹配的分享'}
+                  </div>
+                  {list.all_total > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        patch({ shareFilter: 'all', shareStatus: 'all', shareSearch: '' })
+                      }
+                      className="md-btn-tonal md-ripple mt-4 rounded-[10px] px-4 py-2 text-[12px] font-semibold"
+                    >
+                      {en ? 'Show all' : '查看全部'}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => goNav('files')}
+                      className="md-btn-tonal md-ripple mt-4 rounded-[10px] px-4 py-2 text-[12px] font-semibold"
+                    >
+                      {en ? 'Go to My files' : '前往我的文件'}
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="mp-share-grid">
+                  {list.items.map((dto) => {
+                    const share = mapShareDTO(dto);
+                    const meta = getFileMeta(share.fileType);
+                    const revoked = Boolean(share.revokedAt);
+                    const expired = !!share.expiresAt && Date.parse(share.expiresAt) <= now;
+                    return (
                       <div
-                        className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-[12px] ${meta.bg} ${meta.text}`}
+                        key={share.id}
+                        data-share-id={share.id}
+                        className="md-container flex min-w-0 flex-col gap-3 rounded-[16px] p-4"
                       >
-                        <Icon name={meta.icon} className="h-5 w-5" />
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-[15px] font-semibold md-text">
-                          {share.fileName}
-                        </div>
-                        <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                          <span
-                            className={`rounded-[6px] px-2 py-0.5 text-[12px] font-semibold ${
-                              share.hasPassword ? 'mp-status-info' : 'mp-status-success'
-                            }`}
+                        <div className="flex items-start gap-3">
+                          <div
+                            className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-[12px] ${meta.bg} ${meta.text}`}
                           >
-                            {share.hasPassword
-                              ? en
-                                ? 'Code required'
-                                : '提取码保护'
-                              : en
-                                ? 'Share link'
-                                : '链接分享'}
+                            <Icon name={meta.icon} className="h-5 w-5" />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-[15px] font-semibold md-text">
+                              {share.fileName}
+                            </div>
+                            <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={`rounded-[6px] px-2 py-0.5 text-[12px] font-semibold ${
+                                  share.hasPassword ? 'mp-status-info' : 'mp-status-success'
+                                }`}
+                              >
+                                {share.hasPassword
+                                  ? en
+                                    ? 'Code required'
+                                    : '提取码保护'
+                                  : en
+                                    ? 'No code'
+                                    : '无提取码'}
+                              </span>
+                              {revoked || expired ? (
+                                <span className="mp-status-error rounded-[6px] px-2 py-0.5 text-[12px] font-semibold">
+                                  {revoked
+                                    ? en
+                                      ? 'Revoked'
+                                      : '已撤销'
+                                    : en
+                                      ? 'Expired'
+                                      : '已过期'}
+                                </span>
+                              ) : null}
+                            </div>
+                          </div>
+                          {!revoked && (
+                            <button
+                              type="button"
+                              data-share-actions={share.id}
+                              aria-label={(en ? 'Manage link for ' : '管理分享 ') + share.fileName}
+                              aria-haspopup="menu"
+                              className="md-btn-text grid h-10 w-10 shrink-0 place-items-center rounded-full"
+                              onClick={(event) => manage(event.currentTarget, share, expired)}
+                            >
+                              <Icon name="more-vertical" className="h-5 w-5" />
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] md-text-variant">
+                          <span className="inline-flex items-center gap-1">
+                            <Icon name="history" className="h-3.5 w-3.5" />
+                            <ShareExpiry at={share.expiresAt} />
                           </span>
-                          {revoked || expired ? (
-                            <span className="mp-status-error rounded-[6px] px-2 py-0.5 text-[12px] font-semibold">
-                              {revoked ? (en ? 'Revoked' : '已撤销') : en ? 'Expired' : '已过期'}
-                            </span>
+                          <span className="tabular-nums">
+                            {en ? 'Views' : '浏览'} {share.views}
+                          </span>
+                          <span className="tabular-nums">
+                            {en ? 'Downloads' : '下载'} {share.downloads}
+                          </span>
+                          {share.sizeBytes && share.sizeBytes > 0 ? (
+                            <span className="tabular-nums">{formatBytes(share.sizeBytes)}</span>
                           ) : null}
                         </div>
-                      </div>
-                    </div>
 
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] md-text-variant">
-                      <span className="inline-flex items-center gap-1">
-                        <Icon name="history" className="h-3.5 w-3.5" />
-                        <ShareExpiry at={share.expiresAt} />
-                      </span>
-                      <span className="tabular-nums">
-                        {en ? 'Views' : '浏览'} {share.views}
-                      </span>
-                      <span className="tabular-nums">
-                        {en ? 'Downloads' : '下载'} {share.downloads}
-                      </span>
-                      {share.sizeBytes && share.sizeBytes > 0 ? (
-                        <span className="tabular-nums">{formatBytes(share.sizeBytes)}</span>
-                      ) : null}
-                    </div>
-
-                    <div className="md-sheet mp-hairline flex items-center justify-between gap-2 rounded-[12px] px-3.5 py-2">
-                      <span
-                        className="truncate font-mono text-[12px]"
-                        style={{ color: 'var(--md-primary)' }}
-                      >
-                        {share.url}
-                      </span>
-                      {share.hasPassword ? (
-                        <span className="md-container shrink-0 rounded-[7px] px-2.5 py-1 text-[12px] font-medium md-text">
-                          {en ? 'Code set' : '已设提取码'}
-                        </span>
-                      ) : (
-                        <span className="shrink-0 text-[12px] md-text-variant">
-                          {en ? 'No code' : '无提取码'}
-                        </span>
-                      )}
-                    </div>
-
-                    {!revoked ? (
-                      <div className="flex flex-wrap items-center justify-end gap-2">
-                        {!expired && (
-                          <button
-                            type="button"
-                            className="md-btn-text md-ripple rounded-[10px] px-3 py-1.5 text-[12px] font-semibold"
-                            onClick={() =>
-                              openModal(
-                                <Popup title="权限与定价">
-                                  <ShareAccess
-                                    id={share.id}
-                                    url={share.url}
-                                    root={{
-                                      id: share.fileId,
-                                      display_name: share.fileName,
-                                      kind: share.nodeKind ?? 'file',
-                                    }}
-                                    done={() => {
-                                      closeModal();
-                                      void refreshShares();
-                                    }}
-                                  />
-                                </Popup>,
-                              )
-                            }
-                          >
-                            {en ? 'Access and pricing' : '权限与定价'}
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          data-revoke-share={share.id}
-                          onClick={() => openModal(<RevokeDialog share={share} />)}
-                          className="md-ripple rounded-[10px] px-3 py-1.5 text-[12px] font-semibold text-[var(--rx-red-11)] hover:bg-[var(--rx-red-3)]"
-                        >
-                          {en ? 'Revoke' : '撤销分享'}
-                        </button>
-                        {share.hasPassword ? (
-                          <button
-                            type="button"
-                            data-reset-code={share.id}
-                            onClick={() => openModal(<ResetCodeDialog share={share} />)}
-                            className="md-btn-text md-ripple rounded-[10px] px-3 py-1.5 text-[12px] font-semibold"
-                          >
-                            {en ? 'Reset code' : '重置提取码'}
-                          </button>
+                        {!revoked && !expired && share.url ? (
+                          <div className="mt-auto flex flex-wrap items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              data-preview-share-page={share.id}
+                              onClick={() => openPreview(share)}
+                              className="md-btn-text md-ripple flex items-center gap-1 rounded-[10px] mp-hairline px-3 py-1.5 text-[12px] font-semibold"
+                            >
+                              <Icon name="external-link" className="h-3.5 w-3.5" />
+                              {en ? 'Preview' : '预览分享页'}
+                            </button>
+                            <button
+                              type="button"
+                              data-copy-share={share.id}
+                              onClick={() =>
+                                copyText(share.url, en ? 'Link copied' : '已复制分享链接', () =>
+                                  openManualCopyModal(share.url),
+                                )
+                              }
+                              className="md-btn-tonal md-ripple rounded-[10px] px-3.5 py-1.5 text-[12px] font-semibold"
+                            >
+                              {en ? 'Copy link' : '复制链接'}
+                            </button>
+                          </div>
                         ) : null}
-                        <button
-                          type="button"
-                          data-preview-share-page={share.id}
-                          onClick={() => openPreview(share)}
-                          className="md-btn-text md-ripple flex items-center gap-1 rounded-[10px] mp-hairline px-3 py-1.5 text-[12px] font-semibold"
-                        >
-                          <Icon name="external-link" className="h-3.5 w-3.5" />
-                          {en ? 'Preview' : '预览分享页'}
-                        </button>
-                        <button
-                          type="button"
-                          data-copy-share={share.id}
-                          onClick={() =>
-                            copyText(share.url, '已复制分享链接', () =>
-                              openManualCopyModal(share.url),
-                            )
-                          }
-                          className="md-btn-tonal md-ripple rounded-[10px] px-3.5 py-1.5 text-[12px] font-semibold"
-                        >
-                          {en ? 'Copy link' : '复制链接'}
-                        </button>
                       </div>
-                    ) : null}
-                  </div>
-                );
-              })}
-            </div>
+                    );
+                  })}
+                </div>
+              )}
+              <Pagination
+                page={list.page}
+                pages={list.total_pages}
+                total={list.total}
+                onChange={shareList.refresh}
+              />
+            </>
           )}
-          <Pagination
-            page={list.page}
-            pages={list.pages}
-            total={list.total}
-            onChange={list.setPage}
-          />
         </>
       )}
     </>

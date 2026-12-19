@@ -1,0 +1,21 @@
+.mp-share-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.mp-share-tools > div:first-child {
+  flex: 8 1 200px;
+}
+.mp-share-filters {
+  display: flex;
+  gap: 8px;
+  flex: 1 1 230px;
+}
+.mp-share-tools .mp-select {
+  flex: 1 0 auto;
+}
+.mp-share-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  gap: 12px;
+}

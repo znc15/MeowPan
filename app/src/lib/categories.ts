@@ -20,7 +20,7 @@ export function classify(id: string, nodeIds: string[], action: 'add' | 'remove'
   });
 }
 
-export function useCategories(owner: string, trashCount: number) {
+export function useCategories(owner: string) {
   const [result, setResult] = useState<{ owner: string; items: Category[]; error?: string }>();
   const active = useRef<AbortController | null>(null);
   const refresh = useCallback(async () => {
@@ -43,7 +43,7 @@ export function useCategories(owner: string, trashCount: number) {
   useEffect(() => {
     void refresh();
     return () => active.current?.abort();
-  }, [refresh, trashCount]);
+  }, [refresh]);
   return {
     items: result?.owner === owner ? result.items : [],
     error: result?.owner === owner ? result.error : undefined,

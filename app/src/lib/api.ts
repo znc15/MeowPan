@@ -479,6 +479,20 @@ export interface AdminPage<T> {
   limit: number;
   total_pages: number;
 }
+export interface ShareListPage extends AdminPage<ShareDTO> {
+  all_total: number;
+  active_count: number;
+  total_views: number;
+  total_downloads: number;
+  next_expiry: string | null;
+}
+
+export interface TrashListPage extends AdminPage<TrashItemDTO> {
+  all_total: number;
+  total_bytes: string;
+  retention_days: number;
+}
+
 export interface AdminUser extends UserDTO {
   last_login_at: string;
 }
@@ -1193,6 +1207,12 @@ export const api = {
   },
 
   shares: {
+    page(params: string, page: number, signal: AbortSignal) {
+      return requestData<ShareListPage>(
+        `/api/v1/shares?page=${page}&limit=10${params ? '&' + params : ''}`,
+        { signal },
+      );
+    },
     list() {
       return requestData<ShareDTO[]>('/api/v1/shares');
     },
@@ -1245,6 +1265,12 @@ export const api = {
   },
 
   trash: {
+    page(params: string, page: number, signal: AbortSignal) {
+      return requestData<TrashListPage>(
+        `/api/v1/trash?page=${page}&limit=10${params ? '&' + params : ''}`,
+        { signal },
+      );
+    },
     list() {
       return requestData<TrashItemDTO[]>('/api/v1/trash');
     },

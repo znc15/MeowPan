@@ -1,12 +1,13 @@
 import Spinner from '../components/ui/Spinner';
 import { CollectionError } from '../components/ui/Common';
 import FolderPicker from '../components/files/FolderPicker';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Icon } from '../components/ui/Icon';
-import Pagination, { usePagination } from '../components/ui/Pagination';
+import Pagination from '../components/ui/Pagination';
+import CollectionSearch from '../components/ui/CollectionSearch';
 import { api, ApiError, formatApiErrorMessage } from '../lib/api';
 import { formatBytes, getFileMeta } from '../lib/format';
-import { useApp } from '../lib/store';
+import { mapTrashDTO, useApp } from '../lib/store';
 import type { TrashItem } from '../lib/types';
 import './trash-page.css';
 
@@ -62,7 +63,7 @@ function RestoreResolverDialog({
       closed = true;
       closeModal();
       toast(restoredMessage(item.name, en));
-      await Promise.all([refreshFiles(), refreshTrash(), refreshUser()]);
+      await Promise.all([refreshFiles(), refreshTrash([item.id]), refreshUser()]);
     } catch (err) {
       if (err instanceof ApiError && err.code === 'NAME_CONFLICT') {
         setStep('conflict');
@@ -208,7 +209,7 @@ function PurgeDialog({ item }: { item: TrashItem }) {
       closed = true;
       closeModal();
       toast(en ? 'Permanently deleted' : '已彻底删除');
-      await Promise.all([refreshTrash(), refreshUser()]);
+      await Promise.all([refreshTrash([item.id]), refreshUser()]);
     } catch (err) {
       setError(formatApiErrorMessage(err));
     } finally {
@@ -281,7 +282,7 @@ function PurgeDialog({ item }: { item: TrashItem }) {
   );
 }
 
-function EmptyTrashDialog({ items, totalBytes }: { items: TrashItem[]; totalBytes: number }) {
+function EmptyTrashDialog({ total, totalBytes }: { total: number; totalBytes: number }) {
   const { state, toast, closeModal, refreshTrash, refreshUser } = useApp();
   const en = state.locale === 'en-US';
   const [busy, setBusy] = useState(false);
@@ -296,7 +297,7 @@ function EmptyTrashDialog({ items, totalBytes }: { items: TrashItem[]; totalByte
       closed = true;
       closeModal();
       toast(en ? 'Trash emptied' : '回收站已清空');
-      await Promise.all([refreshTrash(), refreshUser()]);
+      await Promise.all([refreshTrash('all'), refreshUser()]);
     } catch (err) {
       setError(formatApiErrorMessage(err));
     } finally {
@@ -320,8 +321,8 @@ function EmptyTrashDialog({ items, totalBytes }: { items: TrashItem[]; totalByte
       <div className="space-y-4 px-6 pb-6 pt-2 text-[13px]">
         <div className="md-container rounded-[12px] px-3.5 py-3 text-[13px] md-text">
           {en
-            ? `Permanently delete all items in the trash (${items.length}, ${formatBytesSafe(totalBytes)})?`
-            : `将彻底删除回收站中的全部 ${items.length} 项，共 ${formatBytesSafe(totalBytes)}。`}
+            ? `Permanently delete all items in the trash (${total}, ${formatBytesSafe(totalBytes)})?`
+            : `将彻底删除回收站中的全部 ${total} 项，共 ${formatBytesSafe(totalBytes)}。`}
         </div>
         <div className="text-[13px] md-text">
           {en ? 'This cannot be undone.' : '彻底删除后无法恢复。'}
@@ -357,23 +358,22 @@ function EmptyTrashDialog({ items, totalBytes }: { items: TrashItem[]; totalByte
 }
 
 export default function TrashPage() {
-  const { state, set, toast, openModal, refreshFiles, refreshTrash, refreshUser } = useApp();
+  const {
+    state,
+    set,
+    patch,
+    toast,
+    openModal,
+    refreshFiles,
+    refreshTrash,
+    refreshUser,
+    trashList,
+  } = useApp();
   const [restoringId, setRestoringId] = useState<string | null>(null);
   const en = state.locale === 'en-US';
-  const { items, page, pages, total, setPage } = usePagination(state.trash, 10, state.user.id);
-
-  const [loadedUser, setLoadedUser] = useState<string>();
-  useEffect(() => {
-    let active = true;
-    void refreshTrash().then(() => {
-      if (active) setLoadedUser(state.user.id);
-    });
-    return () => {
-      active = false;
-    };
-  }, [refreshTrash, state.user.id]);
-
-  const chosen = state.trash.filter((t) => state.selectedIds.has(t.id));
+  const list = trashList.data;
+  const items = list?.items.map(mapTrashDTO) ?? [];
+  const chosen = [...state.selectedIds];
   const selectedOnPage = items.filter((t) => state.selectedIds.has(t.id)).length;
   const toggleSelection = (targets: TrashItem[], checked: boolean) =>
     set('selectedIds', (prev) => {
@@ -384,15 +384,15 @@ export default function TrashPage() {
       }
       return next;
     });
-  const totalTrashSize = state.trash.reduce((sum, item) => sum + (item.size || 0), 0);
-  const retentionDays = state.trash[0]?.retentionDays ?? 30;
+  const totalTrashSize = Number(list?.total_bytes);
+  const retentionDays = list?.retention_days;
 
   const handleRestore = async (item: TrashItem) => {
     setRestoringId(item.id);
     try {
       await api.trash.restore(item.id, {});
       toast(restoredMessage(item.name, en));
-      await Promise.all([refreshFiles(), refreshTrash(), refreshUser()]);
+      await Promise.all([refreshFiles(), refreshTrash([item.id]), refreshUser()]);
     } catch (err) {
       if (err instanceof ApiError && err.code === 'NAME_CONFLICT') {
         openModal(<RestoreResolverDialog item={item} initialIssue="conflict" />);
@@ -411,178 +411,204 @@ export default function TrashPage() {
     }
   };
 
-  if (loadedUser !== state.user.id) return <Spinner />;
-  if (state.trashError) return <CollectionError error={state.trashError} retry={refreshTrash} />;
   return (
     <div className="mp-trash-page">
-      {total > 0 && (
-        <div className="md-container mb-2 flex flex-wrap items-center justify-between gap-3 rounded-[16px] p-4">
-          <div className="flex items-center gap-3">
-            <div className="mp-status-error flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px]">
-              <Icon name="trash-2" className="h-5 w-5" />
-            </div>
-            <div>
-              <div className="text-[15px] font-semibold md-text">
-                {en
-                  ? `Free up ${formatBytesSafe(totalTrashSize)}`
-                  : `可释放 ${formatBytesSafe(totalTrashSize)}`}
-              </div>
-              <div className="text-[12px] md-text-variant">
-                {en ? `Kept for ${retentionDays} days` : `回收站保留 ${retentionDays} 天`}
-              </div>
-            </div>
-          </div>
-          <button
-            type="button"
-            id="empty-trash-btn"
-            disabled={!!restoringId}
-            onClick={() =>
-              openModal(<EmptyTrashDialog items={state.trash} totalBytes={totalTrashSize} />)
-            }
-            className="md-ripple ml-auto rounded-[10px] px-2 py-2 text-[12px] font-semibold text-[var(--rx-red-11)] hover:bg-[var(--rx-red-3)] disabled:opacity-50"
-          >
-            {en ? 'Empty trash' : '清空回收站'}
-          </button>
-        </div>
-      )}
-      {total > 0 && (
-        <div className="mp-row mb-2 px-3.5">
-          <label className="mr-auto inline-flex min-h-10 cursor-pointer items-center gap-3 text-[13px] font-semibold md-text">
-            <input
-              type="checkbox"
-              className="md-checkbox"
-              checked={selectedOnPage === items.length}
-              ref={(el) => {
-                if (el) el.indeterminate = selectedOnPage > 0 && selectedOnPage < items.length;
-              }}
-              disabled={restoringId === 'batch'}
-              onChange={(e) => toggleSelection(items, e.target.checked)}
-            />
-            {en ? 'Select page' : '全选本页'}
-          </label>
-          {chosen.length > 0 && (
-            <>
-              <button
-                className="mp-text"
-                disabled={!!restoringId}
-                onClick={async () => {
-                  setRestoringId('batch');
-                  let failed = 0;
-                  for (const t of chosen) {
-                    try {
-                      await api.trash.restore(t.id);
-                    } catch {
-                      failed++;
-                    }
-                  }
-                  await Promise.all([refreshFiles(), refreshTrash(), refreshUser()]);
-                  setRestoringId(null);
-                  toast(
-                    failed
-                      ? en
-                        ? `Could not restore ${failed} item${failed === 1 ? '' : 's'}. Try restoring individually.`
-                        : `有 ${failed} 项还原失败，请逐项还原`
-                      : en
-                        ? 'Selected items restored'
-                        : '所选项目已还原',
-                    failed ? 'error' : 'success',
-                  );
-                }}
-              >
-                {en ? 'Restore selected' : '还原所选'} ({chosen.length})
-              </button>
-              <button
-                className="mp-text"
-                aria-label={en ? 'Clear selection' : '取消选择'}
-                disabled={restoringId === 'batch'}
-                onClick={() => set('selectedIds', new Set())}
-              >
-                {en ? 'Clear' : '取消选择'}
-              </button>
-            </>
-          )}
-        </div>
-      )}
-
-      {total === 0 ? (
-        <div className="md-container rounded-[16px] p-10 text-center text-[13px] md-text-variant">
-          {en ? 'Trash is empty' : '回收站是空的'}
-        </div>
+      <div className="mb-3 flex">
+        <CollectionSearch
+          label={en ? 'Search trash' : '搜索回收站'}
+          value={state.trashSearch}
+          disabled={!!restoringId}
+          onChange={(value) => patch({ trashSearch: value, selectedIds: new Set() })}
+        />
+      </div>
+      {trashList.error ? (
+        <CollectionError error={trashList.error} retry={trashList.refresh} />
+      ) : !list ? (
+        <Spinner />
       ) : (
-        <div className="space-y-2.5">
-          {items.map((item) => {
-            const meta = getFileMeta(item.type);
-            const isFolder = item.type === 'folder';
-            const isSelected = state.selectedIds.has(item.id);
-            const busy = restoringId === item.id || (restoringId === 'batch' && isSelected);
-            return (
-              <div
-                key={item.id}
-                className={`md-block-card group ${isSelected ? 'selected' : ''} flex flex-wrap items-center justify-between gap-3 p-3.5`}
-              >
-                <div className="flex min-w-0 flex-1 items-center gap-3">
-                  <input
-                    type="checkbox"
-                    aria-label={(en ? 'Select ' : '选择 ') + item.name}
-                    className="md-checkbox"
-                    checked={isSelected}
-                    disabled={restoringId === 'batch'}
-                    onChange={(e) => toggleSelection([item], e.target.checked)}
-                  />
-                  <div
-                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] ${meta.bg} ${meta.text}`}
-                  >
-                    <Icon name={meta.icon} className="h-5 w-5" />
+        <>
+          {list.all_total > 0 && !state.trashSearch.trim() && (
+            <div className="md-container mb-2 flex flex-wrap items-center justify-between gap-3 rounded-[16px] p-4">
+              <div className="flex items-center gap-3">
+                <div className="mp-status-error flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px]">
+                  <Icon name="trash-2" className="h-5 w-5" />
+                </div>
+                <div>
+                  <div className="text-[15px] font-semibold md-text">
+                    {en
+                      ? `Free up ${formatBytesSafe(totalTrashSize)}`
+                      : `可释放 ${formatBytesSafe(totalTrashSize)}`}
                   </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-[15px] font-semibold md-text">{item.name}</div>
-                    <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] md-text-variant">
-                      <span className="tabular-nums">{formatBytesSafe(item.size)}</span>
-                      <span>{item.policy}</span>
-                      {isFolder && <span>{folderCount(item, en)}</span>}
-                      <span>
-                        {en ? 'Deleted' : '删除于'} {item.deletedAt}
-                      </span>
-                      <span>
-                        {en ? 'Expires' : '清理于'} {formatDateTime(item.purgeAt)}
-                      </span>
+                  <div className="text-[12px] md-text-variant">
+                    {en ? `Kept for ${retentionDays} days` : `回收站保留 ${retentionDays} 天`}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                id="empty-trash-btn"
+                disabled={!!restoringId}
+                onClick={() =>
+                  openModal(<EmptyTrashDialog total={list.all_total} totalBytes={totalTrashSize} />)
+                }
+                className="md-ripple ml-auto rounded-[10px] px-2 py-2 text-[12px] font-semibold text-[var(--rx-red-11)] hover:bg-[var(--rx-red-3)] disabled:opacity-50"
+              >
+                {en ? 'Empty trash' : '清空回收站'}
+              </button>
+            </div>
+          )}
+          {(list.total > 0 || chosen.length > 0) && (
+            <div className="mp-row mb-2 px-3.5">
+              <label className="mr-auto inline-flex min-h-10 cursor-pointer items-center gap-3 text-[13px] font-semibold md-text">
+                <input
+                  type="checkbox"
+                  className="md-checkbox"
+                  checked={items.length > 0 && selectedOnPage === items.length}
+                  ref={(el) => {
+                    if (el) el.indeterminate = selectedOnPage > 0 && selectedOnPage < items.length;
+                  }}
+                  disabled={!!restoringId}
+                  onChange={(e) => toggleSelection(items, e.target.checked)}
+                />
+                {en ? 'Select page' : '全选本页'}
+              </label>
+              {chosen.length > 0 && (
+                <>
+                  <button
+                    className="mp-text"
+                    disabled={!!restoringId}
+                    onClick={async () => {
+                      setRestoringId('batch');
+                      const restored: string[] = [];
+                      for (const id of chosen) {
+                        try {
+                          await api.trash.restore(id);
+                          restored.push(id);
+                        } catch {
+                          // Keep failed items selected for retry.
+                        }
+                      }
+                      const failed = chosen.length - restored.length;
+                      await Promise.all([refreshFiles(), refreshTrash(restored), refreshUser()]);
+                      setRestoringId(null);
+                      toast(
+                        failed
+                          ? en
+                            ? `Could not restore ${failed} item${failed === 1 ? '' : 's'}. Try restoring individually.`
+                            : `有 ${failed} 项还原失败，请逐项还原`
+                          : en
+                            ? 'Selected items restored'
+                            : '所选项目已还原',
+                        failed ? 'error' : 'success',
+                      );
+                    }}
+                  >
+                    {en ? 'Restore selected' : '还原所选'} ({chosen.length})
+                  </button>
+                  <button
+                    className="mp-text"
+                    aria-label={en ? 'Clear selection' : '取消选择'}
+                    disabled={!!restoringId}
+                    onClick={() => set('selectedIds', new Set())}
+                  >
+                    {en ? 'Clear' : '取消选择'}
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+
+          {list.total === 0 ? (
+            <div className="md-container rounded-[16px] p-10 text-center text-[13px] md-text-variant">
+              {list.all_total === 0
+                ? en
+                  ? 'Trash is empty'
+                  : '回收站是空的'
+                : en
+                  ? 'No items match your search'
+                  : '没有匹配的项目'}
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {items.map((item) => {
+                const meta = getFileMeta(item.type);
+                const isFolder = item.type === 'folder';
+                const isSelected = state.selectedIds.has(item.id);
+                const busy = restoringId === item.id || (restoringId === 'batch' && isSelected);
+                return (
+                  <div
+                    key={item.id}
+                    className={`md-block-card group ${isSelected ? 'selected' : ''} flex flex-wrap items-center justify-between gap-3 p-3.5`}
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-3">
+                      <input
+                        type="checkbox"
+                        aria-label={(en ? 'Select ' : '选择 ') + item.name}
+                        className="md-checkbox"
+                        checked={isSelected}
+                        disabled={!!restoringId}
+                        onChange={(e) => toggleSelection([item], e.target.checked)}
+                      />
+                      <div
+                        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] ${meta.bg} ${meta.text}`}
+                      >
+                        <Icon name={meta.icon} className="h-5 w-5" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-[15px] font-semibold md-text">
+                          {item.name}
+                        </div>
+                        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] md-text-variant">
+                          <span className="tabular-nums">{formatBytesSafe(item.size)}</span>
+                          <span>{item.policy}</span>
+                          {isFolder && <span>{folderCount(item, en)}</span>}
+                          <span>
+                            {en ? 'Deleted' : '删除于'} {item.deletedAt}
+                          </span>
+                          {item.purgeAt && (
+                            <span>
+                              {en ? 'Expires' : '清理于'} {formatDateTime(item.purgeAt)}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="mp-trash-actions flex shrink-0 items-center gap-2">
+                      <button
+                        type="button"
+                        data-restore-trash={item.id}
+                        disabled={!!restoringId}
+                        onClick={() => void handleRestore(item)}
+                        className="md-btn-tonal md-ripple rounded-[10px] px-4 py-1.5 text-[12px] font-semibold disabled:opacity-50"
+                      >
+                        {busy ? (en ? 'Restoring…' : '还原中…') : en ? 'Restore' : '还原'}
+                      </button>
+                      <button
+                        type="button"
+                        data-purge-trash={item.id}
+                        disabled={!!restoringId}
+                        onClick={() => openModal(<PurgeDialog item={item} />)}
+                        className="md-ripple rounded-[10px] px-3.5 py-1.5 text-[12px] font-semibold text-[var(--rx-red-11)] hover:bg-[var(--rx-red-3)]"
+                      >
+                        {en ? 'Delete permanently' : '彻底删除'}
+                      </button>
                     </div>
                   </div>
-                </div>
-                <div className="mp-trash-actions flex shrink-0 items-center gap-2">
-                  <button
-                    type="button"
-                    data-restore-trash={item.id}
-                    disabled={!!restoringId}
-                    onClick={() => void handleRestore(item)}
-                    className="md-btn-tonal md-ripple rounded-[10px] px-4 py-1.5 text-[12px] font-semibold disabled:opacity-50"
-                  >
-                    {busy ? (en ? 'Restoring…' : '还原中…') : en ? 'Restore' : '还原'}
-                  </button>
-                  <button
-                    type="button"
-                    data-purge-trash={item.id}
-                    disabled={!!restoringId}
-                    onClick={() => openModal(<PurgeDialog item={item} />)}
-                    className="md-ripple rounded-[10px] px-3.5 py-1.5 text-[12px] font-semibold text-[var(--rx-red-11)] hover:bg-[var(--rx-red-3)]"
-                  >
-                    {en ? 'Delete permanently' : '彻底删除'}
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-          <Pagination
-            page={page}
-            pages={pages}
-            total={total}
-            disabled={restoringId === 'batch'}
-            onChange={(next) => {
-              setPage(next);
-              document.getElementById('content-scroll')?.scrollTo(0, 0);
-            }}
-          />
-        </div>
+                );
+              })}
+              <Pagination
+                page={list.page}
+                pages={list.total_pages}
+                total={list.total}
+                disabled={!!restoringId}
+                onChange={(next) => {
+                  void trashList.refresh(next);
+                  document.getElementById('content-scroll')?.scrollTo(0, 0);
+                }}
+              />
+            </div>
+          )}
+        </>
       )}
     </div>
   );

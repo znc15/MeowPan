@@ -18,7 +18,7 @@ const SETTINGS_TABS: Array<{ id: AppState['settingsTab']; icon: string }> = [
 ];
 
 export default function SheetHeader() {
-  const { state, set, patch, openModal, refreshFiles } = useApp();
+  const { state, set, patch, openModal, refreshFiles, shareList, trashList } = useApp();
   const drop = useFolderDrop();
   const { locale } = state;
   const { sort, tabs, topbar, sidebar } = messages[locale];
@@ -55,7 +55,13 @@ export default function SheetHeader() {
       ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }, [state.nav, state.settingsTab, locale]);
   const path = getBreadcrumbPath(state);
-  const countLabel = showSort && !page ? '' : getCountLabel(state);
+  const countLabel =
+    showSort && !page
+      ? ''
+      : getCountLabel(
+          state,
+          state.nav === 'shares' ? shareList.data?.total : trashList.data?.total,
+        );
   const checkGlyph = state.sortDir === 'asc' ? '↑' : '↓';
 
   const builtInTags = new Map([
@@ -90,12 +96,6 @@ export default function SheetHeader() {
     { id: 'audio', label: en ? 'Audio' : '音频' },
   ];
 
-  const shareTabs: Array<{ id: AppState['shareFilter']; label: string }> = [
-    { id: 'all', label: en ? 'All links' : '全部外链' },
-    { id: 'private', label: en ? 'Access code required' : '提取码保护' },
-    { id: 'public', label: en ? 'No access code' : '无提取码' },
-  ];
-
   const { jobCounts } = state;
   const taskTabs: Array<{ id: AppState['taskFilter']; label: string; count: number }> = [
     { id: 'all', label: en ? 'All tasks' : '全部任务', count: jobCounts.all },
@@ -120,7 +120,6 @@ export default function SheetHeader() {
     state.nav === 'files' ||
     state.nav === 'docs' ||
     state.nav === 'media' ||
-    state.nav === 'shares' ||
     state.nav === 'settings';
 
   return (
@@ -374,26 +373,6 @@ export default function SheetHeader() {
                         active ? ' active' : ''
                       }`}
                       onClick={() => set('mediaFilter', t.id)}
-                    >
-                      {active ? <Icon name="check" className="h-3.5 w-3.5" /> : null}
-                      {t.label}
-                    </button>
-                  );
-                })
-              : null}
-            {state.nav === 'shares'
-              ? shareTabs.map((t) => {
-                  const active = state.shareFilter === t.id;
-                  return (
-                    <button
-                      key={t.id}
-                      type="button"
-                      data-share-filter={t.id}
-                      aria-pressed={active}
-                      className={`md-chip md-ripple flex h-8 items-center gap-1.5 rounded-lg px-3 text-[12px] font-medium${
-                        active ? ' active' : ''
-                      }`}
-                      onClick={() => set('shareFilter', t.id)}
                     >
                       {active ? <Icon name="check" className="h-3.5 w-3.5" /> : null}
                       {t.label}

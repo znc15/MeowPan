@@ -27,7 +27,7 @@ const types = {
   code: '代码',
 };
 export default function Files() {
-  const { refreshFiles, refreshTrash, refreshShares, refreshUser } = useApp();
+  const { refreshFiles, refreshTrash, refreshUser } = useApp();
   const filters = useQuery({ sort: 'updated_at', order: 'desc' });
   const policies = useResource(admin.listPolicies);
   const source = useResource(admin.listFiles, filters.params);
@@ -35,7 +35,6 @@ export default function Files() {
   function done() {
     source.reload();
     void refreshFiles();
-    void refreshShares();
     void refreshTrash();
     void refreshUser();
   }

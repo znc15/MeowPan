@@ -1,5 +1,6 @@
 import './storageCallback';
 import { useCategories, type Category } from './categories';
+import { useCollectionPage, type CollectionPage } from './useCollectionPage';
 import { workspaceDefaultsFor, type WorkspacePrefs } from './workspacePrefs';
 import { emptyFileFilters, fileQuery, isFileSearch, type BrowsePage } from './browse';
 import { useFileListing } from './useFileListing';
@@ -30,7 +31,9 @@ import { messages, type Locale } from './i18n';
 import { storageDriverLabel } from './connectors';
 import {
   api,
-  formatApiErrorMessage,
+  query,
+  type ShareListPage,
+  type TrashListPage,
   type FeatureFlags,
   type IdentityDTO,
   type JobDTO,
@@ -86,10 +89,10 @@ export interface AppState extends Appearance {
   fileTarget: { id: string; select: boolean } | null;
   shareCount: number | null;
   trashCount: number | null;
-  sharesError: string | null;
-  trashError: string | null;
-  shares: Share[];
-  trash: TrashItem[];
+  shareTab: 'mine' | 'incoming' | 'pending';
+  shareSearch: string;
+  shareStatus: 'all' | 'active' | 'expired' | 'revoked';
+  trashSearch: string;
   user: UserProfile;
   sessions: SessionRecord[];
 
@@ -272,7 +275,7 @@ export function mapUserDTO(u: UserDTO): UserProfile {
 
 export function mapShareDTO(s: ShareDTO): Share {
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
-  const fullUrl = s.url.startsWith('http') ? s.url : `${origin}${s.url}`;
+  const fullUrl = !s.url || s.url.startsWith('http') ? s.url : `${origin}${s.url}`;
   return {
     id: s.id,
     fileId: s.node_id,
@@ -342,10 +345,11 @@ const EMPTY_USER: UserProfile = {
 const accountFiles = {
   shareCount: null,
   trashCount: null,
-  sharesError: null,
-  trashError: null,
-  shares: [] as Share[],
-  trash: [] as TrashItem[],
+  shareTab: 'mine',
+  shareFilter: 'all',
+  shareSearch: '',
+  shareStatus: 'all',
+  trashSearch: '',
   ...emptyFileFilters,
   currentFolderId: 'root',
   manualPolicyId: '',
@@ -414,7 +418,6 @@ const initialState: AppState = {
   listCols: { policy: true, size: true, updated: true, hash: false, meta: false },
   inspectorTab: 'details',
 
-  shareFilter: 'all',
   taskFilter: 'all',
   profileTab:
     location.hash === '#dav' ? 'dav' : location.hash === '#security' ? 'security' : 'overview',
@@ -537,8 +540,10 @@ interface AppContextValue {
   navigatePath: (path: string) => void;
   refreshFiles: () => Promise<void>;
   turnFilePage: (page: number) => Promise<void>;
+  shareList: CollectionPage<ShareListPage>;
+  trashList: CollectionPage<TrashListPage>;
   refreshShares: () => Promise<void>;
-  refreshTrash: () => Promise<void>;
+  refreshTrash: (removed?: string[] | 'all') => Promise<void>;
   refreshJobs: () => Promise<void>;
   refreshUser: () => Promise<void>;
   refreshCounts: () => Promise<void>;
@@ -552,7 +557,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<AppState>(initialState);
   const workspaceOwner =
     state.authenticated && state.overlay !== 'share' && state.nav !== 'admin' ? state.user.id : '';
-  const categories = useCategories(workspaceOwner ?? '', state.trash.length);
+  const categories = useCategories(workspaceOwner ?? '');
   const [toasts, setToasts] = useState<ToastRecord[]>([]);
   const [modal, setModal] = useState<ReactNode | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
@@ -869,56 +874,59 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const refreshShares = useCallback(async () => {
-    const session = sessionVersion.current;
-    const request = ++shareRequest.current;
-    try {
-      const list = await api.shares.list();
-      if (session !== sessionVersion.current || request !== shareRequest.current) return;
-      const shares = list.map(mapShareDTO);
-      setState((prev) => ({ ...prev, shares, shareCount: shares.length, sharesError: null }));
-    } catch (e) {
-      if (session !== sessionVersion.current || request !== shareRequest.current) return;
-      setState((prev) => ({ ...prev, sharesError: formatApiErrorMessage(e) }));
-    }
-  }, []);
-
-  const refreshTrash = useCallback(async () => {
-    const session = sessionVersion.current;
-    const request = ++trashRequest.current;
-    try {
-      const list = await api.trash.list();
-      if (session !== sessionVersion.current || request !== trashRequest.current) return;
-      setState((prev) => ({
-        ...prev,
-        trash: list.map(mapTrashDTO),
-        trashCount: list.length,
-        trashError: null,
-        selectedIds:
-          prev.nav === 'trash'
-            ? new Set(list.filter((t) => prev.selectedIds.has(t.id)).map((t) => t.id))
-            : prev.selectedIds,
-      }));
-    } catch (e) {
-      if (session !== sessionVersion.current || request !== trashRequest.current) return;
-      setState((prev) => ({ ...prev, trashError: formatApiErrorMessage(e) }));
-    }
-  }, []);
-
-  const currentNav = useRef(state.nav);
-  useLayoutEffect(() => {
-    currentNav.current = state.nav;
-  }, [state.nav]);
+  const setShareCount = useCallback(
+    (total: number) => {
+      shareRequest.current++;
+      set('shareCount', total);
+    },
+    [set],
+  );
+  const setTrashCount = useCallback(
+    (total: number) => {
+      trashRequest.current++;
+      set('trashCount', total);
+    },
+    [set],
+  );
+  const mine = state.nav === 'shares' && state.shareTab === 'mine';
+  const shareList = useCollectionPage(
+    mine ? workspaceOwner : undefined,
+    query({
+      filter: state.shareFilter,
+      status: state.shareStatus,
+      q: state.shareSearch.trim(),
+    }).slice(1),
+    api.shares.page,
+    setShareCount,
+  );
+  const trashList = useCollectionPage(
+    state.nav === 'trash' ? workspaceOwner : undefined,
+    query({ q: state.trashSearch.trim() }).slice(1),
+    api.trash.page,
+    setTrashCount,
+  );
+  const { refresh: reloadShares } = shareList;
+  const { refresh: reloadTrash } = trashList;
   const refreshCategories = categories.refresh;
+  const refreshShares = mine && workspaceOwner ? reloadShares : refreshCounts;
+  const refreshTrash = useCallback(
+    async (removed?: string[] | 'all') => {
+      if (removed) {
+        setState((prev) => {
+          if (prev.nav !== 'trash') return prev;
+          const selectedIds = new Set(prev.selectedIds);
+          if (removed === 'all') selectedIds.clear();
+          else removed.forEach((id) => selectedIds.delete(id));
+          return { ...prev, selectedIds };
+        });
+      }
+      await Promise.all([reloadTrash(), refreshCategories(), refreshCounts()]);
+    },
+    [reloadTrash, refreshCategories, refreshCounts],
+  );
   const refreshAfterTrash = useCallback(async () => {
-    const nav = currentNav.current;
-    await Promise.all([
-      refreshFiles(),
-      refreshCounts(),
-      nav === 'trash' ? refreshTrash() : refreshCategories(),
-      nav === 'shares' && refreshShares(),
-    ]);
-  }, [refreshFiles, refreshCounts, refreshTrash, refreshShares, refreshCategories]);
+    await Promise.all([refreshFiles(), refreshTrash(), reloadShares()]);
+  }, [refreshFiles, refreshTrash, reloadShares]);
 
   const refreshJobs = useCallback(async () => {
     const session = sessionVersion.current;
@@ -980,8 +988,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!workspaceOwner) return;
-    void refreshCounts();
-    void refreshJobs();
+    const timer = window.setTimeout(() => {
+      void refreshCounts();
+      void refreshJobs();
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [workspaceOwner, refreshCounts, refreshJobs]);
 
   const refreshBootstrap = useCallback(async () => {
@@ -1248,6 +1259,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       navigatePath,
       refreshFiles,
       turnFilePage,
+      shareList,
+      trashList,
       refreshShares,
       refreshTrash,
       refreshJobs,
@@ -1276,6 +1289,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       navigatePath,
       refreshFiles,
       turnFilePage,
+      shareList,
+      trashList,
       refreshShares,
       refreshTrash,
       refreshJobs,

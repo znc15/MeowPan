@@ -934,11 +934,11 @@ function ShareBody({ token }: { token: string }) {
 }
 
 export default function ShareOverlay() {
-  const { state, set, openOverlay, closeOverlay } = useApp();
+  const { state, set, openOverlay, closeOverlay, shareList } = useApp();
   const overlayRef = useRef<HTMLDivElement>(null);
   const guestToken = state.guestShareToken?.trim() ?? '';
   const ownerShare = state.activeShareOverlayId
-    ? state.shares.find((share) => share.id === state.activeShareOverlayId)
+    ? shareList.data?.items.find((share) => share.id === state.activeShareOverlayId)
     : undefined;
   const ownerToken = ownerShare?.token || extractShareToken(ownerShare?.url);
   const token = guestToken || ownerToken;
