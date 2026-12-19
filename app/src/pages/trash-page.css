@@ -1,0 +1,50 @@
+.mp-trash-page {
+  container-type: inline-size;
+}
+
+.mp-trash-page .md-checkbox {
+  flex: none;
+  border-width: 0.5px;
+  transition: none;
+}
+
+.mp-trash-page .md-checkbox:indeterminate {
+  background: var(--md-primary);
+  border-color: var(--md-primary);
+}
+
+.mp-trash-page .md-checkbox:indeterminate::after {
+  border-left: none;
+  transform: translateY(-1px);
+}
+
+.mp-trash-page .md-block-card:hover {
+  transform: none;
+  box-shadow: none;
+}
+
+.mp-trash-page button:disabled {
+  opacity: 0.5;
+}
+
+@container (width < 600px) {
+  .mp-trash-actions {
+    flex-basis: 100%;
+    justify-content: flex-end;
+  }
+
+  .mp-trash-page .mp-row {
+    gap: 4px;
+  }
+
+  .mp-trash-page .mp-text {
+    font-size: 12px;
+    padding-inline: 6px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mp-trash-page .md-checkbox::after {
+    transition: none;
+  }
+}

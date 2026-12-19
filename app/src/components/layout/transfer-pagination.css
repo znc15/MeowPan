@@ -1,0 +1,12 @@
+.mp-transfer > .mp-pagination {
+  flex: none;
+  padding-block: 8px;
+  border-top: 0.5px solid var(--md-outline-variant);
+  background: var(--md-surface-sheet);
+}
+
+@media (max-height: 480px) {
+  .mp-transfer > .mp-pagination {
+    padding-block: 4px;
+  }
+}

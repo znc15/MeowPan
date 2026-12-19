@@ -1,11 +1,13 @@
 import { selectionClass } from '../lib/select';
 import FolderPicker from '../components/files/FolderPicker';
-import { useEffect, useState, type CSSProperties } from 'react';
+import { useEffect, useState } from 'react';
 import { Icon } from '../components/ui/Icon';
+import Pagination, { usePagination } from '../components/ui/Pagination';
 import { api, ApiError, formatApiErrorMessage } from '../lib/api';
 import { formatBytes, getFileMeta } from '../lib/format';
 import { useApp } from '../lib/store';
 import type { TrashItem } from '../lib/types';
+import './trash-page.css';
 
 function formatBytesSafe(bytes: number): string {
   return bytes > 0 ? formatBytes(bytes) : '0 B';
@@ -25,6 +27,17 @@ interface RestoreBody {
   fallback_root?: boolean;
 }
 
+function restoredMessage(name: string, en: boolean) {
+  return en
+    ? `Restored “${name}”. Revoked share links remain inactive.`
+    : `已还原「${name}」，已撤销的分享链接仍保持失效`;
+}
+
+function folderCount(item: TrashItem, en: boolean) {
+  const count = item.subtreeCount ?? 0;
+  return en ? `${count} item${count === 1 ? '' : 's'}` : `含 ${count} 项`;
+}
+
 function RestoreResolverDialog({
   item,
   initialIssue,
@@ -32,7 +45,8 @@ function RestoreResolverDialog({
   item: TrashItem;
   initialIssue: 'missing_parent' | 'conflict';
 }) {
-  const { toast, closeModal, refreshFiles, refreshTrash, refreshUser } = useApp();
+  const { state, toast, closeModal, refreshFiles, refreshTrash, refreshUser } = useApp();
+  const en = state.locale === 'en-US';
   const [step, setStep] = useState<'missing_parent' | 'conflict'>(initialIssue);
   const [choice, setChoice] = useState<string>('root');
   const [busy, setBusy] = useState(false);
@@ -46,7 +60,7 @@ function RestoreResolverDialog({
       await api.trash.restore(item.id, body);
       closed = true;
       closeModal();
-      toast(`已还原「${item.name}」，已撤销的分享链接仍保持失效`);
+      toast(restoredMessage(item.name, en));
       await Promise.all([refreshFiles(), refreshTrash(), refreshUser()]);
     } catch (err) {
       if (err instanceof ApiError && err.code === 'NAME_CONFLICT') {
@@ -71,11 +85,17 @@ function RestoreResolverDialog({
     <>
       <div className="flex items-center justify-between px-6 pt-5 pb-2">
         <h2 className="text-[15px] font-semibold md-text">
-          {step === 'conflict' ? '存在同名项目' : '选择还原位置'}
+          {step === 'conflict'
+            ? en
+              ? 'Name already in use'
+              : '存在同名项目'
+            : en
+              ? 'Choose where to restore'
+              : '选择还原位置'}
         </h2>
         <button
           type="button"
-          aria-label="关闭"
+          aria-label={en ? 'Close' : '关闭'}
           onClick={closeModal}
           className="md-btn-text flex h-8 w-8 items-center justify-center rounded-[8px]"
         >
@@ -87,17 +107,23 @@ function RestoreResolverDialog({
           <div className="truncate font-semibold md-text">{item.name}</div>
           <div className="mt-0.5 text-[12px] md-text-variant">
             {formatBytesSafe(item.size)}
-            {item.type === 'folder' ? ` / 含 ${item.subtreeCount ?? 0} 项` : ''}
+            {item.type === 'folder' ? ' / ' + folderCount(item, en) : ''}
           </div>
         </div>
 
         {step === 'conflict' ? (
           <div className="md-text leading-relaxed">
-            原位置已存在同名项目，自动重命名后还原，不会覆盖现有内容。
+            {en
+              ? 'Restore with a new name to keep both items.'
+              : '原位置已存在同名项目，自动重命名后还原，不会覆盖现有内容。'}
           </div>
         ) : (
           <div className="space-y-3">
-            <div className="text-[13px] md-text">原目录已不存在，请选择还原位置。</div>
+            <div className="text-[13px] md-text">
+              {en
+                ? 'The original folder is gone. Choose a new location.'
+                : '原目录已不存在，请选择还原位置。'}
+            </div>
             <FolderPicker value={choice} onChange={setChoice} disabled={busy} />
           </div>
         )}
@@ -120,7 +146,7 @@ function RestoreResolverDialog({
               }}
               className="md-btn-text md-ripple mr-auto rounded-[10px] px-3 py-2 text-[12px] font-semibold disabled:opacity-50"
             >
-              选择其他位置
+              {en ? 'Choose another folder' : '选择其他位置'}
             </button>
           ) : null}
           <button
@@ -129,7 +155,7 @@ function RestoreResolverDialog({
             onClick={closeModal}
             className="md-btn-text md-ripple rounded-[10px] px-4 py-2 text-[12px] font-semibold disabled:opacity-50"
           >
-            取消
+            {en ? 'Cancel' : '取消'}
           </button>
           {step === 'conflict' ? (
             <button
@@ -138,7 +164,13 @@ function RestoreResolverDialog({
               onClick={() => void submit({ auto_rename: true })}
               className="md-btn-filled md-ripple rounded-[10px] px-4 py-2 text-[12px] font-semibold disabled:opacity-50"
             >
-              {busy ? '还原中...' : '自动重命名并还原'}
+              {busy
+                ? en
+                  ? 'Restoring…'
+                  : '还原中…'
+                : en
+                  ? 'Rename and restore'
+                  : '自动重命名并还原'}
             </button>
           ) : (
             <button
@@ -151,7 +183,7 @@ function RestoreResolverDialog({
               }
               className="md-btn-filled md-ripple rounded-[10px] px-4 py-2 text-[12px] font-semibold disabled:opacity-50"
             >
-              {busy ? '还原中...' : '还原'}
+              {busy ? (en ? 'Restoring…' : '还原中…') : en ? 'Restore' : '还原'}
             </button>
           )}
         </div>
@@ -161,7 +193,8 @@ function RestoreResolverDialog({
 }
 
 function PurgeDialog({ item }: { item: TrashItem }) {
-  const { toast, closeModal, refreshTrash, refreshUser } = useApp();
+  const { state, toast, closeModal, refreshTrash, refreshUser } = useApp();
+  const en = state.locale === 'en-US';
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -173,7 +206,7 @@ function PurgeDialog({ item }: { item: TrashItem }) {
       await api.trash.purge(item.id);
       closed = true;
       closeModal();
-      toast('已彻底删除');
+      toast(en ? 'Permanently deleted' : '已彻底删除');
       await Promise.all([refreshTrash(), refreshUser()]);
     } catch (err) {
       setError(formatApiErrorMessage(err));
@@ -185,10 +218,12 @@ function PurgeDialog({ item }: { item: TrashItem }) {
   return (
     <>
       <div className="flex items-center justify-between px-6 pt-5 pb-2">
-        <h2 className="text-[15px] font-semibold md-text">彻底删除</h2>
+        <h2 className="text-[15px] font-semibold md-text">
+          {en ? 'Delete permanently' : '彻底删除'}
+        </h2>
         <button
           type="button"
-          aria-label="关闭"
+          aria-label={en ? 'Close' : '关闭'}
           onClick={closeModal}
           className="md-btn-text flex h-8 w-8 items-center justify-center rounded-[8px]"
         >
@@ -200,13 +235,21 @@ function PurgeDialog({ item }: { item: TrashItem }) {
           <div className="truncate font-semibold md-text">{item.name}</div>
           <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-[12px] md-text-variant">
             <span>
-              {item.type === 'folder' ? `文件夹 / 含 ${item.subtreeCount ?? 0} 项` : '文件'}
+              {item.type === 'folder'
+                ? (en ? 'Folder / ' : '文件夹 / ') + folderCount(item, en)
+                : en
+                  ? 'File'
+                  : '文件'}
             </span>
-            <span className="tabular-nums">大小 {formatBytesSafe(item.size)}</span>
+            <span className="tabular-nums">
+              {en ? 'Size' : '大小'} {formatBytesSafe(item.size)}
+            </span>
             <span>{item.policy}</span>
           </div>
         </div>
-        <div className="text-[13px] md-text">彻底删除后无法恢复。</div>
+        <div className="text-[13px] md-text">
+          {en ? 'This cannot be undone.' : '彻底删除后无法恢复。'}
+        </div>
         {error ? (
           <div className="mp-status-error flex items-start gap-2 rounded-[12px] px-3.5 py-2.5 text-[12px]">
             <Icon name="alert-circle" className="mt-0.5 h-4 w-4 shrink-0" />
@@ -220,7 +263,7 @@ function PurgeDialog({ item }: { item: TrashItem }) {
             onClick={closeModal}
             className="md-btn-text md-ripple rounded-[10px] px-4 py-2 text-[12px] font-semibold disabled:opacity-50"
           >
-            取消
+            {en ? 'Cancel' : '取消'}
           </button>
           <button
             type="button"
@@ -229,7 +272,7 @@ function PurgeDialog({ item }: { item: TrashItem }) {
             className="md-ripple rounded-[10px] px-4 py-2 text-[12px] font-semibold text-white disabled:opacity-50"
             style={{ backgroundColor: 'var(--rx-red-9)' }}
           >
-            {busy ? '删除中...' : '彻底删除'}
+            {busy ? (en ? 'Deleting…' : '删除中…') : en ? 'Delete permanently' : '彻底删除'}
           </button>
         </div>
       </div>
@@ -238,7 +281,8 @@ function PurgeDialog({ item }: { item: TrashItem }) {
 }
 
 function EmptyTrashDialog({ items, totalBytes }: { items: TrashItem[]; totalBytes: number }) {
-  const { toast, closeModal, refreshTrash, refreshUser } = useApp();
+  const { state, toast, closeModal, refreshTrash, refreshUser } = useApp();
+  const en = state.locale === 'en-US';
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -250,7 +294,7 @@ function EmptyTrashDialog({ items, totalBytes }: { items: TrashItem[]; totalByte
       await api.trash.empty();
       closed = true;
       closeModal();
-      toast('回收站已清空');
+      toast(en ? 'Trash emptied' : '回收站已清空');
       await Promise.all([refreshTrash(), refreshUser()]);
     } catch (err) {
       setError(formatApiErrorMessage(err));
@@ -262,10 +306,10 @@ function EmptyTrashDialog({ items, totalBytes }: { items: TrashItem[]; totalByte
   return (
     <>
       <div className="flex items-center justify-between px-6 pt-5 pb-2">
-        <h2 className="text-[15px] font-semibold md-text">清空回收站</h2>
+        <h2 className="text-[15px] font-semibold md-text">{en ? 'Empty trash' : '清空回收站'}</h2>
         <button
           type="button"
-          aria-label="关闭"
+          aria-label={en ? 'Close' : '关闭'}
           onClick={closeModal}
           className="md-btn-text flex h-8 w-8 items-center justify-center rounded-[8px]"
         >
@@ -274,9 +318,13 @@ function EmptyTrashDialog({ items, totalBytes }: { items: TrashItem[]; totalByte
       </div>
       <div className="space-y-4 px-6 pb-6 pt-2 text-[13px]">
         <div className="md-container rounded-[12px] px-3.5 py-3 text-[13px] md-text">
-          将彻底删除 {items.length} 个项目，共 {formatBytesSafe(totalBytes)}。
+          {en
+            ? `Permanently delete all items in the trash (${items.length}, ${formatBytesSafe(totalBytes)})?`
+            : `将彻底删除回收站中的全部 ${items.length} 项，共 ${formatBytesSafe(totalBytes)}。`}
         </div>
-        <div className="text-[13px] md-text">彻底删除后无法恢复。</div>
+        <div className="text-[13px] md-text">
+          {en ? 'This cannot be undone.' : '彻底删除后无法恢复。'}
+        </div>
         {error ? (
           <div className="mp-status-error flex items-start gap-2 rounded-[12px] px-3.5 py-2.5 text-[12px]">
             <Icon name="alert-circle" className="mt-0.5 h-4 w-4 shrink-0" />
@@ -290,7 +338,7 @@ function EmptyTrashDialog({ items, totalBytes }: { items: TrashItem[]; totalByte
             onClick={closeModal}
             className="md-btn-text md-ripple rounded-[10px] px-4 py-2 text-[12px] font-semibold disabled:opacity-50"
           >
-            取消
+            {en ? 'Cancel' : '取消'}
           </button>
           <button
             type="button"
@@ -299,7 +347,7 @@ function EmptyTrashDialog({ items, totalBytes }: { items: TrashItem[]; totalByte
             className="md-ripple rounded-[10px] px-4 py-2 text-[12px] font-semibold text-white disabled:opacity-50"
             style={{ backgroundColor: 'var(--rx-red-9)' }}
           >
-            {busy ? '清空中...' : '清空回收站'}
+            {busy ? (en ? 'Emptying…' : '清空中…') : en ? 'Empty trash' : '清空回收站'}
           </button>
         </div>
       </div>
@@ -309,14 +357,25 @@ function EmptyTrashDialog({ items, totalBytes }: { items: TrashItem[]; totalByte
 
 export default function TrashPage() {
   const { state, set, toast, openModal, refreshFiles, refreshTrash, refreshUser } = useApp();
-  const animCls = state.animateEntrance ? 'md-stagger' : '';
   const [restoringId, setRestoringId] = useState<string | null>(null);
+  const en = state.locale === 'en-US';
+  const { items, page, pages, total, setPage } = usePagination(state.trash, 10, state.user.id);
 
   useEffect(() => {
     void refreshTrash();
   }, [refreshTrash]);
 
   const chosen = state.trash.filter((t) => state.selectedIds.has(t.id));
+  const selectedOnPage = items.filter((t) => state.selectedIds.has(t.id)).length;
+  const toggleSelection = (targets: TrashItem[], checked: boolean) =>
+    set('selectedIds', (prev) => {
+      const next = new Set(prev);
+      for (const item of targets) {
+        if (checked) next.add(item.id);
+        else next.delete(item.id);
+      }
+      return next;
+    });
   const totalTrashSize = state.trash.reduce((sum, item) => sum + (item.size || 0), 0);
   const retentionDays = state.trash[0]?.retentionDays ?? 30;
 
@@ -324,7 +383,7 @@ export default function TrashPage() {
     setRestoringId(item.id);
     try {
       await api.trash.restore(item.id, {});
-      toast(`已还原「${item.name}」，已撤销的分享链接仍保持失效`);
+      toast(restoredMessage(item.name, en));
       await Promise.all([refreshFiles(), refreshTrash(), refreshUser()]);
     } catch (err) {
       if (err instanceof ApiError && err.code === 'NAME_CONFLICT') {
@@ -345,95 +404,120 @@ export default function TrashPage() {
   };
 
   return (
-    <>
-      <div className="md-container mb-5 flex flex-wrap items-center justify-between gap-3 rounded-[16px] p-4">
-        <div className="flex items-center gap-3">
-          <div className="mp-status-error flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px]">
-            <Icon name="trash-2" className="h-5 w-5" />
-          </div>
-          <div>
-            <div className="text-[15px] font-semibold md-text">
-              可释放 {formatBytesSafe(totalTrashSize)} 存储空间
+    <div className="mp-trash-page">
+      {total > 0 && (
+        <div className="md-container mb-2 flex flex-wrap items-center justify-between gap-3 rounded-[16px] p-4">
+          <div className="flex items-center gap-3">
+            <div className="mp-status-error flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px]">
+              <Icon name="trash-2" className="h-5 w-5" />
             </div>
-            <div className="text-[12px] md-text-variant">回收站保留 {retentionDays} 天</div>
+            <div>
+              <div className="text-[15px] font-semibold md-text">
+                {en
+                  ? `Free up ${formatBytesSafe(totalTrashSize)}`
+                  : `可释放 ${formatBytesSafe(totalTrashSize)}`}
+              </div>
+              <div className="text-[12px] md-text-variant">
+                {en ? `Kept for ${retentionDays} days` : `回收站保留 ${retentionDays} 天`}
+              </div>
+            </div>
           </div>
-        </div>
-        {chosen.length > 0 && (
-          <div className="mp-row">
-            <button
-              className="mp-text"
-              disabled={!!restoringId}
-              onClick={async () => {
-                setRestoringId('batch');
-                let failed = 0;
-                for (const t of chosen) {
-                  try {
-                    await api.trash.restore(t.id);
-                  } catch {
-                    failed++;
-                  }
-                }
-                await Promise.all([refreshFiles(), refreshTrash(), refreshUser()]);
-                setRestoringId(null);
-                set('selectedIds', new Set());
-                toast(
-                  failed ? '有 ' + failed + ' 项还原失败，请逐项还原' : '所选项目已还原',
-                  failed ? 'error' : 'success',
-                );
-              }}
-            >
-              还原所选 ({chosen.length})
-            </button>
-            <button className="mp-text" onClick={() => set('selectedIds', new Set())}>
-              取消选择
-            </button>
-          </div>
-        )}
-        {state.trash.length > 0 ? (
           <button
             type="button"
             id="empty-trash-btn"
+            disabled={!!restoringId}
             onClick={() =>
               openModal(<EmptyTrashDialog items={state.trash} totalBytes={totalTrashSize} />)
             }
-            className="md-ripple rounded-[10px] px-4 py-2 text-[12px] font-semibold text-[var(--rx-red-11)] hover:bg-[var(--rx-red-3)]"
+            className="md-ripple ml-auto rounded-[10px] px-2 py-2 text-[12px] font-semibold text-[var(--rx-red-11)] hover:bg-[var(--rx-red-3)] disabled:opacity-50"
           >
-            清空回收站
+            {en ? 'Empty trash' : '清空回收站'}
           </button>
-        ) : null}
-      </div>
+        </div>
+      )}
+      {total > 0 && (
+        <div className="mp-row mb-2 px-3.5">
+          <label className="mr-auto inline-flex min-h-10 cursor-pointer items-center gap-3 text-[13px] font-semibold md-text">
+            <input
+              type="checkbox"
+              className="md-checkbox"
+              checked={selectedOnPage === items.length}
+              ref={(el) => {
+                if (el) el.indeterminate = selectedOnPage > 0 && selectedOnPage < items.length;
+              }}
+              disabled={restoringId === 'batch'}
+              onChange={(e) => toggleSelection(items, e.target.checked)}
+            />
+            {en ? 'Select page' : '全选本页'}
+          </label>
+          {chosen.length > 0 && (
+            <>
+              <button
+                className="mp-text"
+                disabled={!!restoringId}
+                onClick={async () => {
+                  setRestoringId('batch');
+                  let failed = 0;
+                  for (const t of chosen) {
+                    try {
+                      await api.trash.restore(t.id);
+                    } catch {
+                      failed++;
+                    }
+                  }
+                  await Promise.all([refreshFiles(), refreshTrash(), refreshUser()]);
+                  setRestoringId(null);
+                  toast(
+                    failed
+                      ? en
+                        ? `Could not restore ${failed} item${failed === 1 ? '' : 's'}. Try restoring individually.`
+                        : `有 ${failed} 项还原失败，请逐项还原`
+                      : en
+                        ? 'Selected items restored'
+                        : '所选项目已还原',
+                    failed ? 'error' : 'success',
+                  );
+                }}
+              >
+                {en ? 'Restore selected' : '还原所选'} ({chosen.length})
+              </button>
+              <button
+                className="mp-text"
+                aria-label={en ? 'Clear selection' : '取消选择'}
+                disabled={restoringId === 'batch'}
+                onClick={() => set('selectedIds', new Set())}
+              >
+                {en ? 'Clear' : '取消选择'}
+              </button>
+            </>
+          )}
+        </div>
+      )}
 
-      {state.trash.length === 0 ? (
+      {total === 0 ? (
         <div className="md-container rounded-[16px] p-10 text-center text-[13px] md-text-variant">
-          回收站是空的
+          {en ? 'Trash is empty' : '回收站是空的'}
         </div>
       ) : (
         <div className="space-y-2.5">
-          {state.trash.map((item, idx) => {
+          {items.map((item) => {
             const meta = getFileMeta(item.type);
             const isFolder = item.type === 'folder';
             const isSelected = state.selectedIds.has(item.id);
-            const busy = restoringId === item.id || restoringId === 'batch';
+            const busy = restoringId === item.id || (restoringId === 'batch' && isSelected);
             return (
               <div
                 key={item.id}
-                style={{ '--i': idx } as CSSProperties}
-                className={`md-block-card group ${isSelected ? 'selected' : ''} ${animCls} flex flex-wrap items-center justify-between gap-3 p-3.5`}
+                className={`md-block-card group ${isSelected ? 'selected' : ''} flex flex-wrap items-center justify-between gap-3 p-3.5`}
               >
                 <div className="flex min-w-0 flex-1 items-center gap-3">
                   <input
                     type="checkbox"
-                    aria-label={'选择 ' + item.name}
+                    aria-label={(en ? 'Select ' : '选择 ') + item.name}
                     className={selectionClass(isSelected, chosen.length)}
                     checked={isSelected}
-                    onChange={() =>
-                      set('selectedIds', (prev) => {
-                        const next = new Set(prev);
-                        if (isSelected) next.delete(item.id);
-                        else next.add(item.id);
-                        return next;
-                      })
-                    }
+                    disabled={restoringId === 'batch'}
+                    onChange={(e) => toggleSelection([item], e.target.checked)}
                   />
                   <div
                     className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] ${meta.bg} ${meta.text}`}
@@ -445,37 +529,51 @@ export default function TrashPage() {
                     <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] md-text-variant">
                       <span className="tabular-nums">{formatBytesSafe(item.size)}</span>
                       <span>{item.policy}</span>
-                      {isFolder ? <span>含 {item.subtreeCount ?? 0} 项</span> : null}
-                      <span>保留 {item.retentionDays ?? 30} 天</span>
-                      <span>删除于 {item.deletedAt}</span>
-                      <span>清理于 {formatDateTime(item.purgeAt)}</span>
+                      {isFolder && <span>{folderCount(item, en)}</span>}
+                      <span>
+                        {en ? 'Deleted' : '删除于'} {item.deletedAt}
+                      </span>
+                      <span>
+                        {en ? 'Expires' : '清理于'} {formatDateTime(item.purgeAt)}
+                      </span>
                     </div>
                   </div>
                 </div>
-                <div className="flex shrink-0 items-center gap-2">
+                <div className="mp-trash-actions flex shrink-0 items-center gap-2">
                   <button
                     type="button"
                     data-restore-trash={item.id}
-                    disabled={busy}
+                    disabled={!!restoringId}
                     onClick={() => void handleRestore(item)}
                     className="md-btn-tonal md-ripple rounded-[10px] px-4 py-1.5 text-[12px] font-semibold disabled:opacity-50"
                   >
-                    {busy ? '还原中...' : '还原'}
+                    {busy ? (en ? 'Restoring…' : '还原中…') : en ? 'Restore' : '还原'}
                   </button>
                   <button
                     type="button"
                     data-purge-trash={item.id}
+                    disabled={!!restoringId}
                     onClick={() => openModal(<PurgeDialog item={item} />)}
                     className="md-ripple rounded-[10px] px-3.5 py-1.5 text-[12px] font-semibold text-[var(--rx-red-11)] hover:bg-[var(--rx-red-3)]"
                   >
-                    彻底删除
+                    {en ? 'Delete permanently' : '彻底删除'}
                   </button>
                 </div>
               </div>
             );
           })}
+          <Pagination
+            page={page}
+            pages={pages}
+            total={total}
+            disabled={restoringId === 'batch'}
+            onChange={(next) => {
+              setPage(next);
+              document.getElementById('content-scroll')?.scrollTo(0, 0);
+            }}
+          />
         </div>
       )}
-    </>
+    </div>
   );
 }

@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { Icon } from '../ui/Icon';
+import Pagination, { usePagination } from '../ui/Pagination';
 import { useApp } from '../../lib/store';
 import { formatBytes } from '../../lib/format';
 import { messages } from '../../lib/i18n';
@@ -13,6 +14,7 @@ import {
   type UploadTransfer,
 } from '../../features/upload';
 import './transfer-widget.css';
+import './transfer-pagination.css';
 
 const zh = {
   status: {
@@ -72,6 +74,7 @@ function formatSize(bytes: number): string {
 
 export default function TransferWidget() {
   const { state, set, goNav } = useApp();
+  const queuePage = usePagination(state.transfers, 5, state.transfers[0]?.id);
   const prevIdsRef = useRef<Set<string>>(new Set());
   useEffect(watchUploadConnection, []);
 
@@ -153,6 +156,7 @@ export default function TransferWidget() {
         </div>
       </div>
       <div
+        key={queuePage.page}
         id="transfer-list"
         aria-live="polite"
         hidden={state.transferMinimized}
@@ -164,7 +168,7 @@ export default function TransferWidget() {
             <span>{labels.empty}</span>
           </div>
         ) : (
-          state.transfers.map((t: UploadTransfer) => {
+          queuePage.items.map((t: UploadTransfer) => {
             const isActive =
               t.status === 'queued' || t.status === 'uploading' || t.status === 'paused';
             const isFailed = t.status === 'failed' || t.status === 'canceled';
@@ -308,6 +312,9 @@ export default function TransferWidget() {
           })
         )}
       </div>
+      {!state.transferMinimized && (
+        <Pagination page={queuePage.page} pages={queuePage.pages} onChange={queuePage.setPage} />
+      )}
     </div>
   );
 }
