@@ -209,7 +209,7 @@ type OfficeSession = { action_url: string; access_token: string; access_token_tt
 function OfficeFrame({ session, file }: { session: OfficeSession; file: Item }) {
   const form = useRef<HTMLFormElement>(null);
   const posted = useRef(false);
-  const { refreshFiles, refreshUser } = useApp();
+  const { refreshFiles, refreshUser, state } = useApp();
   useEffect(() => {
     if (!posted.current) {
       form.current?.submit();
@@ -228,7 +228,7 @@ function OfficeFrame({ session, file }: { session: OfficeSession; file: Item }) 
       </form>
       <iframe
         name="meowpan-office"
-        title="在线 Office"
+        title={state.locale === 'en-US' ? 'Office Online' : '在线 Office'}
         className="mp-office-frame"
         referrerPolicy="no-referrer"
         allow="clipboard-read; clipboard-write; fullscreen"
@@ -239,7 +239,8 @@ function OfficeFrame({ session, file }: { session: OfficeSession; file: Item }) 
 }
 
 function OfficeLaunch({ file, options }: { file: Item; options: OfficeOptions }) {
-  const { openModal } = useApp();
+  const { openModal, state } = useApp();
+  const en = state.locale === 'en-US';
   const a = useAction();
   function launch(mode: 'view' | 'edit') {
     void a.run(async () => {
@@ -251,9 +252,11 @@ function OfficeLaunch({ file, options }: { file: Item; options: OfficeOptions })
     }, '');
   }
   return (
-    <Popup title="在线 Office">
+    <Popup title={en ? 'Office Online' : '在线 Office'}>
       <div>
-        允许 <strong>{options.host}</strong> 打开「{file.name}」？
+        {en ? 'Allow ' : '允许 '}
+        <strong>{options.host}</strong>
+        {en ? ` to open “${file.name}”?` : ` 打开「${file.name}」？`}
       </div>
       <Notice error={a.error} />
       <div className="mp-end">
@@ -263,12 +266,12 @@ function OfficeLaunch({ file, options }: { file: Item; options: OfficeOptions })
             disabled={a.busy}
             onClick={() => launch('view')}
           >
-            只读打开
+            {en ? 'Open read-only' : '只读打开'}
           </button>
         )}
         {options.can_write && (
           <button className="mp-button" disabled={a.busy} onClick={() => launch('edit')}>
-            协作编辑
+            {en ? 'Edit together' : '协作编辑'}
           </button>
         )}
       </div>
@@ -281,7 +284,7 @@ export function OfficeButton({ file }: { file: Item }) {
   return officeFile.test(file.name) ? <OfficeEntry key={file.id} file={file} /> : null;
 }
 function OfficeEntry({ file }: { file: Item }) {
-  const { openModal } = useApp();
+  const { openModal, state } = useApp();
   const path = filePath(file) + '/office';
   const option = useResource(useCallback(() => requestData<OfficeOptions>(path), [path]));
   const options = option.data;
@@ -292,7 +295,7 @@ function OfficeEntry({ file }: { file: Item }) {
       onClick={() => openModal(<OfficeLaunch file={file} options={options} />)}
     >
       <FilePenLine size={16} />
-      在线 Office
+      {state.locale === 'en-US' ? 'Office Online' : '在线 Office'}
     </button>
   ) : null;
 }

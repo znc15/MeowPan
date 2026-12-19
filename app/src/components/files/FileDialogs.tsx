@@ -2,12 +2,13 @@ import { ClassifyDialog } from '../../features/Categories';
 import ShareExpiry from '../../features/ShareExpiry';
 import FolderPicker from './FolderPicker';
 import { selectionRoots } from '../../lib/browse';
-import { DirectLinks, TextPreview, editable } from './FileExtras';
+import { DirectLinks } from './FileExtras';
+import FilePreview from './FilePreview';
 import Select from '../ui/Select';
 import { useCallback, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { api, apiUrl, ApiError, formatApiErrorMessage } from '../../lib/api';
 import { useApp } from '../../lib/store';
-import { formatBytes, getFileMeta } from '../../lib/format';
+import { getFileMeta } from '../../lib/format';
 import type { FileItem, MenuItem } from '../../lib/types';
 import { Icon } from '../ui/Icon';
 import { triggerDownload, useFileActions } from './fileUtils';
@@ -82,137 +83,14 @@ export function FileImagePreview({
   );
 }
 
-function PreviewImageBody({ file }: { file: FileItem }) {
-  const [failed, setFailed] = useState(false);
-
-  if (failed) {
-    const meta = getFileMeta(file.type);
-    return (
-      <div className="md-sheet flex h-64 flex-col items-center justify-center rounded-[16px] p-5 text-center">
-        <div
-          className={`flex h-14 w-14 items-center justify-center rounded-[14px] ${meta.bg} ${meta.text}`}
-        >
-          <Icon name={meta.icon} className="h-7 w-7" />
-        </div>
-        <p className="mt-3 text-[13px] md-text-variant">图片预览加载失败，可下载原文件查看</p>
-      </div>
-    );
-  }
-
-  return (
-    <div className="md-sheet flex items-center justify-center overflow-hidden rounded-[16px]">
-      <img
-        src={api.files.previewUrl(file.id)}
-        alt={file.name}
-        className="max-h-80 w-full object-contain"
-        onError={() => setFailed(true)}
-      />
-    </div>
-  );
-}
-
 export function PreviewDialog({ file }: { file: FileItem }) {
-  const { state, openModal, closeModal } = useApp();
-  const current = state.files.find((f) => f.id === file.id) ?? file;
-  const isAudio = file.mediaKind === 'audio' || Boolean(file.mimeType?.startsWith('audio/'));
-  const previewUrl = api.files.previewUrl(file.id);
-  const downloadUrl = api.files.downloadUrl(file.id);
-
-  let body: ReactNode;
-  if (file.type === 'image') {
-    body = <PreviewImageBody file={file} />;
-  } else if (file.type === 'video') {
-    body = isAudio ? (
-      <div className="md-sheet rounded-[16px] p-5">
-        <div className="mb-4 flex items-center gap-3">
-          <div className="flex h-12 w-12 items-center justify-center rounded-[12px] bg-violet-500/15 text-violet-600 dark:text-violet-300">
-            <Icon name="music" className="h-6 w-6" />
-          </div>
-          <div className="min-w-0">
-            <div className="truncate text-[13px] font-semibold md-text">{file.name}</div>
-            <div className="text-[12px] md-text-variant">{file.policy}</div>
-          </div>
-        </div>
-        <audio controls preload="metadata" src={previewUrl} className="w-full" />
-      </div>
-    ) : (
-      <div className="overflow-hidden rounded-[16px] bg-black">
-        <video controls preload="metadata" src={previewUrl} className="max-h-80 w-full" />
-      </div>
-    );
-  } else if (editable(file) && file.size <= 2097152) {
-    body = <TextPreview file={file} />;
-  } else if (file.type === 'pdf' || file.type === 'doc' || file.type === 'code') {
-    body = (
-      <iframe
-        sandbox=""
-        src={previewUrl}
-        title={`${file.name} 预览`}
-        className="md-sheet h-80 w-full rounded-[16px] border-0"
-      />
-    );
-  } else {
-    const meta = getFileMeta(file.type);
-    body = (
-      <div className="md-sheet flex h-56 flex-col items-center justify-center rounded-[16px] p-5 text-center">
-        <div
-          className={`flex h-14 w-14 items-center justify-center rounded-[14px] ${meta.bg} ${meta.text}`}
-        >
-          <Icon name={meta.icon} className="h-7 w-7" />
-        </div>
-        <p className="mt-3 text-[13px] md-text-variant">该类型暂不支持在线预览，请下载后查看</p>
-      </div>
-    );
-  }
-
+  const { openModal } = useApp();
   return (
-    <>
-      <div className="flex items-center justify-between px-6 pt-5 pb-3">
-        <div className="min-w-0 pr-3">
-          <div className="truncate text-base font-semibold md-text">{file.name}</div>
-          <div className="tabular-nums flex items-center gap-2 text-xs md-text-variant">
-            <span>{formatBytes(current.size)}</span>
-            <span>{file.policy}</span>
-          </div>
-        </div>
-        <button
-          type="button"
-          data-close-modal
-          aria-label="关闭"
-          onClick={closeModal}
-          className="md-btn-text flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px]"
-        >
-          <Icon name="x" className="h-5 w-5" />
-        </button>
-      </div>
-      <div className="px-6 py-2">{body}</div>
-      <div className="flex flex-wrap items-center justify-end gap-2 px-6 py-5">
-        <button
-          type="button"
-          className="mp-text"
-          onClick={() => openModal(<DirectLinks file={file} />)}
-        >
-          获取直链
-        </button>
-        <button
-          type="button"
-          data-action="share"
-          data-id={file.id}
-          onClick={() => openModal(<ShareDialog file={file} />)}
-          className="md-btn-tonal md-ripple rounded-[10px] px-5 py-2 text-xs font-semibold"
-        >
-          创建分享
-        </button>
-        <a
-          id="modal-download-btn"
-          href={downloadUrl}
-          download={file.name}
-          className="md-btn-filled md-ripple inline-flex items-center rounded-[10px] px-5 py-2 text-xs font-semibold no-underline"
-        >
-          下载
-        </a>
-      </div>
-    </>
+    <FilePreview
+      file={file}
+      onShare={(current) => openModal(<ShareDialog file={current} />)}
+      onLinks={(current) => openModal(<DirectLinks file={current} />)}
+    />
   );
 }
 

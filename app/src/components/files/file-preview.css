@@ -1,0 +1,219 @@
+#modal-root #modal-box:has(> .mp-preview) {
+  max-width: 1120px;
+  overflow: hidden;
+}
+.mp-preview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  height: min(880px, 90dvh, 100dvh - 32px);
+  background: var(--md-surface-sheet);
+  color: var(--md-on-surface);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.mp-preview-header,
+.mp-preview-tools,
+.mp-preview-pager,
+.mp-preview-btn,
+.mp-preview-icon {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.mp-preview-header {
+  grid-column: 1 / -1;
+  padding: 14px 16px 14px 20px;
+}
+.mp-preview-header h2 {
+  font-size: 16px;
+  outline: none;
+}
+.mp-preview-icon,
+.mp-preview-btn {
+  justify-content: center;
+  flex-shrink: 0;
+  min-width: 40px;
+  height: 40px;
+  border-radius: var(--md-radius-ctrl);
+}
+.mp-preview-icon {
+  margin-right: 6px;
+}
+.mp-preview-btn {
+  padding-inline: 9px;
+  font-weight: 550;
+  white-space: nowrap;
+}
+.mp-preview-btn:not(.mp-tonal) {
+  color: var(--md-on-surface-variant);
+}
+.mp-preview-btn:not(.mp-tonal):enabled:hover {
+  background-color: var(--md-surface-container-high);
+  color: var(--md-on-surface);
+}
+.mp-preview-btn[aria-pressed='true'] {
+  color: var(--md-primary);
+  background-color: var(--md-surface-container);
+}
+.mp-preview button:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+.mp-preview-stage {
+  grid-area: 2 / 1 / 3 / -1;
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  background: var(--md-surface-container-low);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.mp-preview-stage:focus-visible {
+  outline-offset: -2px;
+}
+.mp-preview-stage video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.mp-preview-stage audio {
+  width: min(440px, 90%);
+}
+.mp-preview-image {
+  display: flex;
+  user-select: none;
+  touch-action: pan-y pinch-zoom;
+  cursor: zoom-in;
+}
+.mp-preview-image[data-pan] {
+  touch-action: auto;
+  cursor: grab;
+}
+.mp-preview-image[data-pan]:active {
+  cursor: grabbing;
+}
+.mp-preview-canvas {
+  flex: none;
+  margin: auto;
+  position: relative;
+  overflow: hidden;
+}
+.mp-preview-canvas img {
+  position: absolute;
+  max-width: none;
+  left: 50%;
+  top: 50%;
+}
+.mp-preview-text {
+  resize: none;
+  padding: clamp(16px, 3vw, 32px);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 14px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 4;
+  user-select: text;
+}
+.mp-preview-pager,
+.mp-preview-tools {
+  min-width: 0;
+  min-height: 64px;
+  padding: 10px 16px;
+}
+.mp-preview-pager {
+  grid-area: 3 / 2;
+}
+.mp-preview-pager span {
+  min-width: 64px;
+  text-align: center;
+  font-weight: 550;
+}
+.mp-preview-tools {
+  grid-area: 3 / 1;
+  gap: 4px;
+}
+.mp-preview-tools .mp-sub {
+  margin-left: 10px;
+}
+.mp-preview-tools .tabular-nums {
+  min-width: 60px;
+}
+.mp-preview-editor {
+  grid-column: 1 / -1;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.mp-preview-editor [role='alert'] {
+  margin-right: auto;
+  color: var(--rx-red-11);
+  overflow-wrap: anywhere;
+}
+@media (max-width: 760px), (max-height: 520px) {
+  #modal-root:has(.mp-preview) {
+    padding: 0;
+  }
+  #modal-root #modal-box:has(> .mp-preview) {
+    max-height: 100dvh;
+    border-radius: 0;
+  }
+  .mp-preview {
+    height: 100dvh;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+      env(safe-area-inset-left);
+  }
+  .mp-preview-header {
+    padding: 8px;
+    padding-left: 14px;
+    gap: 2px;
+  }
+  .mp-preview-icon,
+  .mp-preview-header .mp-preview-btn span,
+  .mp-preview-tools[role='group'] .mp-sub {
+    display: none;
+  }
+  .mp-preview-header h2 {
+    font-size: 14px;
+  }
+  .mp-preview-header .mp-preview-btn {
+    padding: 0;
+  }
+  .mp-preview-btn {
+    min-width: 44px;
+    height: 44px;
+  }
+  .mp-preview-text {
+    font-size: 16px;
+  }
+  .mp-preview-tools,
+  .mp-preview-pager {
+    padding: 4px 8px;
+    min-height: 52px;
+    justify-content: center;
+  }
+}
+@media (max-width: 540px) {
+  .mp-preview {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr) auto auto;
+  }
+  .mp-preview-tools {
+    flex-wrap: wrap;
+  }
+  .mp-preview-pager {
+    grid-area: 4 / 1;
+    gap: 20px;
+  }
+  .mp-preview-editor {
+    padding: 10px 16px;
+    justify-content: flex-end;
+  }
+  .mp-preview-editor [role='alert'] {
+    width: 100%;
+  }
+}
