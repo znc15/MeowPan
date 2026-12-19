@@ -92,6 +92,8 @@ const zh = {
   sort: { name: '名称', updatedAt: '修改时间', size: '大小' },
   availablePolicies: (count: number) => `${count} 个可用存储策略`,
   tabs: {
+    files: '文件与传输',
+    sharing: '分享默认值',
     account: '账户资料',
     notifications: '通知偏好',
     policies: '存储策略',
@@ -258,6 +260,8 @@ const en: typeof zh = {
   sort: { name: 'Name', updatedAt: 'Modified', size: 'Size' },
   availablePolicies: (count) => `${count} storage ${count === 1 ? 'policy' : 'policies'} available`,
   tabs: {
+    files: 'Files & transfers',
+    sharing: 'Sharing defaults',
     account: 'Account',
     notifications: 'Notifications',
     policies: 'Storage policies',

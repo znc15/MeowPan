@@ -1,3 +1,4 @@
+import { classify } from '../lib/categories';
 import { useCallback, useEffect, useMemo } from 'react';
 import { api, ApiError, formatApiErrorMessage } from '../lib/api';
 import { findChildFolder } from '../lib/browse';
@@ -7,6 +8,8 @@ import type { Transfer } from '../lib/types';
 type ToastFn = (message: string, variant?: 'info' | 'error' | 'success') => void;
 
 interface UploadRuntime {
+  slots: number;
+  refreshCategories: () => Promise<void>;
   set: SetState;
   toast: ToastFn;
   refreshFiles: () => Promise<void>;
@@ -18,6 +21,7 @@ export interface UploadTransfer extends Transfer {
 }
 
 interface UploadRecord {
+  categoryId?: string;
   file: File;
   parentId: string;
   policyId?: string;
@@ -191,7 +195,7 @@ async function runUpload(id: string, record: UploadRecord) {
       record.resolveParent = undefined;
     }
     signal.throwIfAborted();
-    await api.uploads.uploadFileResumable(record.file, {
+    const node = await api.uploads.uploadFileResumable(record.file, {
       parentId: record.parentId,
       policyId: record.policyId,
       uploadId: record.uploadId,
@@ -221,6 +225,13 @@ async function runUpload(id: string, record: UploadRecord) {
         patchTransfer(id, { speed: '正在合并' });
       },
     });
+    if (record.categoryId && uploadRecords.has(id)) {
+      try {
+        await classify(record.categoryId, [node.id]);
+      } catch (e) {
+        runtime?.toast('文件已上传，加入分类失败：' + formatApiErrorMessage(e), 'error');
+      }
+    }
     finishTransfer(id, record);
   } catch (err) {
     if (!uploadRecords.has(id) || record.cancel) return;
@@ -240,18 +251,22 @@ async function runUpload(id: string, record: UploadRecord) {
   }
 }
 
-// Picks, folder batches and manual retries share the same two file slots.
+// Picks, folder batches and manual retries share the same file slots.
 function pump() {
   if (!runtime || !navigator.onLine) return;
   for (const [id, record] of uploadRecords) {
-    if (running >= 2) break;
+    if (running >= runtime.slots) break;
     if (!record.queued || record.controller || record.cancel) continue;
     running++;
     void runUpload(id, record).finally(() => {
       running--;
       pump();
       if (!running && runtime && navigator.onLine) {
-        void Promise.allSettled([runtime.refreshFiles(), runtime.refreshUser()]);
+        void Promise.allSettled([
+          runtime.refreshFiles(),
+          runtime.refreshUser(),
+          runtime.refreshCategories(),
+        ]);
       }
     });
   }
@@ -339,7 +354,14 @@ export function triggerFilePicker(directory = false): void {
 }
 
 export function useUploadQueue() {
-  const { state, set, toast, refreshFiles, refreshUser } = useApp();
+  const {
+    state,
+    set,
+    toast,
+    refreshFiles,
+    refreshUser,
+    categories: { refresh: refreshCategories },
+  } = useApp();
 
   // Keep the module-level runtime in sync with the latest store callbacks.
   useEffect(() => {
@@ -350,8 +372,24 @@ export function useUploadQueue() {
       set('transferForceVisible', false);
     }
     owner = state.user.id ?? '';
-    runtime = { set, toast, refreshFiles, refreshUser };
-  }, [state.user.id, set, toast, refreshFiles, refreshUser]);
+    runtime = {
+      set,
+      toast,
+      refreshFiles,
+      refreshUser,
+      refreshCategories,
+      slots: state.workspacePrefs.upload_slots,
+    };
+    pump();
+  }, [
+    state.user.id,
+    set,
+    toast,
+    refreshFiles,
+    refreshUser,
+    refreshCategories,
+    state.workspacePrefs.upload_slots,
+  ]);
 
   const startUploads = useCallback(
     (files: File[]): void => {
@@ -423,6 +461,7 @@ export function useUploadQueue() {
         const saved = readSession(source);
         existing.set(source, id);
         uploadRecords.set(id, {
+          categoryId: state.category?.id,
           file,
           source,
           queued: navigator.onLine,
@@ -447,11 +486,20 @@ export function useUploadQueue() {
       });
 
       set('transfers', (prev) => [...items, ...prev]);
-      set('transferMinimized', false);
+      set('transferMinimized', state.workspacePrefs.minimize_uploads);
       set('transferForceVisible', true);
       pump();
     },
-    [state.nav, state.files, state.currentFolderId, state.manualPolicyId, state.user.id, set],
+    [
+      state.nav,
+      state.files,
+      state.currentFolderId,
+      state.manualPolicyId,
+      state.user.id,
+      state.category?.id,
+      state.workspacePrefs.minimize_uploads,
+      set,
+    ],
   );
 
   return useMemo(() => ({ startUploads }), [startUploads]);

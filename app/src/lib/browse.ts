@@ -1,9 +1,9 @@
 import { ApiError, requestRaw, type NodeDTO, type PageMeta } from './api';
 import type { AppState } from './store';
 
-export const filePageSize = 50;
 export const emptyFileFilters = {
   search: '',
+  category: null,
   activeTag: '全部',
   advType: 'all',
   advPolicy: 'all',
@@ -19,6 +19,7 @@ export interface BrowsePage extends PageMeta {
   parents: Record<string, { name: string; parent_id: string }>;
   child_counts: Record<string, number>;
   tags: string[];
+  category_ids?: Record<string, string[]>;
 }
 
 interface BrowseResult {
@@ -30,6 +31,7 @@ const quickTypes: Record<string, string> = { 图片: 'images', 文档: 'docs', �
 
 export function isFileSearch(state: AppState) {
   return (
+    !!state.category ||
     !!state.search.trim() ||
     state.advType !== 'all' ||
     state.advSize !== 'all' ||
@@ -50,7 +52,7 @@ export function fileQuery(state: AppState) {
     nav !== 'files' ? 'all' : isFileSearch(state) ? (state.fileScope ?? 'all') : 'folder';
   const query = new URLSearchParams({
     scope,
-    limit: String(filePageSize),
+    limit: String(state.workspacePrefs.page_size),
     sort_by: state.sortBy === 'updatedAt' ? 'updated_at' : state.sortBy,
     sort_dir: state.sortDir,
   });
@@ -63,6 +65,7 @@ export function fileQuery(state: AppState) {
   else if (Object.hasOwn(quickTypes, activeTag)) query.set('category', quickTypes[activeTag]);
   else if (activeTag !== '全部') query.set('tag', activeTag);
 
+  if (nav === 'files' && state.category) query.set('category_id', state.category.id);
   if (state.search.trim()) query.set('q', state.search.trim());
   if (advType !== 'all') query.set('type', advType === 'doc' ? 'office' : advType);
   if (nav === 'docs' && docFilter !== 'all') query.set('doc_type', docFilter);

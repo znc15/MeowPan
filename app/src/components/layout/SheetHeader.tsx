@@ -1,3 +1,4 @@
+import { CategoryPicker, PickCategoryItems } from '../../features/Categories';
 import { Fragment, useEffect } from 'react';
 import { Icon } from '../ui/Icon';
 import { useApp, type AppState } from '../../lib/store';
@@ -8,6 +9,8 @@ import { useFolderDrop } from '../files/BrowseItems';
 import OfflineTaskDialog from '../../features/OfflineTaskDialog';
 
 const SETTINGS_TABS: Array<{ id: AppState['settingsTab']; icon: string }> = [
+  { id: 'files', icon: 'folder' },
+  { id: 'sharing', icon: 'share-2' },
   { id: 'account', icon: 'user-cog' },
   { id: 'notifications', icon: 'bell' },
   { id: 'policies', icon: 'database' },
@@ -15,7 +18,7 @@ const SETTINGS_TABS: Array<{ id: AppState['settingsTab']; icon: string }> = [
 ];
 
 export default function SheetHeader() {
-  const { state, set, patch, openModal, goNav, turnFilePage, refreshFiles } = useApp();
+  const { state, set, patch, openModal, turnFilePage, refreshFiles } = useApp();
   const drop = useFolderDrop();
   const { locale } = state;
   const { sort, tabs, topbar, sidebar } = messages[locale];
@@ -40,7 +43,7 @@ export default function SheetHeader() {
 
   const showSort = ['files', 'images', 'docs', 'media'].includes(state.nav);
   const isFiles = state.nav === 'files';
-  const searching = isFiles && isFileSearch(state);
+  const searching = isFiles && isFileSearch(state) && !state.category;
   const page = state.filePage;
   useEffect(() => {
     const bar = document.getElementById('breadcrumb-bar');
@@ -68,7 +71,12 @@ export default function SheetHeader() {
   )
     .filter((t) => !builtInTags.has(t))
     .sort((a, b) => a.localeCompare(b, locale));
-  const quickFilters = [...builtInTags.keys(), ...dynamicTags];
+  const quickFilters = [
+    '全部',
+    '★ 星标',
+    ...(['图片', '文档', '影音'].includes(state.activeTag) ? [state.activeTag] : []),
+    ...dynamicTags,
+  ];
 
   const docTabs: Array<{ id: AppState['docFilter']; label: string }> = [
     { id: 'all', label: en ? 'All documents' : '全部文档' },
@@ -127,6 +135,16 @@ export default function SheetHeader() {
     <div className="shrink-0 px-3.5 pt-3.5 pb-2.5 sm:px-5 sm:pt-5 sm:pb-3">
       <div className="flex min-h-[36px] flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 max-w-full items-center gap-1.5">
+          {showSort && (
+            <button
+              type="button"
+              className="md-btn-text flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] lg:hidden"
+              aria-label={en ? 'Categories' : '分类'}
+              onClick={() => openModal(<CategoryPicker />)}
+            >
+              <Icon name="layers" className="h-5 w-5" />
+            </button>
+          )}
           <div
             id="breadcrumb-bar"
             className="no-scrollbar flex min-w-0 items-center gap-1 overflow-x-auto whitespace-nowrap"
@@ -170,6 +188,17 @@ export default function SheetHeader() {
           </div>
         </div>
         <div className="ml-auto flex flex-wrap items-center justify-end gap-1 sm:gap-1.5">
+          {state.category && isFiles && (
+            <button
+              id="add-category-items"
+              type="button"
+              className="md-btn-tonal inline-flex h-9 items-center gap-1.5 rounded-[10px] px-3 text-xs font-semibold"
+              onClick={() => openModal(<PickCategoryItems category={state.category!} />)}
+            >
+              <Icon name="plus" className="h-4 w-4" />
+              {en ? 'Add items' : '添加到分类'}
+            </button>
+          )}
           {paged && (
             <button
               type="button"
@@ -290,7 +319,12 @@ export default function SheetHeader() {
       {/* Subpage Filter / Tab Bar — single-line horizontal chip strip (R2) */}
       <div id="sub-toolbar" className="mt-3 flex min-w-0 flex-col gap-2">
         {hasFilterStrip ? (
-          <div id="tag-filter-bar" className="mp-chip-strip py-0.5">
+          <div
+            id="tag-filter-bar"
+            className={
+              state.nav === 'settings' ? 'mp-settings-tabs py-0.5' : 'mp-chip-strip py-0.5'
+            }
+          >
             {searching &&
               (['all', 'folder'] as const).map((scope) => {
                 const active = scope === (state.fileScope ?? 'all');
@@ -339,42 +373,6 @@ export default function SheetHeader() {
                   );
                 })
               : null}
-            {state.nav === 'files' ? (
-              <>
-                <span
-                  className="mx-1 h-4 w-[0.5px] shrink-0"
-                  style={{ backgroundColor: 'var(--md-outline-variant)' }}
-                  aria-hidden="true"
-                />
-                <button
-                  type="button"
-                  data-category-nav="images"
-                  className="md-chip md-ripple flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[10px] px-3 text-[12px] font-medium"
-                  onClick={() => goNav('images')}
-                >
-                  <Icon name="image" className="h-3.5 w-3.5" />
-                  {en ? 'Photos' : '图片相册'}
-                </button>
-                <button
-                  type="button"
-                  data-category-nav="docs"
-                  className="md-chip md-ripple flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[10px] px-3 text-[12px] font-medium"
-                  onClick={() => goNav('docs')}
-                >
-                  <Icon name="file-text" className="h-3.5 w-3.5" />
-                  {en ? 'Document library' : '文档中心'}
-                </button>
-                <button
-                  type="button"
-                  data-category-nav="media"
-                  className="md-chip md-ripple flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[10px] px-3 text-[12px] font-medium"
-                  onClick={() => goNav('media')}
-                >
-                  <Icon name="film" className="h-3.5 w-3.5" />
-                  {en ? 'Media' : '影音'}
-                </button>
-              </>
-            ) : null}
             {state.nav === 'docs'
               ? docTabs.map((t) => {
                   const active = state.docFilter === t.id;
@@ -447,9 +445,12 @@ export default function SheetHeader() {
                       className={`md-chip md-ripple flex h-9 items-center gap-1.5 rounded-[10px] px-3 text-[12px] font-medium leading-none${
                         active ? ' active' : ''
                       }`}
-                      onClick={() => set('settingsTab', tb.id)}
+                      onClick={() => {
+                        set('settingsTab', tb.id);
+                        document.getElementById('content-scroll')?.scrollTo(0, 0);
+                      }}
                     >
-                      <Icon name={tb.icon} className="h-3.5 w-3.5" />
+                      <Icon name={tb.icon} className="h-3.5 w-3.5 shrink-0" />
                       {tabs[tb.id]}
                     </button>
                   );

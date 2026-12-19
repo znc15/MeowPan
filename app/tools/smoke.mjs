@@ -125,13 +125,13 @@ const menuOpen = await page.evaluate(() => {
 check('头像菜单打开', menuOpen);
 const settingsClicked = await page.evaluate(() => {
   const target = Array.from(document.querySelectorAll('#account-menu button')).find((b) =>
-    (b.textContent ?? '').includes('存储与设置'),
+    (b.textContent ?? '').includes('设置'),
   );
   target?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
   return Boolean(target);
 });
 await new Promise((r) => setTimeout(r, 300));
-check('头像菜单进入存储与设置', settingsClicked && (await text('#breadcrumb-bar')).includes('存储与设置'));
+check('头像菜单进入设置', settingsClicked && (await text('#breadcrumb-bar')).includes('设置'));
 
 // 8. settings tab chip
 const tabClicked = await page.evaluate(() => {
@@ -141,7 +141,7 @@ const tabClicked = await page.evaluate(() => {
 });
 await new Promise((r) => setTimeout(r, 300));
 const appearanceShown = await page.evaluate(() =>
-  (document.querySelector('#main-content')?.textContent ?? '').includes('Material You 主题色'),
+  Boolean(document.querySelector('#main-content [data-seed-pick]')),
 );
 check('设置页外观 tab 切换', tabClicked && appearanceShown);
 

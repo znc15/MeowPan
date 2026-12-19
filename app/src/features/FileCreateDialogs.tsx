@@ -1,3 +1,4 @@
+import { classify } from '../lib/categories';
 import { useRef, useState, type FormEvent } from 'react';
 import { Icon } from '../components/ui/Icon';
 import { api, ApiError, formatApiErrorMessage } from '../lib/api';
@@ -13,8 +14,32 @@ function makeIdemKey(prefix: string): string {
   return `${prefix}-${uuid}`;
 }
 
+function usePlaceCreatedNode() {
+  const { state, patch, toast, closeModal, refreshFiles, categories } = useApp();
+  return async (id: string, parentId: string, message: string) => {
+    closeModal();
+    if (state.category) {
+      try {
+        await classify(state.category.id, [id]);
+        await Promise.all([refreshFiles(), categories.refresh()]);
+        toast('已加入「' + state.category.name + '」', 'success');
+        return;
+      } catch (e) {
+        toast('创建成功，加入分类失败：' + formatApiErrorMessage(e), 'error');
+      }
+    } else toast(message, 'success');
+    patch({
+      nav: 'files',
+      currentFolderId: parentId,
+      inspectedId: id,
+      selectedIds: new Set<string>(),
+    });
+  };
+}
+
 export function NewFolderDialog() {
-  const { state, patch, toast, closeModal, refreshFiles } = useApp();
+  const { state, closeModal } = useApp();
+  const place = usePlaceCreatedNode();
   const [name, setName] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -43,15 +68,7 @@ export function NewFolderDialog() {
         },
         idemRef.current.key,
       );
-      await refreshFiles();
-      patch({
-        nav: 'files',
-        currentFolderId: targetFolderId,
-        inspectedId: node.id,
-        selectedIds: new Set<string>(),
-      });
-      closeModal();
-      toast(`已创建文件夹「${trimmed}」`, 'success');
+      await place(node.id, targetFolderId, `已创建文件夹「${trimmed}」`);
     } catch (err) {
       if (
         err instanceof ApiError &&
@@ -144,7 +161,8 @@ export function NewFolderDialog() {
 }
 
 export function NewMarkdownDialog() {
-  const { state, patch, toast, closeModal, refreshFiles, refreshUser } = useApp();
+  const { state, closeModal, refreshUser } = useApp();
+  const place = usePlaceCreatedNode();
   const [name, setName] = useState('未命名笔记.md');
   const [content, setContent] = useState('# 项目笔记\n\n');
   const [error, setError] = useState('');
@@ -165,15 +183,7 @@ export function NewMarkdownDialog() {
         content,
         policy_id: state.manualPolicyId || undefined,
       });
-      await Promise.allSettled([refreshFiles(), refreshUser()]);
-      patch({
-        nav: 'files',
-        currentFolderId: targetFolderId,
-        inspectedId: node.id,
-        selectedIds: new Set<string>(),
-      });
-      closeModal();
-      toast(`已创建 ${nextName}`, 'success');
+      await Promise.all([place(node.id, targetFolderId, `已创建 ${nextName}`), refreshUser()]);
     } catch (err) {
       setError(formatApiErrorMessage(err));
     } finally {

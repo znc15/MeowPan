@@ -1,4 +1,5 @@
 import { useEffect, useRef, type ChangeEvent } from 'react';
+import { Categories } from '../../features/Categories';
 import { Icon } from '../ui/Icon';
 import { useApp } from '../../lib/store';
 import { NewFolderDialog, NewMarkdownDialog } from '../../features/FileCreateDialogs';
@@ -31,7 +32,6 @@ export default function Sidebar() {
     };
   }, [state.activePopover, set]);
 
-  const isAdmin = state.user.role === 'admin';
   const offlineEnabled = state.features.offline_enabled;
   const billingEnabled = state.features.billing_enabled;
 
@@ -265,12 +265,18 @@ export default function Sidebar() {
             data-nav="files"
             type="button"
             className={`md-nav-pill md-ripple flex h-10 w-full items-center justify-between px-3 text-[13px] leading-none${
-              state.nav === 'files' ? ' active' : ''
+              state.nav === 'files' && !state.category ? ' active' : ''
             }`}
             title={t.nav.files}
             onClick={() => {
               goNav('files');
-              set('selectedIds', new Set<string>());
+              patch({
+                activeTag: '全部',
+                search: '',
+                advType: 'all',
+                advPolicy: 'all',
+                advSize: 'all',
+              });
             }}
           >
             <span className="flex items-center gap-3">
@@ -280,6 +286,7 @@ export default function Sidebar() {
           </button>
         </div>
 
+        <Categories />
         <div className="space-y-1">
           <div className="rail-hide px-3 pb-1 text-[12px] font-semibold tracking-wide md-text-variant">
             {side.manage}
@@ -356,60 +363,6 @@ export default function Sidebar() {
               {badgeTrash}
             </span>
           </button>
-        </div>
-
-        <div className="space-y-1">
-          <div className="rail-hide px-3 pb-1 text-[12px] font-semibold tracking-wide md-text-variant">
-            {side.system}
-          </div>
-          <button
-            className={
-              'md-nav-pill flex h-10 w-full items-center gap-3 px-3 text-[13px]' +
-              (state.nav === 'profile' ? ' active' : '')
-            }
-            title={t.nav.profile}
-            data-nav="profile"
-            onClick={() => goNav('profile')}
-          >
-            <Icon name="user-round" className="h-[18px] w-[18px]" />
-            <span className="rail-hide">{t.nav.profile}</span>
-          </button>
-          <button
-            data-nav="settings"
-            type="button"
-            className={`md-nav-pill md-ripple flex h-10 w-full items-center justify-between px-3 text-[13px] leading-none${
-              state.nav === 'settings' ? ' active' : ''
-            }`}
-            title={t.nav.settings}
-            onClick={() => {
-              goNav('settings');
-              set('selectedIds', new Set<string>());
-            }}
-          >
-            <span className="flex items-center gap-3">
-              <Icon name="sliders-horizontal" className="h-[18px] w-[18px]" />
-              <span className="rail-hide">{t.nav.settings}</span>
-            </span>
-          </button>
-          {isAdmin ? (
-            <button
-              data-nav="admin"
-              type="button"
-              className={`md-nav-pill md-ripple flex h-10 w-full items-center justify-between px-3 text-[13px] leading-none${
-                state.nav === 'admin' ? ' active' : ''
-              }`}
-              title={t.nav.admin}
-              onClick={() => {
-                goNav('admin');
-                set('selectedIds', new Set<string>());
-              }}
-            >
-              <span className="flex items-center gap-3">
-                <Icon name="shield" className="h-[18px] w-[18px]" />
-                <span className="rail-hide">{t.nav.admin}</span>
-              </span>
-            </button>
-          ) : null}
         </div>
       </nav>
 

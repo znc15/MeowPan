@@ -145,6 +145,25 @@ export default function FilesWorkspace() {
     );
   }
 
+  if (files.length === 0 && state.category && !hasFilter) {
+    const en = state.locale === 'en-US';
+    return (
+      <div className="grid justify-items-center gap-3 py-24 text-center">
+        <Icon name="tags" className="h-9 w-9 md-text-variant" />
+        <p className="text-[15px] font-semibold md-text">
+          {en ? 'This category is empty' : '这个分类还没有文件'}
+        </p>
+        <p className="text-[13px] md-text-variant">
+          {en
+            ? 'Add existing items or upload files here.'
+            : '从网盘添加已有文件，或直接上传到此分类。'}
+        </p>
+        <button type="button" className="mp-tonal" onClick={() => triggerFilePicker()}>
+          {en ? 'Upload files' : '上传文件'}
+        </button>
+      </div>
+    );
+  }
   if (files.length === 0) {
     return (
       <div

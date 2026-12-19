@@ -1,3 +1,5 @@
+import WorkspaceSettings from '../features/WorkspaceSettings';
+import NotificationSubscriptions from '../features/NotificationSubscriptions';
 import { useEffect, useState, type FormEvent } from 'react';
 import { Icon } from '../components/ui/Icon';
 import { api, type ProbeResultDTO } from '../lib/api';
@@ -57,9 +59,7 @@ function StoragePoliciesTab() {
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
           {availablePolicies.map((policy) => {
             const policyId = policy.id ?? '';
-            const isDefault = policyId
-              ? state.defaultPolicyId === policyId
-              : state.defaultPolicy === policy.value;
+            const isDefault = policy.isDefault;
             const probe = policyId ? probes[policyId] : undefined;
             const probing = probe?.status === 'loading';
             const hasLimit = Number.isFinite(policy.totalGB) && policy.totalGB > 0;
@@ -391,107 +391,34 @@ function AccountTab() {
   );
 }
 
-function NotificationsTab() {
-  const { state, set, toast } = useApp();
-  const { locale } = state;
-  const { settings: t, tabs } = messages[locale];
-  const [prefs, setPrefs] = useState<Record<string, boolean>>(() => ({ ...state.notifications }));
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
-
-  useEffect(() => {
-    let active = true;
-    void api.auth
-      .me()
-      .then((me) => {
-        if (!active) return;
-        const rawPrefs = me.user.preferences ?? {};
-        const rawNotify = rawPrefs.notifications;
-        if (rawNotify && typeof rawNotify === 'object') {
-          const rec = rawNotify as Record<string, unknown>;
-          setPrefs((prev) => {
-            const next = { ...prev };
-            for (const key of [
-              'uploadDone',
-              'taskStatus',
-              'membershipExpiry',
-              'securityLogin',
-            ] as const) {
-              if (typeof rec[key] === 'boolean') next[key] = rec[key];
-            }
-            return next;
-          });
-        }
-      })
-      .catch(() => undefined);
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  const channels: Array<{ key: keyof typeof state.notifications; label: string }> = [
-    { key: 'uploadDone', label: t.uploadDone },
-    ...(state.features.offline_enabled
-      ? [{ key: 'taskStatus' as const, label: t.taskStatus }]
-      : []),
-    ...(state.features.billing_enabled
-      ? [{ key: 'membershipExpiry' as const, label: t.membershipExpiry }]
-      : []),
-    { key: 'securityLogin', label: t.securityLogin },
-  ];
-
-  const savePrefs = async () => {
-    setSaving(true);
-    setError('');
-    try {
-      await api.auth.updateProfile({ preferences: { notifications: prefs } });
-      set('notifications', (prev) => ({ ...prev, ...prefs }));
-      toast(t.notificationsSaved);
-    } catch (err) {
-      setError(formatError(locale, err));
-    } finally {
-      setSaving(false);
-    }
-  };
-
+function AccountShortcuts() {
+  const { state, set, goNav } = useApp();
+  const en = state.locale === 'en-US';
   return (
-    <div className="md-container space-y-4 rounded-[16px] p-5 text-[13px]">
-      <h2 className="text-[15px] font-semibold md-text">{tabs.notifications}</h2>
-      <div className="space-y-1">
-        {channels.map((channel) => (
-          <label
-            key={channel.key}
-            className="flex cursor-pointer items-center justify-between gap-3 py-2"
-          >
-            <span className="text-[13px] font-medium md-text">{channel.label}</span>
-            <input
-              type="checkbox"
-              className="md-switch"
-              data-notify-key={channel.key}
-              checked={Boolean(prefs[channel.key])}
-              onChange={(e) => {
-                const checked = e.target.checked;
-                setPrefs((prev) => ({ ...prev, [channel.key]: checked }));
-              }}
-            />
-          </label>
-        ))}
-      </div>
-      {error ? (
-        <div role="alert" className="mp-status-error rounded-[10px] px-3 py-2 text-[12px]">
-          {error}
-        </div>
-      ) : null}
-      <button
-        type="button"
-        id="save-notify-prefs-btn"
-        disabled={saving}
-        onClick={() => void savePrefs()}
-        className="md-btn-filled md-ripple rounded-[10px] px-5 py-2 text-[12px] font-semibold disabled:opacity-50"
-      >
-        {saving ? t.saving : t.saveNotifications}
-      </button>
-    </div>
+    <section className="md-container rounded-[var(--md-radius-card)] px-4 py-2 sm:px-5">
+      <h2 className="py-3 text-[15px] font-semibold md-text">
+        {en ? 'Security and devices' : '安全与设备'}
+      </h2>
+      {(
+        [
+          ['security', en ? 'Two-factor authentication and sessions' : '两步验证、登录方式与设备'],
+          ['tokens', en ? 'API tokens' : 'API 令牌'],
+          ['dav', en ? 'WebDAV accounts' : 'WebDAV 账号'],
+        ] as const
+      ).map(([key, label]) => (
+        <button
+          key={key}
+          className="mp-hairline-t flex min-h-12 w-full items-center justify-between gap-2 py-3 text-left text-[13px] font-medium md-text hover:text-[var(--md-primary)]"
+          onClick={() => {
+            set('profileTab', key);
+            goNav('profile');
+          }}
+        >
+          {label}
+          <Icon name="chevron-right" className="h-4 w-4 shrink-0" />
+        </button>
+      ))}
+    </section>
   );
 }
 
@@ -618,6 +545,15 @@ function AppearanceTab() {
           </div>
         </div>
       </div>
+      <label className="md-container flex items-center justify-between gap-4 rounded-[var(--md-radius-card)] px-5 py-4 text-[13px] font-medium md-text">
+        {state.locale === 'en-US' ? 'Collapse desktop sidebar' : '收起桌面侧边栏'}
+        <input
+          type="checkbox"
+          className="md-switch shrink-0"
+          checked={state.railMode}
+          onChange={(e) => set('railMode', e.target.checked)}
+        />
+      </label>
       <InstallButton locale={state.locale} />
     </div>
   );
@@ -625,36 +561,29 @@ function AppearanceTab() {
 
 export default function SettingsPage() {
   const { state } = useApp();
-  const animCls = state.animateEntrance ? 'md-stagger' : '';
-  const tab = state.settingsTab || 'policies';
-
-  if (tab === 'account') {
+  const tab = state.settingsTab;
+  if (tab === 'files' || tab === 'sharing')
+    return <WorkspaceSettings key={tab} sharing={tab === 'sharing'} />;
+  if (tab === 'policies')
     return (
-      <div className={`${animCls} md-view-enter max-w-2xl pb-8`}>
-        <AccountTab />
+      <div className="pb-8">
+        <StoragePoliciesTab />
       </div>
     );
-  }
-
-  if (tab === 'notifications') {
-    return (
-      <div className={`${animCls} md-view-enter max-w-2xl pb-8`}>
-        <NotificationsTab />
-      </div>
-    );
-  }
-
-  if (tab === 'appearance') {
-    return (
-      <div className={`${animCls} md-view-enter max-w-2xl pb-8`}>
-        <AppearanceTab />
-      </div>
-    );
-  }
-
   return (
-    <div className={`${animCls} md-view-enter pb-8`}>
-      <StoragePoliciesTab />
+    <div className="max-w-3xl space-y-4 pb-8">
+      {tab === 'account' && (
+        <>
+          <AccountTab />
+          <AccountShortcuts />
+        </>
+      )}
+      {tab === 'notifications' && (
+        <div className="md-container rounded-[var(--md-radius-card)]">
+          <NotificationSubscriptions />
+        </div>
+      )}
+      {tab === 'appearance' && <AppearanceTab />}
     </div>
   );
 }

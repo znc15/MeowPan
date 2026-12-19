@@ -474,3 +474,27 @@
   max-height: calc(100dvh - 80px);
   overflow-y: auto;
 }
+
+.mp-settings-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.mp-settings-tabs button {
+  height: auto;
+  min-height: 36px;
+  line-height: 1.3;
+}
+@media (max-width: 639px) {
+  .mp-settings-tabs {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .mp-settings-tabs button {
+    justify-content: center;
+    padding: 5px;
+  }
+  .mp-settings-tabs svg {
+    display: none;
+  }
+}

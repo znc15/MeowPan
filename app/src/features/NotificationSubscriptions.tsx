@@ -22,7 +22,7 @@ const topicKeys = {
 } as const;
 type Topic = keyof typeof topicKeys;
 
-export default function NotificationSubscriptions({ lock }: { lock: (locked: boolean) => void }) {
+export default function NotificationSubscriptions({ lock }: { lock?: (locked: boolean) => void }) {
   const {
     state: { locale, features },
     set,
@@ -65,7 +65,7 @@ export default function NotificationSubscriptions({ lock }: { lock: (locked: boo
   async function run(action: () => Promise<void>) {
     if (pending) return;
     setPending(true);
-    lock(true);
+    lock?.(true);
     setError('');
     try {
       await action();
@@ -73,7 +73,7 @@ export default function NotificationSubscriptions({ lock }: { lock: (locked: boo
       setError(formatError(locale, e));
     } finally {
       setPending(false);
-      lock(false);
+      lock?.(false);
     }
   }
 
@@ -194,6 +194,7 @@ export default function NotificationSubscriptions({ lock }: { lock: (locked: boo
               <input
                 type="checkbox"
                 className="md-switch shrink-0"
+                data-notify-key={topicKeys[k]}
                 checked={data.topics[k]}
                 onChange={(e) => void saveTopic(k, e.target.checked)}
               />

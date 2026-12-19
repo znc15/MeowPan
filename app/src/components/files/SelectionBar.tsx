@@ -1,3 +1,4 @@
+import { ClassifyDialog } from '../../features/Categories';
 import { useState } from 'react';
 import { api, formatApiErrorMessage } from '../../lib/api';
 import { useApp } from '../../lib/store';
@@ -127,6 +128,16 @@ export default function SelectionBar() {
       >
         已选 {count} 项
       </span>
+      <button
+        type="button"
+        id="batch-category-btn"
+        className={BTN_CLASS}
+        disabled={busy}
+        onClick={() => openModal(<ClassifyDialog ids={ids} />)}
+      >
+        <Icon name="tags" className="h-4 w-4" />
+        {state.locale === 'en-US' ? 'Categories' : '分类'}
+      </button>
       {selected.length === count && (
         <>
           {selected.every(isZip) && (

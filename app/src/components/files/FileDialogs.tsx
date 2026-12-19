@@ -1,3 +1,4 @@
+import { ClassifyDialog } from '../../features/Categories';
 import FolderPicker from './FolderPicker';
 import { selectionRoots } from '../../lib/browse';
 import { DirectLinks, TextPreview, editable } from './FileExtras';
@@ -228,12 +229,17 @@ interface ShareResult {
 }
 
 export function ShareDialog({ file }: { file: FileItem }) {
-  const { toast, closeModal, refreshShares } = useApp();
-  const [usePwd, setUsePwd] = useState(true);
+  const {
+    state: { workspacePrefs: defaults },
+    toast,
+    closeModal,
+    refreshShares,
+  } = useApp();
+  const [usePwd, setUsePwd] = useState(defaults.share_code);
   const [pwd, setPwd] = useState('');
-  const [expiry, setExpiry] = useState('7');
-  const [allowPreview, setAllowPreview] = useState(true);
-  const [allowDownload, setAllowDownload] = useState(true);
+  const [expiry, setExpiry] = useState(String(defaults.share_days));
+  const [allowPreview, setAllowPreview] = useState(defaults.share_preview);
+  const [allowDownload, setAllowDownload] = useState(defaults.share_download);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [result, setResult] = useState<ShareResult | null>(null);
@@ -781,6 +787,11 @@ export function useFileContextMenu() {
           icon: 'share-2',
           label: '创建分享',
           onClick: () => openModal(<ShareDialog file={file} />),
+        },
+        {
+          icon: 'tags',
+          label: '管理分类',
+          onClick: () => openModal(<ClassifyDialog ids={[file.id]} />),
         },
         { icon: 'copy', label: '创建副本', onClick: () => void copyItems([file.id]) },
         {

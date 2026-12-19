@@ -85,6 +85,13 @@ test('installable shell and workspace locales', async (t) => {
           Object.assign(user.preferences, patch.preferences);
           data = user;
         } else data = { user, identities: [] };
+      } else if (path === '/api/v1/notifications/subscriptions') {
+        data = {
+          topics: { uploads: true, security: true, membership: true, tasks: true },
+          email_available: false,
+          email_subscribed: false,
+          webhook_host: '',
+        };
       } else if (path === '/api/v1/policies') data = [policy];
       else if (path === '/api/v1/policies/local/probe') {
         data = {
@@ -107,7 +114,7 @@ test('installable shell and workspace locales', async (t) => {
       }
       return res.end(JSON.stringify({ data, page: { next_cursor: null, has_more: false } }));
     }
-    const file = path === '/' ? '/index.html' : path;
+    const file = path === '/' || path === '/settings' ? '/index.html' : path;
     if (files.has(file)) {
       if (path.startsWith('/assets/') && !req.headers.cookie) anonymousAssets.add(path);
       res.setHeader('Content-Type', types[extname(file)]);
@@ -177,7 +184,12 @@ test('installable shell and workspace locales', async (t) => {
   await page.setViewport({ width: 1280, height: 800 });
   authenticated = true;
   await page.reload();
-  await click('#sidebar [data-nav="settings"]');
+  assert.equal(await page.$('#sidebar [data-nav="settings"], #sidebar [data-nav="profile"]'), null);
+  await click('#account-btn');
+  assert.equal(await page.$('#account-menu [data-nav="admin"]'), null);
+  await click('#account-menu [data-nav="settings"]');
+  await page.waitForSelector('#pref-default_view');
+  await click('[data-settings-tab="policies"]');
   assert.equal(await text('#sidebar [data-nav="files"]'), 'My files');
   assert.equal(await text('#quota-text'), '1.5 GB used of 1 TB');
   assert.equal(
@@ -206,6 +218,7 @@ test('installable shell and workspace locales', async (t) => {
     await page.$('[data-notify-key="taskStatus"], [data-notify-key="membershipExpiry"]'),
     null,
   );
+  await page.waitForSelector('[data-notify-key="securityLogin"]');
   assert.match(await text('#main-content'), /New sign-ins and security alerts/);
   await click('[data-settings-tab="appearance"]');
   await click('#main-content [data-set-locale="zh-CN"]');
@@ -227,9 +240,15 @@ test('installable shell and workspace locales', async (t) => {
   await page.waitForSelector('#mobile-bottom-nav');
   assert.equal(await text('#mobile-bottom-nav [data-nav="tasks"]'), 'Offline');
   assert.equal(await page.$$eval('#mobile-bottom-nav button', (items) => items.length), 4);
-  assert(await page.$('#sidebar [data-nav="admin"]'));
+  assert.equal(await page.$('#sidebar [data-nav="admin"]'), null);
+  await click('#account-btn');
+  await page.waitForSelector('#account-menu [data-nav="admin"]', { visible: true });
+  await click('#account-btn');
 
+  await click('#mobile-bottom-nav [data-nav="files"]');
+  assert.equal(new URL(page.url()).pathname, '/');
   const sensitive = [
+    '/settings',
     '/login',
     '/register',
     '/profile',

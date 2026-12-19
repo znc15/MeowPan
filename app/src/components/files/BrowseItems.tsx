@@ -94,13 +94,13 @@ export function FileLocation({ file }: { file: FileItem }) {
   );
 }
 
-const dragType = 'application/x-meowpan-file';
+export const dragType = 'application/x-meowpan-file';
 
 export function dragFile(file: FileItem) {
   return {
     draggable: true,
     onDragStart: (event: DragEvent) => {
-      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.effectAllowed = 'copyMove';
       event.dataTransfer.setData(dragType, file.id);
     },
   };

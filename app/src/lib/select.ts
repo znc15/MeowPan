@@ -83,6 +83,7 @@ export function getBreadcrumbPath(state: AppState): Array<{ id: string; name: st
   const titles = state.locale === 'zh-CN' ? NAV_TITLES : messages[state.locale].nav;
   if (state.nav !== 'files') return [{ id: state.nav, name: titles[state.nav] }];
   const root = { id: 'root', name: titles.files };
+  if (state.category) return [root, { id: state.category.id, name: state.category.name }];
   if (isFileSearch(state) && state.fileScope !== 'folder') {
     const en = state.locale === 'en-US';
     const name = state.search.trim()
@@ -150,6 +151,7 @@ export function getCountLabel(state: AppState): string {
     case 'trash':
       return count(state.trash.length, '项', 'item');
     case 'settings':
+      if (state.settingsTab !== 'policies') return '';
       return messages[state.locale].availablePolicies(
         state.policies.filter((p) => p.enabled !== false).length,
       );

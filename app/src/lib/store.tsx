@@ -1,4 +1,6 @@
 import './storageCallback';
+import { useCategories, type Category } from './categories';
+import { workspaceDefaultsFor, type WorkspacePrefs } from './workspacePrefs';
 import { emptyFileFilters, fileQuery, isFileSearch, type BrowsePage } from './browse';
 import { useFileListing } from './useFileListing';
 import {
@@ -107,7 +109,7 @@ export interface AppState extends Appearance {
   shareFilter: 'all' | 'private' | 'public';
   taskFilter: 'all' | 'active' | 'completed' | 'failed';
   profileTab: 'overview' | 'security' | 'tokens' | 'dav' | 'events';
-  settingsTab: 'account' | 'notifications' | 'policies' | 'appearance';
+  settingsTab: 'files' | 'sharing' | 'account' | 'notifications' | 'policies' | 'appearance';
   authMode: 'login' | 'register';
 
   transfers: Transfer[];
@@ -128,12 +130,8 @@ export interface AppState extends Appearance {
     membershipExpiry: boolean;
     securityLogin: boolean;
   };
-  settings: {
-    notifyUpload: boolean;
-    publicPreview: boolean;
-    signDirectLink: boolean;
-    autoPurgeTrash: boolean;
-  };
+  workspacePrefs: WorkspacePrefs;
+  category: Category | null;
 
   activeShareOverlayId: string | null;
   shareUnlockedIds: Set<string>;
@@ -178,6 +176,7 @@ function parseInitialLocation(): {
     return { overlay: null, nav: 'admin', guestShareToken: null };
   }
   if (path === '/profile') return { overlay: null, nav: 'profile', guestShareToken: null };
+  if (path === '/settings') return { overlay: null, nav: 'settings', guestShareToken: null };
   if (path === '/billing') return { overlay: null, nav: 'billing', guestShareToken: null };
   return { overlay: 'home', nav: 'files', guestShareToken: null };
 }
@@ -349,7 +348,7 @@ const accountFiles = {
 function changeWorkspace(prev: AppState, partial: Partial<AppState>): AppState {
   const next = { ...prev, ...partial };
   if (partial.currentFolderId !== undefined) {
-    Object.assign(next, emptyFileFilters);
+    Object.assign(next, emptyFileFilters, { category: partial.category ?? null });
     next.fileTarget = partial.inspectedId
       ? { id: partial.inspectedId, select: partial.selectedIds?.has(partial.inspectedId) ?? false }
       : null;
@@ -396,19 +395,15 @@ const initialState: AppState = {
   overlay: initLoc.overlay,
   activePopover: null,
 
-  viewMode: 'grid',
-  sortBy: 'updatedAt',
-  sortDir: 'desc',
+  ...workspaceDefaultsFor(),
   listCols: { policy: true, size: true, updated: true, hash: false, meta: false },
-
-  inspectorOpen: typeof window !== 'undefined' ? window.innerWidth >= 1280 : true,
   inspectorTab: 'details',
 
   shareFilter: 'all',
   taskFilter: 'all',
   profileTab:
     location.hash === '#dav' ? 'dav' : location.hash === '#security' ? 'security' : 'overview',
-  settingsTab: 'policies',
+  settingsTab: 'files',
   authMode: location.pathname === '/register' ? 'register' : 'login',
 
   transfers: [],
@@ -429,7 +424,6 @@ const initialState: AppState = {
     membershipExpiry: true,
     securityLogin: true,
   },
-  settings: { notifyUpload: true, publicPreview: true, signDirectLink: true, autoPurgeTrash: true },
 
   activeShareOverlayId: null,
   shareUnlockedIds: new Set(),
@@ -496,6 +490,7 @@ const fileActions = new Map([
   ['下载', 'Download'],
   ['创建分享', 'Share'],
   ['创建副本', 'Make a copy'],
+  ['管理分类', 'Manage categories'],
   ['移动到...', 'Move to…'],
   ['重命名', 'Rename'],
   ['查看详情', 'View details'],
@@ -503,6 +498,7 @@ const fileActions = new Map([
 ]);
 
 interface AppContextValue {
+  categories: ReturnType<typeof useCategories>;
   state: AppState;
   set: SetState;
   patch: (partial: Partial<AppState>) => void;
@@ -533,6 +529,10 @@ const AppContext = createContext<AppContextValue | null>(null);
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<AppState>(initialState);
+  const categories = useCategories(
+    state.authenticated && state.overlay !== 'share' ? (state.user.id ?? '') : '',
+    state.trash.length,
+  );
   const [toasts, setToasts] = useState<ToastRecord[]>([]);
   const [modal, setModal] = useState<ReactNode | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
@@ -741,6 +741,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setState((prev) => ({
       ...prev,
       ...loc,
+      category: null,
       adminPath: path,
       profileTab:
         location.hash === '#dav'
@@ -765,7 +766,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
           authenticated: true,
           authReady: true,
           needsSetup: false,
-          ...(prev.user.id === user.id ? {} : accountFiles),
+          ...(prev.user.id === user.id
+            ? {}
+            : { ...accountFiles, ...workspaceDefaultsFor(user.preferences) }),
           user: mapUserDTO(user),
         }));
       }
@@ -786,7 +789,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (
       !state.authReady ||
       state.authenticated ||
-      !['admin', 'profile', 'billing'].includes(state.nav)
+      !['admin', 'profile', 'billing', 'settings'].includes(state.nav)
     )
       return;
     const target = location.pathname + location.search + location.hash;
@@ -870,7 +873,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
           ...prev,
           authenticated: true,
           authReady: true,
-          ...(prev.user.id === me.user.id ? {} : accountFiles),
+          ...(prev.user.id === me.user.id
+            ? {}
+            : { ...accountFiles, ...workspaceDefaultsFor(me.user.preferences) }),
           ...applyUserQuota(me.user),
           manualPolicyId:
             prev.user.id === me.user.id &&
@@ -919,7 +924,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
           brand: boot.brand,
           siteSubtitle: boot.site_subtitle,
           siteAnnouncement: boot.site_announcement,
-          ...(boot.user && prev.user.id !== boot.user.id ? accountFiles : {}),
+          ...(boot.user && prev.user.id !== boot.user.id
+            ? { ...accountFiles, ...workspaceDefaultsFor(boot.user.preferences) }
+            : {}),
           ...(boot.user ? applyUserQuota(boot.user) : {}),
           manualPolicyId:
             boot.user?.id === prev.user.id &&
@@ -992,6 +999,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
             defaultPolicy: defPol?.value ?? prev.defaultPolicy,
             defaultPolicyId: defPol?.id ?? prev.defaultPolicyId,
             ...applyUserQuota(boot.user!),
+            ...workspaceDefaultsFor(boot.user!.preferences),
             overlay: loc.guestShareToken
               ? 'share'
               : loc.overlay === 'docs' ||
@@ -1074,6 +1082,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       authMode: 'login',
       user: EMPTY_USER,
       ...accountFiles,
+      ...workspaceDefaultsFor(),
       defaultPolicy: '',
       defaultPolicyId: '',
       policies: [],
@@ -1132,6 +1141,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setState((prev) => ({
         ...prev,
         nav: key,
+        category: null,
+        transferForceVisible:
+          prev.transferForceVisible &&
+          (key !== 'settings' ||
+            prev.transfers.some((t) => t.status !== 'done' && t.status !== 'canceled')),
         fileTarget: null,
         overlay: prev.authenticated ? null : prev.overlay,
         activePopover: null,
@@ -1139,7 +1153,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }));
       document.getElementById('content-scroll')?.scrollTo(0, 0);
       if (key === 'admin') goAdmin('/admin');
-      else if (key === 'profile' || key === 'billing') navigatePath('/' + key);
+      else if (key === 'profile' || key === 'billing' || key === 'settings')
+        navigatePath('/' + key);
       else navigatePath('/');
     },
     [navigatePath, goAdmin],
@@ -1148,6 +1163,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const value = useMemo<AppContextValue>(
     () => ({
       state,
+      categories,
       set,
       patch,
       toggleTheme,
@@ -1174,6 +1190,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }),
     [
       state,
+      categories,
       set,
       patch,
       toggleTheme,

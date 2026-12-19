@@ -216,6 +216,34 @@ try {
       (q) => q.pathname === '/api/v1/browse' && Number(q.searchParams.get('limit')) <= 50,
     ),
   );
+  // A category is an account collection, not a move. Find an item outside the first page.
+  await click('button[aria-label="分类"]');
+  await click('#modal-box button[aria-label="新建分类"]');
+  await page.type('#category-name', '交付材料');
+  await click('#modal-box button[type="submit"]');
+  await count('共 0 项');
+  await page.setViewport({ width: 1440, height: 900 });
+  await click('#add-category-items');
+  await page.type('#modal-box input[type="search"]', '09999');
+  await page.waitForFunction(() =>
+    document.querySelector('#modal-box')?.innerText.includes('月报-09999.md'),
+  );
+  await click('#modal-box input[type="checkbox"]');
+  await click('#modal-box .mp-button');
+  await count('共 1 项');
+  await page.waitForSelector(card('report-09999'));
+  await page.reload({ waitUntil: 'networkidle2' });
+  await click('#sidebar [data-category-id][title="交付材料"]');
+  await page.waitForSelector(card('report-09999'));
+  await page.focus(card('report-09999'));
+  await page.keyboard.press('Space');
+  await click('#batch-category-btn');
+  await click('#modal-box [data-remove-category]');
+  await count('共 0 项');
+  assert.equal(
+    db.prepare("SELECT parent_id FROM nodes WHERE id='report-09999'").get().parent_id,
+    sub,
+  );
   assert.deepEqual(errors, []);
   console.log(
     'Passed: 10,000 files, current-page refresh, selection, locate, filters, palette, move and mobile layout.',
