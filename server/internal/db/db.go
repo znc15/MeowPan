@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -17,12 +18,23 @@ import (
 	"github.com/google/uuid"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"golang.org/x/crypto/argon2"
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
 
 	"github.com/meowpan/server/internal/config"
 	"github.com/meowpan/server/internal/domain"
 	"github.com/meowpan/server/migrations"
 )
+
+// SQLite's LOWER only folds ASCII. Match the Unicode lowercasing in db.ContainsPattern.
+func init() {
+	sqlite.MustRegisterDeterministicScalarFunction("meowpan_lower", 1, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		name, ok := args[0].(string)
+		if !ok {
+			return nil, nil
+		}
+		return strings.ToLower(name), nil
+	})
+}
 
 // Dialect represents the underlying SQL engine.
 type Dialect string

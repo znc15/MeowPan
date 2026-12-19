@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/meowpan/server/internal/db"
@@ -88,27 +87,18 @@ func (r *Runner) queryJobs(ctx context.Context, clause string, args ...any) ([]d
 }
 
 type jobPage struct {
-	Items      []domain.JobDTO `json:"items"`
-	Total      int             `json:"total"`
-	Page       int             `json:"page"`
-	Limit      int             `json:"limit"`
-	TotalPages int             `json:"total_pages"`
-	Counts     map[string]int  `json:"counts"`
+	Items []domain.JobDTO `json:"items"`
+	httpwrap.ListPage
+	Counts map[string]int `json:"counts"`
 }
 
 func (r *Runner) listJobPage(req *http.Request, scope string, args []any) (jobPage, error) {
 	ctx, params := req.Context(), req.URL.Query()
-	p := jobPage{Page: 1, Limit: 10}
-	for key, dst := range map[string]*int{"page": &p.Page, "limit": &p.Limit} {
-		if params.Has(key) {
-			n, err := strconv.ParseInt(params.Get(key), 10, 32)
-			if err != nil || n < 1 {
-				return p, domain.NewAPIError(400, domain.CodeInvalidArgument, key+" 必须为正整数", false)
-			}
-			*dst = int(n)
-		}
+	page, pageErr := httpwrap.ParseListPage(req)
+	p := jobPage{ListPage: page}
+	if pageErr != nil {
+		return p, pageErr
 	}
-	p.Limit = min(p.Limit, 100)
 	const (
 		active    = "status IN ('queued','running','paused')"
 		completed = "status = 'succeeded'"
@@ -130,13 +120,11 @@ func (r *Runner) listJobPage(req *http.Request, scope string, args []any) (jobPa
 		return p, err
 	}
 	p.Counts = map[string]int{"all": total, "active": pending, "completed": done, "failed": unsuccessful}
-	p.Total = p.Counts[filter]
-	p.TotalPages = (p.Total + p.Limit - 1) / p.Limit
-	p.Page = min(p.Page, max(1, p.TotalPages))
+	p.SetTotal(p.Counts[filter])
 	if condition != "" {
 		scope += " AND " + condition
 	}
-	p.Items, err = r.queryJobs(ctx, scope+jobOrder+" LIMIT ? OFFSET ?", append(args, p.Limit, (p.Page-1)*p.Limit)...)
+	p.Items, err = r.queryJobs(ctx, scope+jobOrder+" LIMIT ? OFFSET ?", append(args, p.Limit, p.Offset())...)
 	return p, err
 }
 

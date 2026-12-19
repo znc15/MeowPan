@@ -18,6 +18,19 @@ const TrashRootWhere = `n.owner_id = ? AND n.deleted_at IS NOT NULL
 		SELECT 1 FROM nodes p WHERE p.id = n.parent_id AND p.owner_id = n.owner_id AND p.deleted_at IS NOT NULL
 	)))`
 
+// NameMatch compares a display name against a literal substring using alias n.
+func (d *DB) NameMatch() string {
+	if d.Dialect == DialectSQLite {
+		return "meowpan_lower(n.display_name) LIKE ? ESCAPE '!'"
+	}
+	return "LOWER(n.display_name) LIKE ? ESCAPE '!'"
+}
+
+// ContainsPattern builds a literal substring match for LOWER(column) LIKE ? ESCAPE '!'.
+func ContainsPattern(q string) string {
+	return "%" + strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(strings.ToLower(strings.TrimSpace(q))) + "%"
+}
+
 // Project only explicit response columns. Normalize integer flags and byte counters across both drivers.
 func Project(ctx context.Context, q Reader, query string, args ...any) ([]map[string]any, error) {
 	rows, e := q.Query(ctx, query, args...)

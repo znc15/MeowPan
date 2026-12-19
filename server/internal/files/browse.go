@@ -83,7 +83,7 @@ func (s *Service) browseFilters(q url.Values, search, tag, typ, media string) ([
 	tags, meta := s.browseValues()
 	if search != "" {
 		_, name := normalizeName(search)
-		pattern := "%" + strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(strings.ToLower(name)) + "%"
+		pattern := db.ContainsPattern(name)
 		where = append(where, `(LOWER(n.normalized_name) LIKE ? ESCAPE '!'
 			OR n.policy_id IN (SELECT id FROM storage_policies WHERE LOWER(label) LIKE ? ESCAPE '!' OR LOWER(name) LIKE ? ESCAPE '!')
 			OR (n.tags_json <> '[]' AND EXISTS (SELECT 1 FROM `+tags+` WHERE LOWER(t.value) LIKE ? ESCAPE '!'))
