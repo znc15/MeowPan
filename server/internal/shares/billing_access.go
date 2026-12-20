@@ -12,7 +12,7 @@ func (s *Service) CheckoutShare(r *http.Request) (string, error) {
 	if ae != nil {
 		return "", ae
 	}
-	if sc.Share.HasPassword && !s.hasValidUnlock(r, sc.Share) {
+	if !sc.unlocked() {
 		return "", domain.NewAPIError(403, domain.CodePermissionDenied, "请先输入提取码", false)
 	}
 	if sc.Root.visible() {

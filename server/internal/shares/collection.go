@@ -344,7 +344,7 @@ func (s *Service) downloadCollection(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, ae)
 		return
 	}
-	if ae = s.requireUnlocked(r, sc); ae != nil {
+	if ae = sc.requireUnlocked(); ae != nil {
 		httpwrap.WriteError(w, r, ae)
 		return
 	}

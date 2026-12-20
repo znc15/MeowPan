@@ -13,6 +13,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -76,6 +77,8 @@ func BuildApp(ctx context.Context, cfg *config.Config, openapiPath string) (*Ser
 	driveSvc := drive.NewService(database, cfg, authSvc, vault, jobRunner, nil)
 	filesSvc := files.NewService(database, cfg, authSvc, storageReg, jobRunner)
 	sharesSvc := shares.NewService(database, cfg, authSvc, storageReg)
+	sharesSvc.UseFiles(filesSvc)
+	jobRunner.RegisterCopyHandler(filesSvc.RunCopyJob, filesSvc.ReconcileCopies)
 	trashSvc := trash.NewService(database, cfg, authSvc, storageReg, jobRunner)
 	adminSvc := admin.NewService(database, cfg, authSvc, storageReg, metrics)
 
@@ -368,8 +371,11 @@ func main() {
 	defer func() { _ = app.DB.Close() }()
 
 	if cfg.Role == "all" || cfg.Role == "worker" {
-		go app.JobRunner.Start(ctx)
-		go app.Notifications.Run(ctx)
+		var workers sync.WaitGroup
+		workers.Go(func() { app.JobRunner.Start(ctx) })
+		workers.Go(func() { app.Notifications.Run(ctx) })
+		// Allow interrupted work to return its lease before closing the database.
+		defer workers.Wait()
 	}
 
 	if cfg.Role == "worker" {

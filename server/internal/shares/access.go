@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/meowpan/server/internal/config"
 	"github.com/meowpan/server/internal/db"
 	"github.com/meowpan/server/internal/domain"
 	"github.com/meowpan/server/internal/httpwrap"
@@ -85,6 +86,8 @@ type publicShareContext struct {
 	Root            resource
 	PaymentRequired bool
 	MaxUpload       int64
+	guestID         string
+	unlockUntil     int64
 }
 
 func (sc *publicShareContext) child(parent resource, n *domain.NodeDTO) resource {
@@ -149,19 +152,22 @@ func sharingUser(ctx context.Context, q db.Reader, id string) (name, group strin
 }
 
 func (s *Service) loadPublicShare(r *http.Request) (*publicShareContext, *domain.APIError) {
-	return s.readPublicShare(r, s.database)
-}
-
-func (s *Service) readPublicShare(r *http.Request, q db.Reader) (*publicShareContext, *domain.APIError) {
 	ctx := r.Context()
 	query := "SELECT " + shareSelectColumns + " FROM shares WHERE token_hash=?"
-	if _, ok := q.(*db.Tx); ok && s.database.Dialect == db.DialectPostgres {
-		query += " FOR UPDATE"
-	}
-	sh, err := scanShare(q.QueryRow(ctx, query, hashToken(r.PathValue("token"))))
+	sh, err := scanShare(s.database.QueryRow(ctx, query, hashToken(r.PathValue("token"))))
 	if err != nil {
 		return nil, asError(err)
 	}
+	var guestID string
+	if sh.Price > 0 {
+		if c, err := r.Cookie("mp_share_receipt"); err == nil && c.Value != "" {
+			guestID = config.SecretID("guest", c.Value)
+		}
+	}
+	return s.readPublicShare(ctx, s.database, sh, guestID, s.unlockUntil(r, sh))
+}
+
+func (s *Service) readPublicShare(ctx context.Context, q db.Reader, sh *shareRow, guestID string, unlockUntil int64) (*publicShareContext, *domain.APIError) {
 	st, err := db.Settings(ctx, q, s.cfg)
 	if err != nil {
 		return nil, asError(err)
@@ -170,20 +176,19 @@ func (s *Service) readPublicShare(r *http.Request, q db.Reader) (*publicShareCon
 	if ae != nil {
 		return nil, ae
 	}
+	sc.unlockUntil = unlockUntil
 	if sh.Price > 0 {
-		var uid, receipt string
+		var uid string
 		if p := domain.PrincipalFromContext(ctx); p != nil {
 			uid = p.UserID
 		}
-		if c, e := r.Cookie("mp_share_receipt"); e == nil {
-			receipt = c.Value
-		}
 		if uid != sh.OwnerID {
-			paid, e := db.HasSharePurchase(ctx, q, sh.ID, uid, receipt)
+			paid, matched, e := db.SharePurchaseByGuestID(ctx, q, sh.ID, uid, guestID)
 			if e != nil {
 				return nil, asError(e)
 			}
 			sc.PaymentRequired = !paid
+			sc.guestID = matched
 		}
 	}
 	return sc, nil

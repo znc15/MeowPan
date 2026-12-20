@@ -28,7 +28,7 @@ func (s *Service) authorizeWrite(r *http.Request, id string, action mask) (*publ
 	if ae != nil {
 		return nil, nil, ae
 	}
-	if ae = s.requireUnlocked(r, sc); ae != nil {
+	if ae = sc.requireUnlocked(); ae != nil {
 		return nil, nil, ae
 	}
 	target, ae := sc.resolve(r.Context(), s.database, id)

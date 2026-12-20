@@ -19,26 +19,57 @@ type saveRequest struct {
 	AuthVersion int    `json:"auth_version"`
 }
 
-func (s *Service) saveShare(r *http.Request) (any, error) {
+// UseFiles connects the request handler and the worker to the same share checks.
+func (s *Service) UseFiles(f *files.Service) {
+	s.files = f
+	f.SetShareReader(s.readShareGrant)
+}
+
+func (s *Service) saveShare(w http.ResponseWriter, r *http.Request) {
 	var req saveRequest
 	if ae := httpwrap.DecodeJSON(r, &req); ae != nil {
-		return nil, ae
+		httpwrap.WriteError(w, r, ae)
+		return
 	}
 	req.ParentID = strings.TrimSpace(req.ParentID)
 	if req.NodeID == "" || req.ParentID == "" || req.Version < 1 || req.AuthVersion < 1 {
-		return nil, errInvalid("请选择分享内容和保存位置，并提供当前版本")
+		httpwrap.WriteError(w, r, errInvalid("请选择分享内容和保存位置，并提供当前版本"))
+		return
 	}
 	ctx := r.Context()
 	p := domain.PrincipalFromContext(ctx)
-	source, err := s.saveSnapshot(r, s.database, req)
-	if err != nil {
-		return nil, err
+	sc, ae := s.loadPublicShare(r)
+	if ae != nil {
+		httpwrap.WriteError(w, r, ae)
+		return
 	}
-	svc := files.NewService(s.database, s.cfg, s.authSvc, s.storageReg, nil)
-	return svc.SaveShared(ctx, p.UserID, req.ParentID, source, func(tx *db.Tx, id string) error {
+	grant := files.ShareGrant{
+		ShareID: sc.Share.ID, NodeID: req.NodeID, Version: req.Version, AuthVersion: req.AuthVersion,
+		GuestID: sc.guestID, UnlockUntil: sc.unlockUntil,
+	}
+	source, err := s.saveSnapshot(ctx, s.database, sc, grant)
+	if err != nil {
+		httpwrap.WriteError(w, r, asError(err))
+		return
+	}
+	svc := s.files
+	if svc == nil {
+		svc = files.NewService(s.database, s.cfg, s.authSvc, s.storageReg, nil)
+	}
+	jobID, err := svc.QueueShared(r, req.ParentID, source, grant)
+	if err != nil {
+		httpwrap.WriteError(w, r, asError(err))
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	if jobID != "" {
+		httpwrap.WriteJSON(w, r, http.StatusAccepted, map[string]string{"job_id": jobID})
+		return
+	}
+	node, err := svc.SaveShared(ctx, p.UserID, req.ParentID, source, func(tx *db.Tx, id string) error {
 		// Object I/O runs outside the transaction. Recheck the full tree, not just
 		// the folder version: a child can be moved, replaced or denied independently.
-		current, err := s.saveSnapshot(r, tx, req)
+		current, err := s.readShareGrant(ctx, tx, grant)
 		if err != nil {
 			return err
 		}
@@ -51,6 +82,11 @@ func (s *Service) saveShare(r *http.Request) (any, error) {
 			Details: map[string]any{"parent_id": req.ParentID, "node_count": len(source)},
 		})
 	})
+	if err != nil {
+		httpwrap.WriteError(w, r, asError(err))
+		return
+	}
+	httpwrap.WriteJSON(w, r, http.StatusCreated, node)
 }
 
 func canSave(v resource) bool {
@@ -58,23 +94,36 @@ func canSave(v resource) bool {
 	return rights.has(download) && (v.node.Kind == "file" || rights.has(list))
 }
 
-func (s *Service) saveSnapshot(r *http.Request, q db.Reader, req saveRequest) ([]files.SharedEntry, error) {
-	sc, ae := s.readPublicShare(r, q)
+// Reopen the link for the current recipient before copying and again in the
+// publication transaction. The worker never needs the original HTTP request.
+func (s *Service) readShareGrant(ctx context.Context, q db.Reader, g files.ShareGrant) ([]files.SharedEntry, error) {
+	query := "SELECT " + shareSelectColumns + " FROM shares WHERE id=?"
+	if tx, ok := q.(*db.Tx); ok {
+		query = tx.ForUpdate(query)
+	}
+	sh, err := scanShare(q.QueryRow(ctx, query, g.ShareID))
+	if err != nil {
+		return nil, asError(err)
+	}
+	sc, ae := s.readPublicShare(ctx, q, sh, g.GuestID, g.UnlockUntil)
 	if ae != nil {
 		return nil, ae
 	}
-	if ae = s.requireUnlocked(r, sc); ae != nil {
+	return s.saveSnapshot(ctx, q, sc, g)
+}
+
+func (s *Service) saveSnapshot(ctx context.Context, q db.Reader, sc *publicShareContext, g files.ShareGrant) ([]files.SharedEntry, error) {
+	if ae := sc.requireUnlocked(); ae != nil {
 		return nil, ae
 	}
-	ctx := r.Context()
-	target, ae := sc.resolve(ctx, q, req.NodeID)
+	target, ae := sc.resolve(ctx, q, g.NodeID)
 	if ae != nil {
 		return nil, ae
 	}
 	if !canSave(target) {
 		return nil, errForbidden("无权保存此项目")
 	}
-	if req.AuthVersion != sc.Share.AuthVersion || req.Version != target.node.Version {
+	if g.AuthVersion != sc.Share.AuthVersion || g.Version != target.node.Version {
 		return nil, stale()
 	}
 
@@ -110,7 +159,7 @@ func (s *Service) saveSnapshot(r *http.Request, q db.Reader, req saveRequest) ([
 			name = strings.ToValidUTF8(name[:255], "")
 		}
 		parent = sc.Share.ID
-		entries = append(entries, files.SharedEntry{ID: parent, Name: name, Kind: "folder", FileType: "folder", Version: req.AuthVersion})
+		entries = append(entries, files.SharedEntry{ID: parent, Name: name, Kind: "folder", FileType: "folder", Version: g.AuthVersion})
 	}
 	var add func(*saveNode, resource) error
 	add = func(n *saveNode, v resource) error {

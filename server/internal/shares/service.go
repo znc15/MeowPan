@@ -26,6 +26,7 @@ import (
 	"github.com/meowpan/server/internal/config"
 	"github.com/meowpan/server/internal/db"
 	"github.com/meowpan/server/internal/domain"
+	"github.com/meowpan/server/internal/files"
 	"github.com/meowpan/server/internal/httpwrap"
 )
 
@@ -35,6 +36,7 @@ type Service struct {
 	cfg        *config.Config
 	authSvc    domain.AuthService
 	storageReg domain.StorageRegistry
+	files      *files.Service
 }
 
 func NewService(database *db.DB, cfg *config.Config, authSvc domain.AuthService, storageReg domain.StorageRegistry) *Service {
@@ -85,7 +87,7 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("PATCH /api/v1/public/shares/{token}/nodes/{node}", write(s.changeNode))
 	mux.Handle("DELETE /api/v1/public/shares/{token}/nodes/{node}", write(s.changeNode))
 	mux.Handle("POST /api/v1/public/shares/{token}/reshare", auth(csrf(http.HandlerFunc(s.reshare))))
-	mux.Handle("POST /api/v1/public/shares/{token}/save", auth(csrf(httpwrap.Endpoint(201, s.saveShare))))
+	mux.Handle("POST /api/v1/public/shares/{token}/save", auth(csrf(http.HandlerFunc(s.saveShare))))
 }
 
 const nodeSelectColumns = `n.id, n.parent_id, n.display_name, n.kind, n.file_type, n.media_kind,
@@ -372,34 +374,23 @@ func (s *Service) signCookie(shareID string, authVersion int, expUnix int64) str
 	return payload + "|" + sig
 }
 
-func (s *Service) verifyCookieValue(value, wantShareID string, wantAuthVersion int) bool {
-	parts := strings.Split(value, "|")
-	if len(parts) != 4 {
-		return false
+func (s *Service) unlockUntil(r *http.Request, sh *shareRow) int64 {
+	if !sh.HasPassword {
+		return 0
 	}
-	shareID := parts[0]
-	ver, err1 := strconv.Atoi(parts[1])
-	exp, err2 := strconv.ParseInt(parts[2], 10, 64)
-	sig := parts[3]
-	if err1 != nil || err2 != nil || shareID != wantShareID || ver != wantAuthVersion {
-		return false
-	}
-	if time.Now().UTC().Unix() > exp {
-		return false
-	}
-	payload := fmt.Sprintf("%s|%d|%d", shareID, ver, exp)
-	mac := hmac.New(sha256.New, s.cookieSecret())
-	mac.Write([]byte(payload))
-	expected := hex.EncodeToString(mac.Sum(nil))
-	return hmac.Equal([]byte(sig), []byte(expected))
-}
-
-func (s *Service) hasValidUnlock(r *http.Request, sh *shareRow) bool {
 	c, err := r.Cookie(s.cookieName(sh.ID))
 	if err != nil {
-		return false
+		return 0
 	}
-	return s.verifyCookieValue(c.Value, sh.ID, sh.AuthVersion)
+	parts := strings.Split(c.Value, "|")
+	if len(parts) != 4 {
+		return 0
+	}
+	exp, err := strconv.ParseInt(parts[2], 10, 64)
+	if err != nil || !hmac.Equal([]byte(c.Value), []byte(s.signCookie(sh.ID, sh.AuthVersion, exp))) {
+		return 0
+	}
+	return exp
 }
 
 func (s *Service) setUnlockCookie(w http.ResponseWriter, sh *shareRow) {
@@ -803,7 +794,7 @@ func (s *Service) handlePublicShare(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, ae)
 		return
 	}
-	s.showShare(w, r, sc, !sc.Share.HasPassword || s.hasValidUnlock(r, sc.Share))
+	s.showShare(w, r, sc, sc.unlocked())
 }
 
 func clientIP(r *http.Request) string {
@@ -870,8 +861,12 @@ func (s *Service) handleUnlock(w http.ResponseWriter, r *http.Request) {
 	s.showShare(w, r, sc, true)
 }
 
-func (s *Service) requireUnlocked(r *http.Request, sc *publicShareContext) *domain.APIError {
-	if sc.Share.HasPassword && !s.hasValidUnlock(r, sc.Share) {
+func (sc *publicShareContext) unlocked() bool {
+	return !sc.Share.HasPassword || time.Now().Unix() <= sc.unlockUntil
+}
+
+func (sc *publicShareContext) requireUnlocked() *domain.APIError {
+	if !sc.unlocked() {
 		return errForbidden("分享链接需要提取码")
 	}
 	if sc.PaymentRequired {
@@ -886,7 +881,7 @@ func (s *Service) handlePublicChildren(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, apiErr)
 		return
 	}
-	if apiErr := s.requireUnlocked(r, sc); apiErr != nil {
+	if apiErr := sc.requireUnlocked(); apiErr != nil {
 		httpwrap.WriteError(w, r, apiErr)
 		return
 	}
@@ -1031,7 +1026,7 @@ func (s *Service) handlePublicDownload(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, apiErr)
 		return
 	}
-	if apiErr := s.requireUnlocked(r, sc); apiErr != nil {
+	if apiErr := sc.requireUnlocked(); apiErr != nil {
 		httpwrap.WriteError(w, r, apiErr)
 		return
 	}
@@ -1103,7 +1098,7 @@ func (s *Service) handlePublicPreview(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, apiErr)
 		return
 	}
-	if apiErr := s.requireUnlocked(r, sc); apiErr != nil {
+	if apiErr := sc.requireUnlocked(); apiErr != nil {
 		httpwrap.WriteError(w, r, apiErr)
 		return
 	}
