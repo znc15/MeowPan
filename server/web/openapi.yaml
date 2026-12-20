@@ -302,6 +302,102 @@ paths:
           description: 文档已创建
         '409':
           $ref: '#/components/responses/ErrorResponse'
+  /file-operations:
+    get:
+      operationId: listFileOperations
+      tags: [Files]
+      summary: 分页查看本人的文件操作记录
+      description: 需登录会话。按操作时间和记录 ID 倒序返回未归档的成功操作。每个项目一条记录，批次共用 operation_id。
+      parameters:
+        - {
+            in: query,
+            name: limit,
+            schema: { type: integer, minimum: 1, maximum: 100, default: 10 },
+          }
+        - {
+            in: query,
+            name: cursor,
+            schema: { type: string },
+            description: 沿用相同筛选条件的 next_cursor,
+          }
+        - { in: query, name: q, schema: { type: string }, description: 匹配记录中的名称或原名 }
+        - in: query
+          name: action
+          schema: { $ref: '#/components/schemas/FileOperationAction' }
+        - {
+            in: query,
+            name: from,
+            schema: { type: string, format: date-time },
+            description: 含起始时间,
+          }
+        - {
+            in: query,
+            name: until,
+            schema: { type: string, format: date-time },
+            description: 截止时间开区间,
+          }
+      responses:
+        '200':
+          description: 当前页记录和下一页游标
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [request_id, data, page]
+                properties:
+                  request_id: { type: string }
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/FileOperation' }
+                  page:
+                    type: object
+                    required: [has_more, next_cursor]
+                    properties:
+                      has_more: { type: boolean }
+                      next_cursor: { type: [string, 'null'] }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+  /file-operations/{id}/undo:
+    post:
+      operationId: undoFileOperation
+      tags: [Files]
+      summary: 撤销一次改名、移动或星标变更
+      description: 需登录会话及 CSRF。一次恢复同批实际变更的全部项目；任一冲突时全部保留现状。重复提交已撤销的操作返回同一数量。
+      parameters:
+        - {
+            in: path,
+            name: id,
+            required: true,
+            schema: { type: string },
+            description: operation_id,
+          }
+      responses:
+        '200':
+          description: 已撤销的项目数
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [request_id, data]
+                properties:
+                  request_id: { type: string }
+                  data:
+                    type: object
+                    required: [count]
+                    properties:
+                      count: { type: integer, minimum: 1, maximum: 100 }
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ErrorResponse'
+        '412':
+          $ref: '#/components/responses/ErrorResponse'
+        '423':
+          $ref: '#/components/responses/ErrorResponse'
   /files/batch:
     post:
       operationId: batchFiles
@@ -362,7 +458,19 @@ paths:
           schema: { type: string }
       responses:
         '200':
-          description: 更新成功
+          description: 更新后的文件。单独更改星标、改名或移动（可同时改名）且实际发生变更时，另返回 data.operation_id。
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  request_id: { type: string }
+                  data:
+                    allOf:
+                      - { $ref: '#/components/schemas/Node' }
+                      - type: object
+                        properties:
+                          operation_id: { type: string }
         '409':
           $ref: '#/components/responses/ErrorResponse'
         '412':
@@ -1032,9 +1140,28 @@ paths:
           in: path
           required: true
           schema: { type: string }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                target_parent_id: { type: string }
+                auto_rename: { type: boolean }
+                fallback_root: { type: boolean }
+                if_deleted_at:
+                  {
+                    type: string,
+                    format: date-time,
+                    description: 原样传回操作记录的 deleted_at，限定本次删除,
+                  }
       responses:
         '200':
           description: 已还原的节点
+        '409':
+          $ref: '#/components/responses/ErrorResponse'
+        '412':
+          $ref: '#/components/responses/ErrorResponse'
   /trash/{id}:
     delete:
       operationId: purgeTrashItem
@@ -8672,10 +8799,33 @@ components:
         - required: [starred]
           properties:
             operation: { const: star }
+    FileOperationAction:
+      type: string
+      enum: [rename, move, star, upload, create, copy, trash, restore, update, undo]
+    FileOperation:
+      type: object
+      required: [id, action, occurred_at, node_id, display_name, can_undo, undone, available]
+      properties:
+        id: { type: string, description: 记录 ID }
+        action: { $ref: '#/components/schemas/FileOperationAction' }
+        occurred_at: { type: string, format: date-time }
+        node_id: { type: string }
+        display_name: { type: string }
+        before_name: { type: string }
+        parent_name: { type: string, description: 目录当前名称，根目录为 / }
+        before_parent_name: { type: string }
+        starred: { type: boolean }
+        operation_id: { type: string }
+        operation_count: { type: integer, minimum: 1, maximum: 100 }
+        can_undo: { type: boolean, description: 提交时再次校验版本、目录、名称和锁 }
+        undone: { type: boolean }
+        available: { type: boolean, description: 可定位当前项目 }
+        deleted_at: { type: string, format: date-time, description: 仅当对应删除记录仍有效时返回 }
     FileBatchResult:
       type: object
       required: [applied, items]
       properties:
+        operation_id: { type: string, description: 仅实际变更时返回，涵盖成功改变的项目 }
         applied:
           { type: boolean, description: 预览及整批改名被拒时为 false，移动与星标需另查各项错误 }
         items:

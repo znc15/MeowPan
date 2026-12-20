@@ -79,6 +79,16 @@
 
 复制按源项目调用 `POST /files/{id}/copies`，可带 `If-Match` 和 `target_parent_id`。省略名称时同名副本如 `报告 (副本).pdf`；显式传 `display_name` 遇重名时，同步请求返回 409，后台任务在写入时报告冲突。每次目录复制包含所选目录下的在用子树。
 
+## 找回刚改名或移动的文件
+
+`GET /file-operations?q=会议&action=rename&limit=10` 按操作时间倒序查找原名或操作时名称含“会议”的改名记录。登录会话只读取本人的未归档记录。可传 RFC3339 的 `from`（含）和 `until`（不含）；翻页时保留筛选条件，带上 `page.next_cursor` 作为 `cursor`。每条记录对应一个项目。`available` 为真时，使用 `node_id` 查询最新位置。目录名称按当前值展示。
+
+- `PATCH /files/{id}` 的改名、移动和单独星标操作，以及 `POST /files/batch` 的实际变更返回 `data.operation_id`。预览、未变更项和失败项不计入批次。
+- `can_undo` 为真时，向 `POST /file-operations/{operation_id}/undo` 发起无正文请求，带上 CSRF 令牌。即使筛选只显示一项，也会处理整批 `operation_count` 项。成功返回 `data.count`；在记录保留期间重复提交会返回已撤销数量。版本变化、同名占用、目录循环、缺少原目录或文件锁会阻止整批写入。
+- `trash` 记录带 `deleted_at` 时，调用 `POST /trash/{node_id}/restore` 并原样传入 `if_deleted_at`。同一项目后来再次删除时，旧时间会触发 412。重名或原目录缺失时，可在回收站另选位置或保留两者。还原不会重新开放已撤销的分享。
+
+迁移 028 为新操作保存撤销所需的原始状态。升级前的记录仅供查看和定位。
+
 ## 在项目目录及子目录中搜索
 
 要找某个项目下在北京时间 2026 年 4 月 2 日修改过的 ZIP 文件，将目录 ID 和日期边界一起传给 `GET /browse`：
