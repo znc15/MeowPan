@@ -1,7 +1,15 @@
 import { cancelArchive, downloadArchive } from '../../features/download';
+import {
+  cancelDownloads,
+  dismissDownloads,
+  pauseDownloads,
+  resumeDownloads,
+  retryDownloads,
+} from '../../features/fileDownload';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   ChevronLeft,
+  Download,
   Folder,
   Pause,
   Play,
@@ -60,15 +68,20 @@ const zh = {
   empty: '暂无传输任务',
   autoResume: '联网后自动续传',
   autoCancel: '联网后取消上传',
+  autoCancelDownload: '联网后取消下载',
   cancel: '取消上传',
+  cancelDownload: '取消下载',
   pause: '暂停上传',
+  pauseDownload: '暂停下载',
   pauseAll: '全部暂停',
   resumeAll: '全部继续',
   retryFailed: '重试失败项',
   clearDone: '清除已完成',
   retryCancel: '重试取消',
   retry: '重试上传',
+  retryDownload: '重试下载',
   resume: '继续上传',
+  resumeDownload: '继续下载',
   nameConflict: '重名',
   viewLabel: '切换传输视图',
   byBatch: '按批次',
@@ -82,12 +95,12 @@ const zh = {
   noMatch: '没有匹配的传输任务',
   clearFilters: '清除筛选条件',
   mixed: {
-    pauseAll: '暂停全部上传',
-    resumeAll: '继续全部上传',
-    retryFailed: '重试失败上传',
-    pauseResults: '暂停匹配的上传',
-    resumeResults: '继续匹配的上传',
-    retryResults: '重试匹配的失败上传',
+    pauseAll: '暂停全部传输',
+    resumeAll: '继续全部传输',
+    retryFailed: '重试失败传输',
+    pauseResults: '暂停匹配的传输',
+    resumeResults: '继续匹配的传输',
+    retryResults: '重试匹配的失败传输',
     cancelAll: '取消全部上传和下载',
     cancelResults: '取消匹配的上传和下载',
   },
@@ -127,15 +140,20 @@ const en: typeof zh = {
   empty: 'No transfers in the queue',
   autoResume: 'Resumes when online',
   autoCancel: 'Cancels when online',
+  autoCancelDownload: 'Cancels download when online',
   cancel: 'Cancel upload',
+  cancelDownload: 'Cancel download',
   pause: 'Pause upload',
+  pauseDownload: 'Pause download',
   pauseAll: 'Pause all',
   resumeAll: 'Resume all',
   retryFailed: 'Retry failed',
   clearDone: 'Clear completed',
   retryCancel: 'Retry cancellation',
   retry: 'Retry upload',
+  retryDownload: 'Retry download',
   resume: 'Resume upload',
+  resumeDownload: 'Resume download',
   nameConflict: 'Name conflict',
   viewLabel: 'Switch transfer view',
   byBatch: 'By batch',
@@ -149,12 +167,12 @@ const en: typeof zh = {
   noMatch: 'No matching transfers',
   clearFilters: 'Clear filters',
   mixed: {
-    pauseAll: 'Pause uploads',
-    resumeAll: 'Resume uploads',
-    retryFailed: 'Retry failed uploads',
-    pauseResults: 'Pause matching uploads',
-    resumeResults: 'Resume matching uploads',
-    retryResults: 'Retry matching uploads',
+    pauseAll: 'Pause all transfers',
+    resumeAll: 'Resume all transfers',
+    retryFailed: 'Retry failed transfers',
+    pauseResults: 'Pause matching transfers',
+    resumeResults: 'Resume matching transfers',
+    retryResults: 'Retry failed matching transfers',
     cancelAll: 'Cancel uploads and downloads',
     cancelResults: 'Cancel matching uploads and downloads',
   },
@@ -192,10 +210,10 @@ function remainingTime(bytes: number, speed: number, english: boolean) {
 }
 
 function canPause(t: Transfer) {
-  return (
-    !t.cancelPending &&
-    (t.status === 'queued' || t.status === 'uploading' || t.status === 'waiting')
-  );
+  if (t.cancelPending) return false;
+  if (t.downloadId)
+    return t.status === 'queued' || t.status === 'downloading' || t.status === 'waiting';
+  return t.status === 'queued' || t.status === 'uploading' || t.status === 'waiting';
 }
 
 type QueueFilter = 'all' | 'active' | 'paused' | 'failed' | 'ended';
@@ -234,6 +252,7 @@ function queueSummary(transfers: Transfer[], jobs: JobDTO[], labels: typeof zh, 
   let done = 0;
   let canceled = 0;
   let archiveFailures = 0;
+  let expiredFailures = 0;
   let conflicts = 0;
   for (const t of transfers) {
     if (canPause(t)) pausable.push(t.id);
@@ -241,6 +260,7 @@ function queueSummary(transfers: Transfer[], jobs: JobDTO[], labels: typeof zh, 
     else if (t.status === 'failed') {
       if (t.archiveIds) archiveFailures++;
       else if (t.conflict) conflicts++;
+      else if (t.downloadExpired) expiredFailures++;
       else failed.push(t.id);
     } else if (t.status === 'done') done++;
     else if (t.status === 'canceled') canceled++;
@@ -266,9 +286,9 @@ function queueSummary(transfers: Transfer[], jobs: JobDTO[], labels: typeof zh, 
   let title = queue;
   if (active) title = labels.active;
   else if (pending) {
-    if (failed.length + archiveFailures + serverFailed + conflicts === pending)
+    if (failed.length + archiveFailures + expiredFailures + serverFailed + conflicts === pending)
       title =
-        conflicts && !failed.length && !archiveFailures && !serverFailed
+        conflicts && !failed.length && !archiveFailures && !expiredFailures && !serverFailed
           ? labels.nameConflict
           : labels.status.failed;
     else if (paused.length + serverPaused === pending) title = labels.status.paused;
@@ -313,16 +333,23 @@ const errors: Record<string, string> = {
   RATE_LIMITED: 'Too many requests. Try again later.',
 };
 
+const downloadErrors: Record<string, string> = {
+  ...errors,
+  NETWORK: 'Connection lost. Retry the download.',
+};
+
 function Action({
   label,
   name,
   icon: Glyph,
   onClick,
+  downloadAction,
 }: {
   label: string;
   name: string;
   icon: LucideIcon;
   onClick: () => void;
+  downloadAction?: 'pause' | 'resume' | 'retry' | 'cancel' | 'dismiss';
 }) {
   return (
     <button
@@ -330,6 +357,7 @@ function Action({
       className="mp-transfer-action md-btn-text"
       aria-label={label + ' ' + name}
       title={label}
+      data-download-action={downloadAction}
       onClick={onClick}
     >
       <Glyph size={17} aria-hidden="true" />
@@ -365,6 +393,10 @@ export default function TransferWidget() {
   const jobAction = useJobAction();
   const hasJobs = jobs.length > 0;
   const ordered = useQueueOrder(state.transfers, jobs);
+  const transfersById = useMemo(
+    () => new Map(state.transfers.map((t) => [t.id, t])),
+    [state.transfers],
+  );
   const [filter, setFilter] = useState<QueueFilter>('all');
   const [query, setQuery] = useState('');
   const [view, setView] = useState<'auto' | 'groups' | 'files'>('auto');
@@ -389,7 +421,11 @@ export default function TransferWidget() {
   const prevIdsRef = useRef<Set<string>>(new Set());
   useEffect(watchUploadConnection, []);
   const dismiss = (t: Transfer) =>
-    t.archiveIds ? cancelArchive(t.id, set, true) : dismissTransfer(t.id);
+    t.archiveIds
+      ? cancelArchive(t.id, set, true)
+      : t.downloadId
+        ? dismissDownloads([t.id], set)
+        : dismissTransfer(t.id);
 
   // A detail view and a filtered list share one scope for rows, counters and actions.
   const source = activeGroup?.items ?? ordered;
@@ -431,7 +467,10 @@ export default function TransferWidget() {
     const seen = new Set<string>();
     const entries: QueueEntry[] = [];
     for (const item of matched) {
-      const group = !isJobItem(item) && item.batchId ? groups.get(item.batchId) : undefined;
+      const group =
+        !isJobItem(item) && item.batchId && !item.archiveIds && !item.downloadId
+          ? groups.get(item.batchId)
+          : undefined;
       if (!group) entries.push(item);
       else if (!seen.has(group.batchId)) {
         seen.add(group.batchId);
@@ -460,7 +499,8 @@ export default function TransferWidget() {
 
   const queueEmpty = ordered.length === 0;
   const multiple = ordered.length > 1;
-  const mixed = visibleJobs.length > 0 || visibleTransfers.some((t) => t.archiveIds);
+  const mixed =
+    visibleJobs.length > 0 || visibleTransfers.some((t) => t.archiveIds || t.downloadId);
   const english = state.locale === 'en-US';
   const labels = english ? en : zh;
   const actions = mixed ? labels.mixed : labels;
@@ -495,15 +535,58 @@ export default function TransferWidget() {
       doneTransfers.length > 0 ||
       doneJobs.length > 0);
 
+  function pauseTransfers(ids: string[]) {
+    const uploads: string[] = [];
+    const downloads: string[] = [];
+    for (const id of ids) {
+      const t = transfersById.get(id);
+      if (!t || t.archiveIds) continue;
+      if (t.downloadId) downloads.push(id);
+      else uploads.push(id);
+    }
+    if (uploads.length) pauseUploads(uploads);
+    if (downloads.length) pauseDownloads(downloads);
+  }
+
+  function resumeTransfers(ids: string[]) {
+    const uploads: string[] = [];
+    const downloads: string[] = [];
+    for (const id of ids) {
+      const t = transfersById.get(id);
+      if (!t || t.archiveIds) continue;
+      if (t.downloadId) downloads.push(id);
+      else uploads.push(id);
+    }
+    if (uploads.length) resumeUploads(uploads);
+    if (downloads.length) resumeDownloads(downloads);
+  }
+
+  function retryTransfers(ids: string[]) {
+    const uploads: string[] = [];
+    const downloads: string[] = [];
+    for (const id of ids) {
+      const t = transfersById.get(id);
+      if (!t || t.archiveIds) continue;
+      if (t.downloadId) {
+        if (!t.downloadExpired) downloads.push(id);
+      } else uploads.push(id);
+    }
+    if (uploads.length) retryUploads(uploads);
+    if (downloads.length) retryDownloads(downloads);
+  }
+
   function removeTransfers(transfers: Transfer[]) {
     const archives: Transfer[] = [];
     const uploads: string[] = [];
+    const downloads: string[] = [];
     for (const t of transfers) {
       if (t.archiveIds) archives.push(t);
+      else if (t.downloadId) downloads.push(t.id);
       else uploads.push(t.id);
     }
     for (const t of archives) cancelArchive(t.id, set, true);
     if (uploads.length) dismissUploads(uploads);
+    if (downloads.length) dismissDownloads(downloads, set);
   }
 
   function clearDone(transfers: Transfer[], doneJobList: JobDTO[]) {
@@ -520,19 +603,23 @@ export default function TransferWidget() {
   }
 
   function renderTransferRow(t: Transfer) {
+    const isDownload = Boolean(t.downloadId);
     const conflict = t.status === 'failed' && !!t.conflict;
     const isFailed = t.status === 'failed' || t.status === 'canceled';
     const isDone = t.status === 'done';
     const isDirectory = t.directory === true;
+    const expired = isDownload && Boolean(t.downloadExpired);
     const { base, dir } = splitTransferName(t.name);
     const quotaError = t.errorCode === 'QUOTA_EXCEEDED' || t.errorMessage?.includes('空间不足');
     const waiting = t.status === 'waiting';
     const message = waiting
       ? t.cancelPending
-        ? labels.autoCancel
+        ? isDownload
+          ? labels.autoCancelDownload
+          : labels.autoCancel
         : labels.autoResume
       : english && t.errorCode
-        ? (errors[t.errorCode] ?? t.errorMessage)
+        ? ((isDownload ? downloadErrors : errors)[t.errorCode] ?? t.errorMessage)
         : t.errorMessage;
     const remaining = t.size - (t.confirmedBytes ?? 0);
     return (
@@ -540,6 +627,7 @@ export default function TransferWidget() {
         key={t.id}
         className="mp-transfer-item"
         data-transfer-conflict={conflict ? 'true' : undefined}
+        data-download-id={isDownload ? t.downloadId : undefined}
       >
         <div className="flex items-center gap-2">
           <span className="mp-transfer-name min-w-0 flex-1" title={t.name}>
@@ -551,6 +639,9 @@ export default function TransferWidget() {
             <span className="mp-transfer-base">
               {isDirectory && (
                 <Folder size={15} aria-hidden="true" className="mp-transfer-folder" />
+              )}
+              {isDownload && (
+                <Download size={15} aria-hidden="true" className="mp-transfer-folder" />
               )}
               <span className="select-text" title={t.name}>
                 {base}
@@ -577,65 +668,126 @@ export default function TransferWidget() {
                 : '已交给浏览器'
               : conflict
                 ? labels.nameConflict
-                : labels.status[t.status]}
+                : isDownload && t.status === 'completing'
+                  ? english
+                    ? 'Saving'
+                    : '保存中'
+                  : labels.status[t.status]}
           </span>
           <div className="flex shrink-0 items-center">
             {conflict && <UploadConflictAction item={t} transfers={visibleTransfers} />}
-            {canPause(t) && (
-              <Action
-                name={t.name}
-                label={labels.pause}
-                icon={Pause}
-                onClick={() => pauseUploads([t.id])}
-              />
-            )}
-            {t.status === 'paused' && (
-              <Action
-                name={t.name}
-                label={labels.resume}
-                icon={Play}
-                onClick={() => resumeUploads([t.id])}
-              />
-            )}
-            {isFailed && !conflict && (
-              <Action
-                name={t.name}
-                label={
-                  t.archiveIds
-                    ? english
-                      ? 'Retry download'
-                      : '重试下载'
-                    : t.cancelPending
-                      ? labels.retryCancel
-                      : labels.retry
-                }
-                icon={RotateCcw}
-                onClick={() =>
-                  t.archiveIds
-                    ? void downloadArchive(t.archiveIds, t.name, set, english, t.id)
-                    : retryUpload(t.id)
-                }
-              />
-            )}
-            {isDone || isFailed
-              ? !t.cancelPending && (
+            {isDownload ? (
+              <>
+                {canPause(t) && (
                   <Action
                     name={t.name}
-                    label={labels.remove}
-                    icon={isDone ? X : Trash2}
-                    onClick={() => dismiss(t)}
+                    label={labels.pauseDownload}
+                    icon={Pause}
+                    downloadAction="pause"
+                    onClick={() => pauseDownloads([t.id])}
                   />
-                )
-              : !t.cancelPending && (
+                )}
+                {t.status === 'paused' && (
+                  <Action
+                    name={t.name}
+                    label={labels.resumeDownload}
+                    icon={Play}
+                    downloadAction="resume"
+                    onClick={() => resumeDownloads([t.id])}
+                  />
+                )}
+                {t.status === 'failed' && !expired && !t.cancelPending && (
+                  <Action
+                    name={t.name}
+                    label={labels.retryDownload}
+                    icon={RotateCcw}
+                    downloadAction="retry"
+                    onClick={() => retryDownloads([t.id])}
+                  />
+                )}
+                {isDone || isFailed
+                  ? !t.cancelPending && (
+                      <Action
+                        name={t.name}
+                        label={labels.remove}
+                        icon={isDone ? X : Trash2}
+                        downloadAction="dismiss"
+                        onClick={() => dismiss(t)}
+                      />
+                    )
+                  : !t.cancelPending &&
+                    t.status !== 'canceling' &&
+                    t.status !== 'completing' && (
+                      <Action
+                        name={t.name}
+                        label={labels.cancelDownload}
+                        icon={X}
+                        downloadAction="cancel"
+                        onClick={() => cancelDownloads([t.id])}
+                      />
+                    )}
+              </>
+            ) : (
+              <>
+                {canPause(t) && (
+                  <Action
+                    name={t.name}
+                    label={labels.pause}
+                    icon={Pause}
+                    onClick={() => pauseUploads([t.id])}
+                  />
+                )}
+                {t.status === 'paused' && (
+                  <Action
+                    name={t.name}
+                    label={labels.resume}
+                    icon={Play}
+                    onClick={() => resumeUploads([t.id])}
+                  />
+                )}
+                {isFailed && !conflict && (
                   <Action
                     name={t.name}
                     label={
-                      t.archiveIds ? (english ? 'Cancel download' : '取消下载') : labels.cancel
+                      t.archiveIds
+                        ? english
+                          ? 'Retry download'
+                          : '重试下载'
+                        : t.cancelPending
+                          ? labels.retryCancel
+                          : labels.retry
                     }
-                    icon={X}
-                    onClick={() => (t.archiveIds ? cancelArchive(t.id, set) : cancelUpload(t.id))}
+                    icon={RotateCcw}
+                    onClick={() =>
+                      t.archiveIds
+                        ? void downloadArchive(t.archiveIds, t.name, set, english, t.id)
+                        : retryUpload(t.id)
+                    }
                   />
                 )}
+                {isDone || isFailed
+                  ? !t.cancelPending && (
+                      <Action
+                        name={t.name}
+                        label={labels.remove}
+                        icon={isDone ? X : Trash2}
+                        onClick={() => dismiss(t)}
+                      />
+                    )
+                  : !t.cancelPending && (
+                      <Action
+                        name={t.name}
+                        label={
+                          t.archiveIds ? (english ? 'Cancel download' : '取消下载') : labels.cancel
+                        }
+                        icon={X}
+                        onClick={() =>
+                          t.archiveIds ? cancelArchive(t.id, set) : cancelUpload(t.id)
+                        }
+                      />
+                    )}
+              </>
+            )}
           </div>
         </div>
         {isDirectory ? null : t.archiveIds ? (
@@ -937,17 +1089,17 @@ export default function TransferWidget() {
       {showTools && (
         <div className="mp-transfer-tools">
           {visibleSummary.pausable.length > 0 && (
-            <button type="button" onClick={() => pauseUploads(visibleSummary.pausable)}>
+            <button type="button" onClick={() => pauseTransfers(visibleSummary.pausable)}>
               {scopedOps ? actions.pauseResults : actions.pauseAll}
             </button>
           )}
           {visibleSummary.paused.length > 0 && (
-            <button type="button" onClick={() => resumeUploads(visibleSummary.paused)}>
+            <button type="button" onClick={() => resumeTransfers(visibleSummary.paused)}>
               {scopedOps ? actions.resumeResults : actions.resumeAll}
             </button>
           )}
           {visibleSummary.failed.length > 0 && (
-            <button type="button" onClick={() => retryUploads(visibleSummary.failed)}>
+            <button type="button" onClick={() => retryTransfers(visibleSummary.failed)}>
               {scopedOps ? actions.retryResults : actions.retryFailed}
             </button>
           )}

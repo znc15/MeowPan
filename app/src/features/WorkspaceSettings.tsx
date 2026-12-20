@@ -36,6 +36,7 @@ const filesKeys = [
   'default_direction',
   'page_size',
   'show_details',
+  'download_mode',
   'upload_slots',
   'minimize_uploads',
 ] as const;
@@ -84,6 +85,7 @@ export default function WorkspaceSettings({ sharing }: { sharing: boolean }) {
       | 'default_sort'
       | 'default_direction'
       | 'page_size'
+      | 'download_mode'
       | 'upload_slots',
     title: string,
     options: Record<string, string>,
@@ -146,7 +148,7 @@ export default function WorkspaceSettings({ sharing }: { sharing: boolean }) {
               desc: en ? 'Descending' : '降序',
             })}
           </Group>
-          <Group title={en ? 'Uploads' : '上传与传输'} icon={<UploadCloud size={18} />}>
+          <Group title={en ? 'Transfers' : '上传与下载'} icon={<UploadCloud size={18} />}>
             <Row title={t.topbar.transfers}>
               <button
                 type="button"
@@ -161,6 +163,11 @@ export default function WorkspaceSettings({ sharing }: { sharing: boolean }) {
                 {state.transferForceVisible ? (en ? 'Hide' : '隐藏') : en ? 'Show' : '查看'}
               </button>
             </Row>
+            {state.features.download_enabled &&
+              choice('download_mode', en ? 'Single file downloads' : '单文件下载', {
+                auto: en ? 'Automatic' : '自动选择',
+                browser: en ? 'Browser' : '浏览器直接下载',
+              })}
             {choice('upload_slots', en ? 'Simultaneous uploads' : '同时上传文件数', {
               1: '1',
               2: '2',

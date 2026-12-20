@@ -1,3 +1,4 @@
+import { browserDownload } from '../../features/fileDownload';
 import { ClassifyDialog } from '../../features/Categories';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../../lib/api';
@@ -6,14 +7,14 @@ import { useApp } from '../../lib/store';
 import { Icon } from '../ui/Icon';
 import { BatchRenameDialog } from './BatchRenameDialog';
 import { MoveDialog, RenameDialog, ShareDialog } from './FileDialogs';
-import { triggerDownload, useFileActions, useOperationFeedback } from './fileUtils';
+import { useFileActions, useOperationFeedback } from './fileUtils';
 import { ArchiveDialog, isZip } from '../../features/FileApps';
 import './selection-bar.css';
 
 export default function SelectionBar() {
   const { state, set, toast, openModal, refreshFiles } = useApp();
   const notify = useOperationFeedback();
-  const { trashItems, downloadZip } = useFileActions();
+  const { trashItems, downloadFile, downloadZip } = useFileActions();
   const [busy, setBusy] = useState(false);
   const count = state.selectedIds.size;
   const visible = count > 0;
@@ -171,7 +172,7 @@ export default function SelectionBar() {
             aria-label={pack ? zipLabel : undefined}
             type="button"
             disabled={busy || selected.length !== count}
-            onClick={() => (pack ? downloadZip(selected) : triggerDownload(ids[0]))}
+            onClick={() => (pack ? downloadZip(selected) : downloadFile(selected[0]))}
           >
             <Icon name="download" className="h-3.5 w-3.5" />
             {pack ? (width < 375 && en ? 'ZIP' : zipLabel) : en ? 'Download' : '下载'}
@@ -232,7 +233,7 @@ export default function SelectionBar() {
               type="button"
               id="batch-archive-btn"
               disabled={busy || selected.length !== count}
-              onClick={() => (pack ? ids.forEach(triggerDownload) : downloadZip(selected))}
+              onClick={() => (pack ? ids.forEach(browserDownload) : downloadZip(selected))}
             >
               <Icon name="download-cloud" className="h-4 w-4" />
               {pack ? (en ? 'Download separately' : '分别下载') : zipLabel}

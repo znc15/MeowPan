@@ -2,7 +2,7 @@ import ThemeButton from '../ui/ThemeButton';
 import FileHistoryDialog from '../../features/FileHistoryDialog';
 import Notifications from '../../features/Notifications';
 import { SavedSearches } from '../../features/SavedSearches';
-import { useEffect, useRef } from 'react';
+import { lazy, Suspense, useEffect, useRef } from 'react';
 import { Icon } from '../ui/Icon';
 import { useApp, type AppState } from '../../lib/store';
 import { getAdvancedFilters } from '../../lib/select';
@@ -13,6 +13,11 @@ import { messages } from '../../lib/i18n';
 import { LanguageButton } from '../../lib/i18n/AppearanceButtons';
 import { driverName } from '../../lib/i18n/errors';
 import './Topbar.css';
+
+import Spinner from '../ui/Spinner';
+
+const LinkCenter = lazy(() => import('../../features/LinkCenter'));
+const SpaceReport = lazy(() => import('../../features/SpaceReport'));
 
 type PopoverKey = 'search-filter' | 'policy' | 'palette' | 'account';
 
@@ -686,6 +691,38 @@ export default function Topbar() {
               >
                 <Icon name="history" className="h-4 w-4" />
                 <span>{en ? 'File history' : '文件操作记录'}</span>
+              </button>
+              <button
+                data-open-space
+                type="button"
+                className="md-btn-text md-ripple flex w-full items-center gap-2.5 rounded-[10px] px-3 py-2 text-[13px] font-medium"
+                onClick={() => {
+                  set('activePopover', null);
+                  openModal(
+                    <Suspense fallback={<Spinner />}>
+                      <SpaceReport />
+                    </Suspense>,
+                  );
+                }}
+              >
+                <Icon name="hard-drive" className="h-4 w-4" />
+                <span>{en ? 'Storage analysis' : '空间分析'}</span>
+              </button>
+              <button
+                data-open-links
+                type="button"
+                className="md-btn-text md-ripple flex w-full items-center gap-2.5 rounded-[10px] px-3 py-2 text-[13px] font-medium"
+                onClick={() => {
+                  set('activePopover', null);
+                  openModal(
+                    <Suspense fallback={<Spinner />}>
+                      <LinkCenter />
+                    </Suspense>,
+                  );
+                }}
+              >
+                <Icon name="link-2" className="h-4 w-4" />
+                <span>{en ? 'Direct links' : '直链管理'}</span>
               </button>
               <button
                 id="acc-go-settings"

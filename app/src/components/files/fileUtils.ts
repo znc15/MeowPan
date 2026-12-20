@@ -1,3 +1,4 @@
+import { startDownload } from '../../features/fileDownload';
 import { downloadArchive } from '../../features/download';
 import { useCallback, useMemo, useRef } from 'react';
 import { api, formatApiErrorMessage } from '../../lib/api';
@@ -9,17 +10,6 @@ import type { FileItem } from '../../lib/types';
 export function getFolderVisual(file: FileItem): { bg: string; text: string; emoji: string } {
   const color = FOLDER_COLORS.find((x) => x.id === file.folderColor) || FOLDER_COLORS[0];
   return { bg: color.bg, text: color.text, emoji: file.folderEmoji || '' };
-}
-
-export function triggerDownload(fileId: string): void {
-  const anchor = document.createElement('a');
-  anchor.href = api.files.downloadUrl(fileId);
-  anchor.download = '';
-  anchor.rel = 'noopener';
-  anchor.style.display = 'none';
-  document.body.appendChild(anchor);
-  anchor.click();
-  document.body.removeChild(anchor);
 }
 
 export function useCopyTasks() {
@@ -206,6 +196,14 @@ export function useFileActions() {
     [en, notifySubmitted, refreshFiles, refreshUser, set, showQueue, state.locale, toast],
   );
 
+  const downloadFile = useCallback(
+    (file: FileItem) => {
+      if (!state.features.download_enabled || file.type === 'folder') return;
+      void startDownload(file, set, en, state.workspacePrefs.download_mode === 'browser');
+    },
+    [state.features.download_enabled, state.workspacePrefs.download_mode, set, en],
+  );
+
   const downloadZip = useCallback(
     (items: FileItem[]) => {
       if (!state.features.download_enabled || !items.length) return;
@@ -221,7 +219,7 @@ export function useFileActions() {
   );
 
   return useMemo(
-    () => ({ toggleStar, trashItems, duplicateFile, downloadZip }),
-    [toggleStar, trashItems, duplicateFile, downloadZip],
+    () => ({ toggleStar, trashItems, duplicateFile, downloadFile, downloadZip }),
+    [toggleStar, trashItems, duplicateFile, downloadFile, downloadZip],
   );
 }

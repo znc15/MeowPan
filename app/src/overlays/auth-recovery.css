@@ -1,0 +1,35 @@
+.auth-topbar {
+  border-bottom: 0.5px solid var(--md-outline-variant);
+}
+
+@media (min-width: 1024px) {
+  .auth-topbar {
+    border-bottom: 0;
+  }
+}
+
+.auth-recovery {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.auth-recovery-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  min-width: 0;
+}
+
+.auth-recovery-actions > * {
+  min-width: 0;
+}
+
+#auth-page-overlay .md-border-subtle.border-t {
+  border-top-width: 0.5px;
+}
+
+@media (max-width: 380px) {
+  #auth-page-overlay .auth-recovery-actions {
+    gap: 6px;
+  }
+}

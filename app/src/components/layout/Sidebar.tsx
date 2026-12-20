@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ChangeEvent } from 'react';
+import { lazy, Suspense, useEffect, useRef, type ChangeEvent } from 'react';
 import { Categories } from '../../features/Categories';
 import { Icon } from '../ui/Icon';
 import { useApp } from '../../lib/store';
@@ -7,6 +7,9 @@ import { NewFolderDialog, NewMarkdownDialog } from '../../features/FileCreateDia
 import OfflineTaskDialog from '../../features/OfflineTaskDialog';
 import { DefaultShareLinks } from '../../features/SharedInbox';
 import { formatCapacityGB, messages } from '../../lib/i18n';
+import Spinner from '../ui/Spinner';
+
+const SpaceReport = lazy(() => import('../../features/SpaceReport'));
 
 export default function Sidebar({ startUploads }: { startUploads: (files: File[]) => void }) {
   const { state, set, patch, toast, goNav, openModal } = useApp();
@@ -361,17 +364,34 @@ export default function Sidebar({ startUploads }: { startUploads: (files: File[]
       {/* Storage Quota Tonal Block (GB = 1e9 bytes per Section 4.3) */}
       <div className="rail-hide md-container mt-2 shrink-0 rounded-[16px] p-3.5">
         <div className="mb-2 flex items-baseline justify-between gap-2">
-          <span className="flex items-center gap-1.5 text-[13px] font-semibold md-text">
-            {side.storage}
-          </span>
+          <button
+            type="button"
+            data-sidebar-space
+            aria-label={locale === 'en-US' ? 'Storage analysis' : '空间分析'}
+            onClick={() =>
+              openModal(
+                <Suspense fallback={<Spinner />}>
+                  <SpaceReport />
+                </Suspense>,
+              )
+            }
+            className="flex items-center gap-1 text-[13px] font-semibold md-text hover:underline"
+          >
+            {locale === 'en-US' ? 'Storage analysis' : '空间分析'}
+            <Icon name="chevron-right" className="h-3.5 w-3.5" />
+          </button>
           <span
             id="quota-percent"
             className="font-mono text-[12px] font-semibold"
             style={{ color: 'var(--md-primary)' }}
           >
             {hasLimit
-              ? pct.toLocaleString(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) +
-                '%'
+              ? pct > 0 && pct < 0.1
+                ? '<0.1%'
+                : pct.toLocaleString(locale, {
+                    minimumFractionDigits: 1,
+                    maximumFractionDigits: 1,
+                  }) + '%'
               : t.noData}
           </span>
         </div>

@@ -6,6 +6,7 @@ export type WorkspacePrefs = {
   show_details: boolean;
   upload_slots: 1 | 2 | 3;
   minimize_uploads: boolean;
+  download_mode: 'auto' | 'browser';
   share_code: boolean;
   share_days: 0 | 1 | 7 | 30;
   share_preview: boolean;
@@ -20,6 +21,7 @@ export const workspaceDefaults: WorkspacePrefs = {
   show_details: true,
   upload_slots: 2,
   minimize_uploads: false,
+  download_mode: 'auto',
   share_code: true,
   share_days: 7,
   share_preview: true,

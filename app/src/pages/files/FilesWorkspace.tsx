@@ -19,7 +19,7 @@ import {
 import { formatBytes, getFileMeta } from '../../lib/format';
 import type { FileItem } from '../../lib/types';
 import { Icon } from '../../components/ui/Icon';
-import { getFolderVisual, triggerDownload, useFileActions } from '../../components/files/fileUtils';
+import { getFolderVisual, useFileActions } from '../../components/files/fileUtils';
 import {
   FileImagePreview,
   PreviewDialog,
@@ -33,7 +33,7 @@ type CustomStyle = CSSProperties & { '--i'?: number };
 
 export default function FilesWorkspace() {
   const { state, set, patch, openModal, refreshFiles } = useApp();
-  const { toggleStar, downloadZip } = useFileActions();
+  const { toggleStar, downloadFile, downloadZip } = useFileActions();
   const openFileMenu = useFileContextMenu();
   const files = state.files;
   const selection = usePageSelection();
@@ -414,7 +414,7 @@ export default function FilesWorkspace() {
                             aria-label={`${download} ${f.name}`}
                             onClick={(e) => {
                               e.stopPropagation();
-                              triggerDownload(f.id);
+                              downloadFile(f);
                             }}
                             className="md-btn-text flex h-7 w-7 items-center justify-center rounded-[7px]"
                           >
@@ -714,7 +714,7 @@ export default function FilesWorkspace() {
                         onClick={(e) => {
                           e.stopPropagation();
                           if (f.type === 'folder') downloadZip([f]);
-                          else triggerDownload(f.id);
+                          else downloadFile(f);
                         }}
                         className="md-btn-text flex h-8 w-8 items-center justify-center rounded-[8px]"
                       >

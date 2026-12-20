@@ -157,6 +157,8 @@ export interface Transfer {
   directory?: boolean;
   uploadId?: string;
   archiveIds?: string[];
+  downloadId?: string;
+  downloadExpired?: boolean;
   browserSave?: boolean;
   name: string;
   size: number;

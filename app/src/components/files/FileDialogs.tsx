@@ -10,7 +10,7 @@ import { mapShareDTO, useApp } from '../../lib/store';
 import { ShareForm, ViewSubmissions, type ShareTarget } from '../../features/ShareCollection';
 import type { FileItem, MenuItem, Share } from '../../lib/types';
 import { Icon } from '../ui/Icon';
-import { triggerDownload, useFileActions, useOperationFeedback } from './fileUtils';
+import { useFileActions, useOperationFeedback } from './fileUtils';
 
 async function copyToClipboard(value: string): Promise<boolean> {
   try {
@@ -505,7 +505,7 @@ export function useFileContextMenu() {
   const canDownload = state.features.download_enabled;
   const canLink = canDownload && state.features.public_share_enabled !== false;
   const en = state.locale === 'en-US';
-  const { trashItems, duplicateFile, downloadZip } = useFileActions();
+  const { trashItems, duplicateFile, downloadFile, downloadZip } = useFileActions();
 
   return useCallback(
     (file: FileItem, x: number, y: number) => {
@@ -536,8 +536,8 @@ export function useFileContextMenu() {
         const folder = file.type === 'folder';
         items.push({
           icon: 'download',
-          label: folder ? (en ? 'Download ZIP' : '打包下载') : '下载',
-          onClick: () => (folder ? downloadZip([file]) : triggerDownload(file.id)),
+          label: folder ? (en ? 'Download ZIP' : '打包下载') : en ? 'Download' : '下载',
+          onClick: () => (folder ? downloadZip([file]) : downloadFile(file)),
         });
       }
       items.push(
@@ -590,6 +590,7 @@ export function useFileContextMenu() {
       goNav,
       duplicateFile,
       trashItems,
+      downloadFile,
       downloadZip,
       canDownload,
       canLink,

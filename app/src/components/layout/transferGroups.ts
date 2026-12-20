@@ -181,7 +181,7 @@ export function groupTransfers(
 ): TransferGroup[] {
   const buckets = new Map<string, Transfer[]>();
   for (const transfer of transfers) {
-    if (!transfer.batchId || transfer.archiveIds) continue;
+    if (!transfer.batchId || transfer.archiveIds || transfer.downloadId) continue;
     const bucket = buckets.get(transfer.batchId);
     if (bucket) bucket.push(transfer);
     else buckets.set(transfer.batchId, [transfer]);

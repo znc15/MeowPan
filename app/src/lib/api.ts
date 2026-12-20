@@ -177,6 +177,7 @@ export async function requestData<T>(path: string, opts: RequestOptions = {}): P
 /* ---------- Domain DTOs matching Go Backend ---------- */
 
 export interface FeatureFlags {
+  password_reset_enabled?: boolean;
   windows_sync_available?: boolean;
   public_share_enabled?: boolean;
   registration_enabled: boolean;
@@ -694,7 +695,63 @@ export interface AdminJob extends JobDTO {
   user_name: string;
   user_email: string;
 }
+export interface OverviewStorageWatermark {
+  policy_id: string;
+  name: string;
+  label: string;
+  driver: string;
+  quota_total_bytes: string;
+  quota_used_bytes: string;
+  quota_reserved_bytes: string;
+  quota_occupied_bytes: string;
+  quota_available_bytes: string;
+  open_upload_count: number;
+  usage_percent: number | null;
+  watermark: 'warning' | 'critical';
+}
+
+export interface OverviewStorageCapacity {
+  quota_total_bytes: string;
+  quota_used_bytes: string;
+  quota_reserved_bytes: string;
+  quota_occupied_bytes: string;
+  quota_available_bytes: string;
+  open_upload_count: number;
+  usage_percent: number | null;
+  highest_usage_percent: number | null;
+  watermark: 'normal' | 'warning' | 'critical' | 'unknown';
+  warning_threshold_percent: number;
+  critical_threshold_percent: number;
+  warning_count: number;
+  critical_count: number;
+  alerts: OverviewStorageWatermark[];
+}
+
+export interface OverviewProbeIssue {
+  kind: 'storage_policy' | 'offline_node';
+  target_id: string;
+  name: string;
+  label: string;
+  driver: string;
+  message: string;
+  latency_ms?: number;
+  checked_at: string;
+}
+
+export interface OverviewProbeHealth {
+  checked_count: number;
+  healthy_count: number;
+  failed_count: number;
+  unchecked_count: number;
+  last_checked_at: string | null;
+  issues: OverviewProbeIssue[];
+}
+
 export interface AdminOverview {
+  oldest_queued_wait_seconds?: number | null;
+  storage_capacity?: OverviewStorageCapacity | null;
+  probe_health?: OverviewProbeHealth | null;
+
   pending_reports: number;
   pending_appeals: number;
   active_announcements: number;
@@ -742,7 +799,9 @@ export interface UserStats extends RecordPage {
 export interface PersonalToken {
   id: string;
   name: string;
-  scope: 'read' | 'write';
+  scope: 'read' | 'write' | 'folder_list' | 'folder_read';
+  folder_id?: string | null;
+  folder_name?: string | null;
   token_prefix: string;
   expires_at: string | null;
   last_used_at: string | null;
@@ -1044,11 +1103,23 @@ export const api = {
     },
     tokens: {
       list: () => requestData<PersonalToken[]>('/api/v1/auth/tokens'),
-      create: (body: { name: string; scope: PersonalToken['scope']; expires_at?: string }) =>
+      create: (body: {
+        name: string;
+        scope: PersonalToken['scope'];
+        folder_id?: string;
+        expires_at?: string;
+      }) =>
         post<
           Pick<
             PersonalToken,
-            'id' | 'name' | 'scope' | 'expires_at' | 'created_at' | 'token_prefix'
+            | 'id'
+            | 'name'
+            | 'scope'
+            | 'expires_at'
+            | 'created_at'
+            | 'token_prefix'
+            | 'folder_id'
+            | 'folder_name'
           > & { token: string }
         >('/api/v1/auth/tokens', body),
       revoke: (id: string) => remove('/api/v1/auth/tokens/' + encodeURIComponent(id)),
@@ -1100,6 +1171,15 @@ export const api = {
   },
 
   files: {
+    downloadStream(id: string, version: number, offset: number, size: number, signal: AbortSignal) {
+      const headers: Record<string, string> = { 'If-Match': `"${version}"` };
+      if (size > 0) headers.Range = `bytes=${offset}-`;
+      return requestRaw<Response>(`/api/v1/files/${encodeURIComponent(id)}/download`, {
+        signal,
+        headers,
+        stream: true,
+      });
+    },
     downloadArchive: (node_ids: string[], filename = 'MeowPan.zip', signal?: AbortSignal) =>
       requestRaw<Response>('/api/v1/files/archive', {
         method: 'POST',
@@ -1172,8 +1252,12 @@ export const api = {
         },
       );
     },
-    trash(id: string) {
-      return requestRaw<void>(`/api/v1/files/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    trash(id: string, guard?: { version: number; keepId?: string }) {
+      const query = guard?.keepId ? '?keep_id=' + encodeURIComponent(guard.keepId) : '';
+      return requestRaw<void>(`/api/v1/files/${encodeURIComponent(id)}${query}`, {
+        method: 'DELETE',
+        headers: guard ? { 'If-Match': `"${guard.version}"` } : undefined,
+      });
     },
     undo(operationId: string) {
       return requestData<{ count: number }>(

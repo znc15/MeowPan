@@ -16,19 +16,11 @@ import { useApp } from '../../lib/store';
 import type { FileItem } from '../../lib/types';
 import { Icon } from '../ui/Icon';
 import { BrowseName } from './BrowseItems';
-import { editable } from './FileExtras';
 import { PreviewDocument, PreviewEditor } from './PreviewDocument';
+import usePreviewNavigation from './usePreviewNavigation';
+import { useFileActions } from './fileUtils';
 import PreviewImage from './PreviewImage';
 import './file-preview.css';
-
-function previewable(file: FileItem) {
-  return (
-    file.type === 'image' ||
-    file.type === 'video' ||
-    file.type === 'pdf' ||
-    ((file.type === 'doc' || file.type === 'code') && editable(file))
-  );
-}
 
 function isAudio(file: FileItem) {
   return file.mediaKind === 'audio' || file.mimeType?.startsWith('audio/');
@@ -42,17 +34,20 @@ type Props = {
 
 export default function FilePreview({ file, onShare, onLinks }: Props) {
   const { state, closeModal } = useApp();
+  const { downloadFile } = useFileActions();
   const en = state.locale === 'en-US';
-  const [active, select] = useState(file);
+  const {
+    current: active,
+    select,
+    position,
+    total,
+    pending,
+    previous,
+    next,
+  } = usePreviewNavigation(file);
   const [edit, setEdit] = useState<{ file: FileItem; text: string } | null>(null);
-  const items = state.files.filter(previewable);
-  const index = items.findIndex((item) => item.id === active.id);
-  const listed = items[index];
-  const current =
-    edit?.file ?? (listed && (listed.version ?? 0) >= (active.version ?? 0) ? listed : active);
+  const current = edit?.file ?? active;
   const meta = getFileMeta(current.type);
-  const previous = items[index - 1];
-  const next = index >= 0 ? items[index + 1] : undefined;
   const touch = useRef<React.Touch | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const canCreateLink =
@@ -94,7 +89,7 @@ export default function FilePreview({ file, onShare, onLinks }: Props) {
       const target = e.key === 'ArrowLeft' ? previous : e.key === 'ArrowRight' ? next : null;
       if (target) {
         e.preventDefault();
-        select(target);
+        target();
       }
     }
     window.addEventListener('keydown', navigate);
@@ -127,7 +122,7 @@ export default function FilePreview({ file, onShare, onLinks }: Props) {
         const dy = end.clientY - start.clientY;
         if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 2) return;
         const target = dx < 0 ? next : previous;
-        if (target) select(target);
+        if (target) target();
       }}
     >
       <header className="mp-preview-header mp-hairline-b">
@@ -177,6 +172,10 @@ export default function FilePreview({ file, onShare, onLinks }: Props) {
                 id="modal-download-btn"
                 href={api.files.downloadUrl(current.id)}
                 download={current.name}
+                onClick={(event) => {
+                  event.preventDefault();
+                  downloadFile(current);
+                }}
                 title={download}
                 aria-label={download}
               >
@@ -213,9 +212,10 @@ export default function FilePreview({ file, onShare, onLinks }: Props) {
             file={current}
             onEdit={(text) => setEdit({ file: current, text })}
           />
-          {index >= 0 && (
+          {position >= 0 && (
             <nav
               className="mp-preview-pager tabular-nums"
+              aria-busy={pending}
               aria-label={en ? 'File preview' : '文件预览'}
             >
               <button
@@ -225,12 +225,12 @@ export default function FilePreview({ file, onShare, onLinks }: Props) {
                 aria-keyshortcuts="ArrowLeft"
                 title={en ? 'Previous file (←)' : '上一个文件 (←)'}
                 disabled={!previous}
-                onClick={() => select(previous)}
+                onClick={previous}
               >
                 <ChevronLeft />
               </button>
               <span aria-live="polite" aria-atomic="true">
-                {index + 1} / {items.length}
+                {pending ? '…' : `${position + 1} / ${total}`}
               </span>
               <button
                 type="button"
@@ -239,7 +239,7 @@ export default function FilePreview({ file, onShare, onLinks }: Props) {
                 aria-keyshortcuts="ArrowRight"
                 title={en ? 'Next file (→)' : '下一个文件 (→)'}
                 disabled={!next}
-                onClick={() => next && select(next)}
+                onClick={next}
               >
                 <ChevronRight />
               </button>

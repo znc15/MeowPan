@@ -5,7 +5,12 @@ import { installShotHook } from './lib/shot';
 import { installMaterialRipple } from './lib/motion';
 import { AdminGate, AdminSkeleton } from './pages/admin/AdminGate';
 import { useUploadQueue } from './features/upload';
+import { watchDownloads } from './features/fileDownload';
 import { abortArchives } from './features/download';
+
+const resetToken =
+  location.pathname === '/login' ? new URLSearchParams(location.hash.slice(1)).get('reset') : null;
+if (resetToken) history.replaceState({}, '', '/login');
 
 const Workspace = lazy(() => import('./Workspace'));
 const HomeOverlay = lazy(() => import('./overlays/HomeOverlay'));
@@ -20,6 +25,7 @@ function Shell() {
   const { state, patch, set } = useApp();
   const { startUploads } = useUploadQueue();
   useEffect(() => abortArchives, [state.user.id]);
+  useEffect(watchDownloads, [state.user.id]);
   useEffect(() => {
     document.body.dataset.ready = '1';
   }, []);
@@ -46,6 +52,12 @@ function Shell() {
 
   if (state.bootstrapFailed && !state.guestShareToken) return <LoadFailure connection />;
   if (!state.authReady && !state.guestShareToken) return <AdminSkeleton />;
+  if (resetToken)
+    return (
+      <Suspense fallback={<AdminSkeleton />}>
+        <AuthOverlay resetToken={resetToken} />
+      </Suspense>
+    );
   if (state.nav === 'admin')
     return (
       <AdminGate>
