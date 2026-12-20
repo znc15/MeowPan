@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -451,6 +452,8 @@ func (s *Service) confirmPart(w http.ResponseWriter, r *http.Request, u *uploadS
 	})
 }
 
+var uploadBatchID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+
 func (s *Service) handleCompleteUpload(w http.ResponseWriter, r *http.Request) {
 	p := domain.PrincipalFromContext(r.Context())
 	if p == nil {
@@ -482,6 +485,11 @@ func (s *Service) handleCompleteUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	if u.Status != "open" {
 		httpwrap.WriteError(w, r, errInvalid("上传会话已结束"))
+		return
+	}
+	batch := r.Header.Get("X-Upload-Batch")
+	if batch != "" && !uploadBatchID.MatchString(batch) {
+		httpwrap.WriteError(w, r, errInvalid("上传批次编号无效"))
 		return
 	}
 	if u.expired() {
@@ -661,6 +669,14 @@ func (s *Service) handleCompleteUpload(w http.ResponseWriter, r *http.Request) {
 			VALUES (?, 'file.uploaded', ?, ?, NULL, ?)
 		`, newID("out"), nodeID, string(payload), now); err != nil {
 			return err
+		}
+		// The outbox trigger has already queued per-file deliveries for subscribers.
+		// Group only the inbox rows created for users with upload alerts enabled.
+		if batch != "" {
+			if _, err := tx.Exec(ctx, `UPDATE notify_events SET upload_batch_id=? WHERE user_id=? AND event_key=?`,
+				batch, p.UserID, "upload:"+nodeID); err != nil {
+				return err
+			}
 		}
 		handled, err := s.commitQuotaInTx(r.Context(), tx, p.UserID, u.OperationID, meta.SizeBytes, now)
 		if err != nil {
