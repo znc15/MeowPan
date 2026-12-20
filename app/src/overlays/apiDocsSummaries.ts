@@ -29,7 +29,7 @@ export const ENDPOINT_SUMMARIES_EN: Record<string, string> = {
   downloadFile: 'Stream a file download with HEAD and HTTP 206 Range support',
   previewFile: 'Sandboxed preview for images, text, PDF, and compatible audio or video',
   createUploadSession:
-    'Create a resumable multipart upload session and reserve quota atomically using site part size and the selected or default storage policy',
+    'Create a resumable upload using the effective storage policy and reserve quota',
   getUploadSession: 'List confirmed parts to resume an interrupted upload',
   cancelUploadSession: 'Cancel an upload session and release reserved quota and temporary parts',
   uploadPart: 'Upload one part and verify its integrity',
@@ -43,6 +43,7 @@ export const ENDPOINT_SUMMARIES_EN: Record<string, string> = {
   updateShareCollection:
     'Replace members, title, preview, and download permissions of my collection while keeping the URL',
   updateShareExpiry: 'Change or extend the expiry of my share link',
+  getShareCode: 'View the current access code of my active share using a signed-in session',
   resetShareCode:
     'Add or replace an access code on an active link; previous codes and unlocks stop working immediately',
   getPublicShare:

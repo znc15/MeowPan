@@ -138,7 +138,7 @@ GET /api/v1/browse?scope=tree&parent_id=folder-example&extension=zip&updated_fro
 
 - `GET /browse` 按目录、搜索条件和排序取页。传 `page` 跳页，`cursor` 续查，或 `locate_id` 定位单项，三者任选其一。筛选条件变更后清空游标。`GET /files/{id}/policy` 读取策略来源，`PUT` 传 `{"policy_id":""}` 恢复继承。未手动指定策略时，写入依次尝试可用的最近目录首选、组内加权分配或组默认。
 - 自动选盘按策略及配置版本合并探测，同一服务进程内成功结果可复用 30 秒、失败结果可复用 5 秒。手动连接测试会发起新探测。权限、容量及 MIME 限制仍按当前数据判断。
-- 目录首选或加权策略初始化分片失败时，可在创建会话前继续尝试其他符合条件的策略。按响应中的 `policy_id`、`direct_upload`、`chunk_size_bytes` 执行上传。手动指定的策略和已创建的上传会话保持原目标。
+- 目录首选或加权策略初始化分片失败时，可在创建会话前继续尝试其他符合条件的策略。按响应中的 `policy_id`、`direct_upload`、`chunk_size_bytes` 执行上传。网页从创建或查询结果读取 `parallel_parts`（1 至 6，未提供时为 3）限制单个文件的并发分片数。手动指定的策略和已创建的上传会话保持原目标。
 - `POST /uploads` 创建会话，普通失败后用 `GET /uploads/{id}` 找出待补分片。S3 直传先请求 `/uploads/{id}/parts/{part_no}/sign`，上传成功后调用 `confirm`。直传失败可在原会话使用代理。`DELETE /uploads/{id}` 放弃上传并释放预留。
 - 创建上传遇到 `409 NAME_CONFLICT` 时，按 `error.params` 里的 `target_id`、`target_version`、`can_replace` 和 `history_limit` 展示选择。用户决定继续后，在新建会话请求中传 `allow_conflict: true`，换用新幂等键。若在合并前才遇到重名，继续使用原上传会话和已确认分片。
 - `POST /uploads/{id}/complete` 默认保留重名保护。保留两份时传 `{"conflict":"keep_both"}`，以响应中的 `display_name` 为准。覆盖时传 `{"conflict":"replace","target_id":"node-example","target_version":3}`，仅在原目标和版本仍匹配时写入。处理方式仅适用于此次提交。选择跳过时，已有会话应调用 `DELETE /uploads/{id}` 释放预留。
@@ -216,6 +216,7 @@ X-CSRF-Token: {csrf_token}
 
 - `POST /shares` 可传 `expires_at` 指定带时区的 RFC 3339 到期时间，或传 `expires_in_days` 指定天数（0 表示永久有效）。两项都省略时默认 7 天。
 - `PATCH /shares/{id}/expiry` 修改有效期或续期。例如将永久链接改为 14 天，传 `{"current_expires_at":null,"expires_in_days":14}`。已有到期时间时将列表中的 `expires_at` 原值传入 `current_expires_at`。新期限也可使用 `expires_at`。412 时重新读取再编辑。缩短原链接期限会同步缩短超出期限的再分享，续期时再分享保留自己的到期时间。
+- `GET /shares/{id}/code` 仅供已登录的分享所有者按需查看有效链接的提取码。`available=true` 时读取 `extract_code`；旧链接可能返回 `available=false`，此时原提取码仍有效，由所有者决定是否重设。响应禁止缓存，关闭后清除明文。
 - `POST /shares/{id}/reset-code` 为有效链接添加或替换提取码。提交 `{}` 自动生成，或传 `password`（4 至 32 个字符）。保存响应中的 `extract_code`，旧码及旧解锁凭据随即失效。
 - `GET/PUT /shares/{id}/access` 读取或更新 `auth_version,public_read,price_cents,rules`。`GET /shares/incoming` 返回授权项目和组默认分享；`/share-submissions` 供所有者检查及处理匿名投稿。目录直链以 `/d/{token}/` 为前缀，按路径段编码，默认 7 天有效。
 - 全站登录提示使用 `GET /announcement`，确认后 `POST /announcement/read` 传回该次 `revision`。收件箱及订阅、邮件验证和 Webhook 配置使用 `/notifications` 下的接口。

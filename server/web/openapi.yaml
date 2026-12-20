@@ -578,7 +578,7 @@ paths:
     post:
       operationId: createUploadSession
       tags: [Uploads]
-      summary: 创建可恢复分片上传会话并原子预留配额（使用站点分片大小及所选或默认存储策略）
+      summary: 按实际存储策略创建分片上传会话并预留配额
       description: 默认重名返回 409 NAME_CONFLICT。error.params 提供 target_id、target_version、can_replace 和 history_limit。选择保留两份或覆盖后，使用新的幂等键创建允许重名的暂存会话，在完成时提交决定。
       parameters:
         - { name: Idempotency-Key, in: header, schema: { type: string } }
@@ -766,7 +766,7 @@ paths:
       operationId: createShare
       tags: [Shares]
       summary: 创建单项分享、收集链接或跨目录分享合集
-      description: 传 node_id 分享单项；传 node_ids 创建只读合集，按选择顺序保留未被所选父目录覆盖的成员。提取码仅在创建或重置时返回。
+      description: 传 node_id 分享单项；传 node_ids 创建只读合集，按选择顺序保留未被所选父目录覆盖的成员。列表接口不返回提取码，所有者可通过 GET /shares/{id}/code 按需查看。
       requestBody:
         required: true
         content:
@@ -916,6 +916,48 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
         '412':
           $ref: '#/components/responses/ErrorResponse'
+  /shares/{id}/code:
+    get:
+      operationId: getShareCode
+      tags: [Shares]
+      summary: 所有者按需查看有效受保护分享的当前提取码
+      description: 仅限分享所有者的登录会话显式按需调用，禁止缓存（Cache-Control no-store），个人 API Token、他人及公开访问均不可调用。旧分享无可读密文时返回 available=false 并保留原提取码访问，需所有者显式重设后才可再次查看。
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 提取码读取结果（Cache-Control no-store）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        required: [id, has_password, available]
+                        properties:
+                          id: { type: string }
+                          has_password: { const: true }
+                          available: { type: boolean }
+                          extract_code: { type: string, readOnly: true }
+                          reason:
+                            type: string
+                            enum: [unavailable]
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/ErrorResponse'
+        default:
+          $ref: '#/components/responses/ErrorResponse'
   /shares/{id}/reset-code:
     post:
       operationId: resetShareCode
@@ -938,7 +980,7 @@ paths:
                   description: 自定义提取码为 4 至 32 个字符，留空或省略由服务器生成。
       responses:
         '200':
-          description: 仅本次返回新提取码
+          description: 返回新提取码（禁止缓存，后续所有者可通过 GET /shares/{id}/code 按需查看）
           content:
             application/json:
               schema:
@@ -8542,6 +8584,12 @@ components:
                 upload_id: { type: string }
                 policy_id: { type: string }
                 direct_upload: { type: boolean }
+                parallel_parts:
+                  type: integer
+                  minimum: 1
+                  maximum: 6
+                  default: 3
+                  description: 当前策略的单文件并行分片数。客户端在开始或恢复上传时读取。
                 expires_at: { type: string, format: date-time }
                 chunk_size_bytes: { type: string }
                 confirmed_bytes: { type: string }
@@ -9521,6 +9569,28 @@ components:
         webdav_enabled: { type: boolean }
         speed_limit_kbps: { type: integer, minimum: 0, maximum: 2147483647 }
         allow_remote_download: { type: boolean }
+    PolicyOptions:
+      type: object
+      description: 驱动连接参数及上传设置。更新时按键合并，省略保留，传 null 清除。新会话固定实际分片大小、直传方式和到期时间。
+      properties:
+        chunk_size_mib:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 1024
+          description: 默认继承站点设置。S3 兼容驱动按最小 5 MiB 和最多 10000 片调整，以会话 chunk_size_bytes 为准。
+        parallel_parts:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 6
+          description: 网页每个文件的并行上传分片数，默认 3。
+        session_ttl_hours:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 168
+          description: 新上传会话有效小时数，默认继承站点设置。
+        upload_mode:
+          enum: [auto, proxy, null]
+          description: auto 在驱动支持时允许浏览器直传；proxy 只允许服务器中转。
     Policy:
       type: object
       description: 管理列表含 file_count 和 allowed_mime_types。options 移除凭据字段。
@@ -9576,7 +9646,7 @@ components:
         is_default: { type: boolean }
         allowed_mime_types: { type: array, items: { type: string } }
         capabilities: { type: object, additionalProperties: { type: boolean } }
-        options: { type: object }
+        options: { $ref: '#/components/schemas/PolicyOptions' }
         quota_used_bytes: { type: string, pattern: '^[0-9]+$' }
         file_count: { type: integer }
     AdminPolicy:
@@ -9655,7 +9725,7 @@ components:
         is_default: { type: boolean }
         allowed_mime_types: { type: array, items: { type: string } }
         capabilities: { type: object, additionalProperties: { type: boolean } }
-        options: { type: object }
+        options: { $ref: '#/components/schemas/PolicyOptions' }
         secret_ref: { type: string, writeOnly: true }
         group_ids: { type: array, items: { type: string } }
         oauth_ticket: { type: string, writeOnly: true }
@@ -9708,7 +9778,7 @@ components:
         is_default: { type: boolean }
         allowed_mime_types: { type: array, items: { type: string } }
         capabilities: { type: object, additionalProperties: { type: boolean } }
-        options: { type: object }
+        options: { $ref: '#/components/schemas/PolicyOptions' }
         secret_ref: { type: string, writeOnly: true }
         group_ids: { type: array, items: { type: string } }
         oauth_ticket: { type: string, writeOnly: true }
