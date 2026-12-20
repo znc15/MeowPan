@@ -143,13 +143,21 @@ GET /api/v1/browse?scope=tree&parent_id=folder-example&extension=zip&updated_fro
 
 `share.submitted` 为仅向收件人发送的站内通知。同一链接的未读提醒合并为一条，`share_id` 用于定位投稿箱，`detail` 是目标目录名。
 
+## 分页浏览共享内容
+
+- 打开目录用 `GET /public/shares/{token}?page=1&limit=10`，输入提取码后用 `POST /public/shares/{token}/unlock?page=1&limit=10`。打开子链接时在两个请求中保留 `node_id`。允许列举后直接显示 `data.children_page.items`。合集虚拟根保留完整 `children`，供重名处理和整组转存。
+- 翻页或搜索用 `GET /public/shares/{token}/children?parent_id=…&page=2&limit=10&q=报表`。仅匹配当前目录下可见的名称。普通目录和合集都支持。所有者或管理员选择授权目标时用 `GET /shares/{id}/targets?parent_id=…&page=1&q=报表`。编辑授权时 `PUT /shares/{id}/access` 仍需提交完整规则。
+- `GET /shares/incoming?page=1&kind=folder&q=设计` 匹配项目名或共享者昵称。`kind` 可取 `file` 或 `folder`，省略时包括两者。传 `defaults=true` 仅看用户组默认项目。
+
+分页对象包含 `items`、`page`、`limit`、`total`、`total_pages`。每页默认 10 项，上限 100 项；筛选或权限变化使页码越界时，按响应中的 `page` 显示。空结果为第 1 页，`total_pages` 为 0。访客请求省略 `page` 和 `limit` 时继续返回原来的子项数组；`targets` 和 `incoming` 还需省略 `q` 和 `kind` 才返回数组。
+
 ## 分享合集
 
 不同目录里的文件和文件夹可共用一个只读链接。`POST /shares` 传 `{"node_ids":["id1","id2"],"collection_name":"项目交付"}`，可同时设置提取码、有效期、预览和下载。原单项分享仍传 `node_id`。合集选择 1 至 100 个不同的项目；选中文件夹后，服务端会去掉同批已被它包含的子项。成员列表按选择顺序排列，文件夹展示当前内容。
 
 - `GET /shares` 返回的合集有 `is_collection: true`、`item_count`，`node_id` 为虚拟根（分享 ID），`node_name` 为合集标题。`q` 可以匹配标题或直接成员名。普通分享继续使用原始文件 ID。
 - `GET /shares/{id}/collection` 返回本人有效合集的 `items`、`collection_name`、`auth_version`、`allow_preview` 和 `allow_download`。有父目录时，`parents` 提供所有者可见的来源路径。`PUT` 同路径，传上述名称、版本、两个权限开关和完整 `node_ids`。版本过期返回 412，先刷新再保存。成功后链接地址不变，原有解锁凭据失效。
-- 访客解锁后可从 `GET /public/shares/{token}` 的 `children` 读取顶层成员。`GET /public/shares/{token}/children?parent_id=…&page=1&limit=10&q=…` 仅搜索合集中当前目录，返回 `data.items,total,page,limit,total_pages`；省略 `page` 返回原直接子项数组。顶层重名自动编号，访客看不到原目录路径。
+- 访客解锁后可从 `GET /public/shares/{token}` 的 `children` 读取顶层成员。`GET /public/shares/{token}/children?parent_id=…&page=1&limit=10&q=…` 仅搜索合集中当前目录，返回 `data.items,total,page,limit,total_pages`；省略 `page` 和 `limit` 返回原直接子项数组。顶层重名自动编号，访客看不到原目录路径。
 - `/preview?node_id=…` 与 `/download?node_id=…` 相对同一访客路径，按实时授权返回单文件。`GET /public/shares/{token}/archive` 流式下载整个合集，成功计一次下载。预览请求从本版起不再计入下载次数，历史累计值保持原样。
 - 合集仅支持只读分发。协作授权和定价沿用单项或目录分享。源项目移入回收站时自动脱离合集，最后一个成员离开时链接撤销。还原直接成员不会重新加入合集。
 
