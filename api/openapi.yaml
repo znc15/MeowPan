@@ -484,9 +484,22 @@ paths:
           in: path
           required: true
           schema: { type: string }
+        - {
+            in: header,
+            name: If-Match,
+            schema: { type: string },
+            description: 指定文件版本时仅移除同版本项目,
+          }
+        - {
+            in: query,
+            name: keep_id,
+            schema: { type: string },
+            description: 指定保留副本，需同用户下仍有该同内容文件,
+          }
       responses:
         '204':
           description: 已移入回收站
+        '412': { $ref: '#/components/responses/ErrorResponse' }
   /files/{id}/copies:
     post:
       operationId: copyFile
@@ -525,17 +538,29 @@ paths:
     get:
       operationId: downloadFile
       tags: [Files]
-      summary: 流式下载文件（支持 HTTP 206 Range）
+      summary: 流式下载文件（支持 HEAD 和 HTTP 206 Range）
+      description: 版本号加双引号作为强 ETag。续传时传回 If-Match 和 Range，版本不一致返回 412。仅使用 If-Range 且版本不一致时，返回完整文件。
       parameters:
         - name: id
           in: path
           required: true
           schema: { type: string }
+        - { in: header, name: Range, schema: { type: string }, example: 'bytes=1048576-' }
+        - { in: header, name: If-Match, schema: { type: string }, example: '"3"' }
+        - { in: header, name: If-Range, schema: { type: string }, example: '"3"' }
       responses:
         '200':
           description: 完整二进制流
+          headers:
+            ETag: { schema: { type: string } }
+            Accept-Ranges: { schema: { type: string } }
         '206':
           description: 分段二进制流
+          headers:
+            ETag: { schema: { type: string } }
+            Content-Range: { schema: { type: string } }
+        '412': { $ref: '#/components/responses/ErrorResponse' }
+        '416': { $ref: '#/components/responses/ErrorResponse' }
   /files/{id}/preview:
     get:
       operationId: previewFile
@@ -3209,7 +3234,32 @@ paths:
         - bearerAuth: []
       parameters:
         - { in: query, name: user_id, schema: { type: string } }
-        - { in: query, name: status, schema: { type: string } }
+        - {
+            in: query,
+            name: status,
+            schema: { type: string, enum: [pending, paid, refunded, canceled, expired] },
+          }
+        - {
+            in: query,
+            name: payment_method,
+            schema:
+              {
+                type: string,
+                enum: [points, wechat, alipay, stripe, custom, manual, mock, unselected],
+              },
+          }
+        - {
+            in: query,
+            name: created_from,
+            schema: { type: string, format: date-time },
+            description: 包含起始时刻,
+          }
+        - {
+            in: query,
+            name: created_before,
+            schema: { type: string, format: date-time },
+            description: 不含截止时刻,
+          }
         - { in: query, name: type, schema: { type: string } }
         - { in: query, name: product_id, schema: { type: string } }
         - { in: query, name: q, schema: { type: string } }
@@ -3230,6 +3280,53 @@ paths:
                       data: { $ref: '#/components/schemas/OrderPage' }
         default:
           $ref: '#/components/responses/ErrorResponse'
+  /admin/billing/orders/export:
+    get:
+      operationId: adminExportOrders
+      tags: [Admin]
+      summary: 导出筛选结果中全部订单的 UTF-8 CSV
+      security: [{ sessionCookie: [] }, { bearerAuth: [] }]
+      parameters:
+        - { in: query, name: user_id, schema: { type: string } }
+        - {
+            in: query,
+            name: status,
+            schema: { type: string, enum: [pending, paid, refunded, canceled, expired] },
+          }
+        - {
+            in: query,
+            name: payment_method,
+            schema:
+              {
+                type: string,
+                enum: [points, wechat, alipay, stripe, custom, manual, mock, unselected],
+              },
+          }
+        - {
+            in: query,
+            name: created_from,
+            schema: { type: string, format: date-time },
+            description: 包含起始时刻,
+          }
+        - {
+            in: query,
+            name: created_before,
+            schema: { type: string, format: date-time },
+            description: 不含截止时刻,
+          }
+        - { in: query, name: type, schema: { type: string } }
+        - { in: query, name: product_id, schema: { type: string } }
+        - { in: query, name: q, schema: { type: string } }
+        - { in: query, name: order, schema: { type: string } }
+        - { in: query, name: sort, schema: { type: string } }
+        - { in: query, name: locale, schema: { type: string, enum: [zh-CN, en-US] } }
+      responses:
+        '200':
+          description: 对账明细，含 UTF-8 BOM
+          content:
+            text/csv:
+              schema: { type: string }
+        default: { $ref: '#/components/responses/ErrorResponse' }
   /admin/billing/orders/{id}:
     patch:
       operationId: adminChangeOrder
@@ -3675,6 +3772,37 @@ paths:
                       data: { $ref: '#/components/schemas/DirectLink' }
         default:
           $ref: '#/components/responses/ErrorResponse'
+  /direct-links:
+    get:
+      operationId: listDirectLinks
+      tags: [Files]
+      summary: 本人创建的文件与目录直链
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+        - {
+            in: query,
+            name: limit,
+            schema: { type: integer, minimum: 1, maximum: 100, default: 10 },
+          }
+        - { in: query, name: q, schema: { type: string } }
+        - {
+            in: query,
+            name: status,
+            schema: { type: string, enum: [all, active, expired, exhausted, revoked] },
+          }
+        - { in: query, name: kind, schema: { type: string, enum: [all, file, folder] } }
+      responses:
+        '200':
+          description: 按条件分页的直链及全量状态统计
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  request_id: { type: string }
+                  data: { $ref: '#/components/schemas/DirectLinkPage' }
+        default: { $ref: '#/components/responses/ErrorResponse' }
   /direct-links/{id}:
     delete:
       operationId: revokeLink
@@ -4765,6 +4893,10 @@ paths:
       summary: 分页浏览本人的文件，按当前排序定位单项
       description: 需要登录或读取权限。只返回未删除项目。默认文件夹优先，同值按 ID 排序。签名游标过期时清空游标重载。
       parameters:
+        - name: preview_only
+          in: query
+          description: 只在可连续预览的图片、影音、PDF、代码和文本文档中定位与分页。
+          schema: { type: boolean, default: false }
         - name: parent_id
           in: query
           schema: { type: string, default: root }
@@ -5635,6 +5767,45 @@ paths:
         '401': { $ref: '#/components/responses/ErrorResponse' }
         '403': { $ref: '#/components/responses/ErrorResponse' }
         '404': { $ref: '#/components/responses/ErrorResponse' }
+  /auth/password-reset/request:
+    post:
+      operationId: requestPasswordReset
+      tags: [Auth]
+      summary: 请求密码重置邮件
+      description: 有效的本地密码账号收到 15 分钟内有效的一次性链接。接口响应不显示邮箱注册状态。
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { type: string, format: email }
+      responses:
+        '204': { description: 请求已受理 }
+        default: { $ref: '#/components/responses/ErrorResponse' }
+  /auth/password-reset/confirm:
+    post:
+      operationId: confirmPasswordReset
+      tags: [Auth]
+      summary: 设置新密码并撤销已有登录会话
+      description: 在请求体中提交邮件链接片段内的一次性令牌，成功后重新登录，保留两步验证。
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, password]
+              properties:
+                token: { type: string, writeOnly: true }
+                password: { type: string, format: password, writeOnly: true }
+      responses:
+        '204': { description: 密码已更新 }
+        default: { $ref: '#/components/responses/ErrorResponse' }
   /auth/registration-code:
     post:
       operationId: sendRegistrationCode
@@ -7862,6 +8033,36 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
         '503':
           $ref: '#/components/responses/ErrorResponse'
+  /auth/me/space-report:
+    get:
+      operationId: getSpaceReport
+      tags: [Files]
+      summary: 空间分析、大文件、重复文件及历史版本
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - {
+            in: query,
+            name: view,
+            schema: { type: string, enum: [large, duplicates, versions], default: large },
+          }
+        - { in: query, name: q, schema: { type: string } }
+        - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+        - {
+            in: query,
+            name: limit,
+            schema: { type: integer, minimum: 1, maximum: 100, default: 10 },
+          }
+      responses:
+        '200':
+          description: 个人全局空间汇总和当前视图的匹配文件
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  request_id: { type: string }
+                  data: { $ref: '#/components/schemas/SpaceReport' }
+        default: { $ref: '#/components/responses/ErrorResponse' }
   /auth/me/version-usage:
     get:
       operationId: getMyVersionUsage
@@ -8579,6 +8780,22 @@ components:
     OrderPage:
       type: object
       properties:
+        summary:
+          type: object
+          description: 按全部匹配订单汇总，金额单位为人民币分。
+          properties:
+            order_count: { type: integer }
+            amount_cents: { type: integer }
+            refunded_cents: { type: integer }
+            net_cents: { type: integer }
+            by_status:
+              type: object
+              additionalProperties:
+                type: object
+                properties:
+                  count: { type: integer }
+                  amount_cents: { type: integer }
+                  refunded_cents: { type: integer }
         items: { type: array, items: { $ref: '#/components/schemas/Order' } }
         page: { type: integer }
         limit: { type: integer }
@@ -8626,17 +8843,21 @@ components:
         created_at: { type: string, format: date-time }
     CreateToken:
       type: object
+      description: folder_list 仅允许 GET /files 并指定授权文件夹或子目录的 parent_id；folder_read 另允许该子树文件的 GET/HEAD 下载和预览。read 与 write 保留原有全盘范围。
       required: [name, scope]
       properties:
         name: { type: string }
-        scope: { type: string, enum: [read, write] }
+        scope: { type: string, enum: [read, write, folder_list, folder_read] }
+        folder_id: { type: [string, 'null'], description: 文件夹权限需指定本人的非根目录 }
         expires_at: { type: [string, 'null'], format: date-time }
     ApiToken:
       type: object
       properties:
         id: { type: string }
         name: { type: string }
-        scope: { type: string, enum: [read, write] }
+        scope: { type: string, enum: [read, write, folder_list, folder_read] }
+        folder_id: { type: [string, 'null'], description: 文件夹权限需指定本人的非根目录 }
+        folder_name: { type: [string, 'null'] }
         token_prefix: { type: string }
         expires_at: { type: [string, 'null'], format: date-time }
         last_used_at: { type: [string, 'null'], format: date-time }
@@ -8647,7 +8868,9 @@ components:
       properties:
         id: { type: string }
         name: { type: string }
-        scope: { type: string, enum: [read, write] }
+        scope: { type: string, enum: [read, write, folder_list, folder_read] }
+        folder_id: { type: [string, 'null'], description: 文件夹权限需指定本人的非根目录 }
+        folder_name: { type: [string, 'null'] }
         token_prefix: { type: string }
         expires_at: { type: [string, 'null'], format: date-time }
         token: { type: string, readOnly: true, description: 仅创建时返回 }
@@ -8874,6 +9097,86 @@ components:
       properties:
         max_downloads: { type: integer }
         expires_at: { type: [string, 'null'], format: date-time }
+    DirectLinkPage:
+      type: object
+      properties:
+        page: { type: integer }
+        limit: { type: integer }
+        total_pages: { type: integer }
+        total: { type: integer }
+        all_total: { type: integer }
+        download_enabled: { type: boolean }
+        public_share_enabled: { type: boolean }
+        sharing_allowed: { type: boolean }
+        counts:
+          type: object
+          properties:
+            active: { type: integer }
+            expired: { type: integer }
+            exhausted: { type: integer }
+            revoked: { type: integer }
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string }
+              node_id: { type: string }
+              node_name: { type: string }
+              node_kind: { type: string, enum: [file, folder] }
+              file_type: { type: string }
+              node_available: { type: boolean }
+              url: { type: string, description: 无可用地址时为空 }
+              downloads: { type: integer }
+              max_downloads: { type: integer }
+              status: { type: string, enum: [active, expired, exhausted, revoked] }
+              created_at: { type: string, format: date-time }
+              expires_at: { type: [string, 'null'], format: date-time }
+              revoked_at: { type: [string, 'null'], format: date-time }
+    SpaceReport:
+      type: object
+      properties:
+        total: { type: integer }
+        page: { type: integer }
+        pages: { type: integer }
+        summary:
+          type: object
+          description: 逻辑字节均为十进制字符串。回收站和活动文件仅计当前内容，历史另计。重复字节为在用文件每组保留一份后的额外字节。
+          properties:
+            active_bytes: { type: string }
+            trash_bytes: { type: string }
+            history_bytes: { type: string }
+            reserved_bytes: { type: string }
+            quota_used_bytes: { type: string }
+            quota_limit_bytes: { type: string }
+            duplicate_bytes: { type: string }
+            duplicate_groups: { type: integer }
+            types:
+              type: array
+              items:
+                type: object
+                properties:
+                  file_type: { type: string }
+                  bytes: { type: string }
+                  count: { type: integer }
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string }
+              display_name: { type: string }
+              parent_id: { type: string }
+              parent_name: { type: string }
+              file_type: { type: string }
+              size_bytes: { type: string }
+              history_bytes: { type: string }
+              updated_at: { type: string, format: date-time }
+              version: { type: integer }
+              etag: { type: string }
+              duplicate_count: { type: integer }
+              duplicate_key: { type: string, description: 同组保留项的节点 ID }
+              kept_name: { type: string, description: 同组保留项的文件名 }
     DirectLink:
       type: object
       properties:
@@ -8901,6 +9204,12 @@ components:
         show_details: { type: boolean }
         upload_slots: { type: integer, enum: [1, 2, 3] }
         minimize_uploads: { type: boolean }
+        download_mode:
+          {
+            type: string,
+            enum: [auto, browser],
+            description: 单文件由网盘自动选择保存方式或交给浏览器,
+          }
         share_days: { type: integer, enum: [0, 1, 7, 30] }
         share_code: { type: boolean }
         share_preview: { type: boolean }
@@ -8923,6 +9232,12 @@ components:
         show_details: { type: boolean }
         upload_slots: { type: integer, enum: [1, 2, 3] }
         minimize_uploads: { type: boolean }
+        download_mode:
+          {
+            type: string,
+            enum: [auto, browser],
+            description: 单文件由网盘自动选择保存方式或交给浏览器,
+          }
         share_days: { type: integer, enum: [0, 1, 7, 30] }
         share_code: { type: boolean }
         share_preview: { type: boolean }
@@ -9757,6 +10072,7 @@ components:
         ]
       properties:
         windows_sync_available: { type: boolean }
+        password_reset_enabled: { type: boolean, description: 已配置找回密码邮件服务 }
         registration_enabled: { type: boolean }
         drive_enabled: { type: boolean }
         public_share_enabled: { type: boolean }
@@ -10011,6 +10327,63 @@ components:
           updated_at,
         ]
       properties:
+        oldest_queued_wait_seconds:
+          { type: [number, 'null'], description: 当前最老排队任务的等待秒数 }
+        storage_capacity:
+          type: object
+          description: 已启用策略的存储用量和上传预留，字节为十进制字符串，百分比范围按 100 计。
+          properties:
+            quota_total_bytes: { type: string }
+            quota_used_bytes: { type: string }
+            quota_reserved_bytes: { type: string }
+            quota_occupied_bytes: { type: string }
+            quota_available_bytes: { type: string }
+            open_upload_count: { type: integer }
+            usage_percent: { type: [number, 'null'] }
+            highest_usage_percent: { type: [number, 'null'] }
+            watermark: { type: string, enum: [normal, warning, critical, unknown] }
+            warning_threshold_percent: { type: integer }
+            critical_threshold_percent: { type: integer }
+            warning_count: { type: integer }
+            critical_count: { type: integer }
+            alerts:
+              type: array
+              items:
+                type: object
+                properties:
+                  policy_id: { type: string }
+                  name: { type: string }
+                  label: { type: string }
+                  driver: { type: string }
+                  quota_total_bytes: { type: string }
+                  quota_used_bytes: { type: string }
+                  quota_reserved_bytes: { type: string }
+                  quota_occupied_bytes: { type: string }
+                  quota_available_bytes: { type: string }
+                  open_upload_count: { type: integer }
+                  usage_percent: { type: [number, 'null'] }
+                  watermark: { type: string, enum: [warning, critical] }
+        probe_health:
+          type: object
+          properties:
+            checked_count: { type: integer }
+            unchecked_count: { type: integer }
+            healthy_count: { type: integer }
+            failed_count: { type: integer }
+            last_checked_at: { type: [string, 'null'], format: date-time }
+            issues:
+              type: array
+              items:
+                type: object
+                properties:
+                  kind: { type: string, enum: [storage_policy, offline_node] }
+                  target_id: { type: string }
+                  name: { type: string }
+                  label: { type: string }
+                  driver: { type: string }
+                  message: { type: string }
+                  latency_ms: { type: integer }
+                  checked_at: { type: string, format: date-time }
         total_users: { type: integer }
         active_users: { type: integer }
         disabled_users: { type: integer }

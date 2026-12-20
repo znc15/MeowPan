@@ -7,6 +7,12 @@
 - `Page<T>` 为 `{items: T[], total, page, limit, total_pages}`。查询 `page` 从 1 起，`limit` 默认 20、上限 100。时间采用 RFC 3339 UTC，字节响应为十进制字符串，写入优先传字符串，避免 JavaScript 大整数精度损失。
 - 用户列表从 `data.items` 读取当前页。用户组、策略和接入配置为数组。审计日志使用顶层游标，刷新和追加时按事件 ID 合并。
 
+## 运行状态与订单对账
+
+- `GET /overview` 中，`oldest_queued_wait_seconds` 为空表示没有可计算的排队时长。`storage_capacity` 按启用策略统计使用和上传预留，80% 提醒、90% 严重。`probe_health` 返回最近的探测结果和异常目标，未探测与失败分别计数。
+- `GET /billing/orders` 支持组合 `q`、`payment_method`、`status`、`created_from` 与 `created_before`。将用户选定的本地日期转换为 RFC 3339，起点包含当天零时，终点为结束日期次日零时，取前不取后。`summary` 覆盖所有匹配页，`amount_cents` 是订单标价总额，`net_cents` 为结算净额，`by_status` 提供各状态数量与金额。
+- `GET /billing/orders/export` 沿用相同筛选与排序，返回全部匹配订单 CSV。可传 `locale=en-US`；导出会留下审计记录。
+
 ## 账号与权限
 
 | 方法和相对路径 | 查询或 JSON 请求 | 响应 |

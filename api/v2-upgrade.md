@@ -58,6 +58,18 @@
 - `/admin/billing/plans` 和 `/admin/billing/packs` 管理商品。`GET /admin/billing/orders` 查询订单，`PATCH /admin/billing/orders/{id}` 提交 `status=paid|refunded|canceled`。一名管理员确认后，线下到账、登记退款和退回积分立即生效。原路退款按支付渠道回执结算；账目核对见 `/admin/billing/reconciliation`。
 - `POST /admin/billing/redeem-codes` 生成 `plan|pack|quota|points` 兑换码，分别指定 `target_id`、`quota_bytes` 或 `points`，可设置份数、次数及有效期。仅生成时返回完整码。`POST /billing/redeem` 传 `{code}` 核销，按商品刷新会员、额度或钱包。
 
+## 密码找回与文件夹凭据
+
+`GET /bootstrap` 的 `features.password_reset_enabled` 表示配置了密码找回邮件服务与站点地址。登录页向 `POST /auth/password-reset/request` 提交 `email`。申请成功返回 204。链接有效期 15 分钟，取出片段中的一次性令牌并立即清除片段，向 `POST /auth/password-reset/confirm` 提交 `token` 和 `password`。重置成功返回 204，原有登录会话失效，两步验证继续生效。
+
+个人中心创建 API Token 时，`read`、`write` 范围保持原样。指定 `scope=folder_list` 或 `scope=folder_read` 还要提供本人非根目录的 `folder_id`。通过 `GET /files?parent_id={folder_id}` 从授权目录开始逐级列举。`folder_read` 可另行 GET 或 HEAD 下载和预览子树文件。子目录移出授权范围后即时失去访问权限。用 `DELETE /auth/tokens/{id}` 吊销凭据。
+
+## 下载、空间与直链
+
+- 单文件下载使用 `GET /files/{id}/download`。传 `Range: bytes=1048576-` 与 `If-Match: "3"` 表示续传第 3 版。写入前核对 206、ETag 和 Content-Range，版本不符时 412，禁止拼接。WebDAV 读取沿用 PROPFIND 的实体标签。`GET /browse?preview_only=true` 在现有筛选基础上仅对可连续查看的类型定位和翻页。
+- `GET /auth/me/space-report?view=duplicates&page=1&limit=10` 返回当前账号的逻辑容量组成与匹配的重复文件。`view=large` 按大小列出文件，`view=versions` 按历史占用排列。重复项依据现有摘要和字节数分组，不读取对象。`duplicate_key` 指向保留项，删除副本时将其作为 `DELETE /files/{id}?keep_id=...` 的查询参数，同时传 `If-Match` 版本号。已保留副本被更换或目标版本变化时返回 412。
+- `GET /direct-links` 支持名称 `q`、`kind=file|folder`、`status=active|exhausted|expired|revoked` 和页码。地址为空时保留管理入口。逐条撤销使用 `DELETE /direct-links/{id}`。
+
 ## 个人中心与文件
 
 - `PATCH /auth/me` 支持 `avatar_text`（1–4 个字符）、`avatar_bg`、`name`、`bio`。`POST /auth/change-password` 传 `{current_password,new_password}`，成功后返回用户资料并撤销其他会话；保留原 `PATCH /auth/me` 改密入口。
@@ -120,7 +132,7 @@ GET /api/v1/browse?scope=tree&parent_id=folder-example&extension=zip&updated_fro
 
 - `GET /categories` 返回分类 ID、名称和可见项目数量。`POST /categories`、`PATCH /categories/{id}` 使用 `{name}`；`DELETE /categories/{id}` 只删除分类及其关联。
 - `PATCH /categories/{id}/items` 传 `{node_ids,action}`，每次 1 至 100 项，动作取 `add` 或 `remove`。跨目录查看用 `GET /browse?scope=all&category_id=…`，`page.category_ids` 按本页节点 ID 索引。
-- `PATCH /auth/me` 在 `preferences` 下按键保存 `default_view,default_sort,default_direction,page_size,show_details,upload_slots,minimize_uploads,share_days,share_code,share_preview,share_download`。每页可选 25、50、100 项，同时上传 1 至 3 个文件，分享期限为 1、7、30 天或 0（永久）。
+- `PATCH /auth/me` 在 `preferences` 下按键保存 `default_view,default_sort,default_direction,page_size,show_details,upload_slots,minimize_uploads,download_mode,share_days,share_code,share_preview,share_download`。每页可选 25、50、100 项，同时上传 1 至 3 个文件，单文件下载可选 `auto` 或 `browser`，分享期限为 1、7、30 天或 0（永久）。
 
 ## 浏览、写入与历史版本
 
