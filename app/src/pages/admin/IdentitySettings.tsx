@@ -6,6 +6,7 @@ import Pagination, { usePagination } from '../../components/ui/Pagination';
 import { useResource, value } from './data';
 import { Area, Check, Choice, Editor, Input, PagedFields } from './forms';
 import { Badge, Resource } from './ui';
+import { loginStatus, linkedAccounts, keepSecret, settingsError } from './settingsFeedback';
 
 const domainPath = '/api/v1/admin/settings/registration-domains';
 type DomainPolicy = {
@@ -20,65 +21,98 @@ type DomainPolicy = {
 const domains = () => requestData<DomainPolicy>(domainPath);
 const entries = (s: string) => s.split(/[\s,，]+/).filter(Boolean);
 export function DomainSettings() {
+  const en = useApp().state.locale === 'en-US';
   const policy = useResource(domains);
   return (
     <section className="adm-panel adm-box">
-      <h2>注册邮箱域名</h2>
-      <Resource source={policy}>
-        {(p) => (
-          <Editor
-            submit="保存邮箱设置"
-            done={policy.reload}
-            save={async (d) => {
-              await requestData(domainPath, {
-                method: 'PUT',
-                body: {
-                  allow: entries(value(d, 'allow')),
-                  deny: entries(value(d, 'deny')),
-                  smtp_host: value(d, 'smtp_host'),
-                  smtp_port: Number(d.get('smtp_port')),
-                  smtp_from: value(d, 'smtp_from'),
-                  smtp_username: value(d, 'smtp_username'),
-                  smtp_password: d.get('smtp_password') || undefined,
-                },
-              });
-            }}
-          >
-            <Area name="allow" label="允许域名" initial={p.allow.join('\n')} />
-            <Area name="deny" label="拒绝域名" initial={p.deny.join('\n')} />
-            <h2 className="wide mp-hairline-t">验证码发信服务</h2>
-            <Input
-              name="smtp_host"
-              label="SMTP 主机"
-              placeholder="smtp.example.com"
-              defaultValue={p.smtp_host}
-            />
-            <Input
-              name="smtp_port"
-              label="端口"
-              type="number"
-              min={1}
-              max={65535}
-              defaultValue={p.smtp_port}
-            />
-            <Input name="smtp_from" label="发件邮箱" type="email" defaultValue={p.smtp_from} />
-            <Input
-              name="smtp_username"
-              label="SMTP 用户名"
-              defaultValue={p.smtp_username}
-              autoComplete="off"
-            />
-            <Input
-              name="smtp_password"
-              label="SMTP 密码"
-              type="password"
-              autoComplete="new-password"
-              placeholder={p.smtp_password_configured ? '留空保留原值' : ''}
-            />
-          </Editor>
-        )}
-      </Resource>
+      <h2>{en ? 'Registration email domains' : '注册邮箱域名'}</h2>
+      <Resource source={policy}>{(p) => <DomainForm policy={p} reload={policy.reload} />}</Resource>
     </section>
+  );
+}
+
+function DomainForm({ policy: p, reload }: { policy: DomainPolicy; reload: () => void }) {
+  const en = useApp().state.locale === 'en-US';
+  const [host, setHost] = useState(p.smtp_host);
+  const [username, setUsername] = useState(p.smtp_username);
+  const [hasPassword, setHasPassword] = useState(false);
+  const keepPassword =
+    p.smtp_password_configured &&
+    host.trim() === p.smtp_host &&
+    username.trim() === p.smtp_username;
+  return (
+    <Editor
+      submit={en ? 'Save email settings' : '保存邮箱设置'}
+      done={reload}
+      save={async (d) => {
+        await requestData(domainPath, {
+          method: 'PUT',
+          body: {
+            allow: entries(value(d, 'allow')),
+            deny: entries(value(d, 'deny')),
+            smtp_host: value(d, 'smtp_host'),
+            smtp_port: Number(d.get('smtp_port')),
+            smtp_from: value(d, 'smtp_from'),
+            smtp_username: value(d, 'smtp_username'),
+            smtp_password: d.get('smtp_password') || undefined,
+          },
+        }).catch(settingsError(en));
+      }}
+    >
+      <div>
+        <Area
+          name="allow"
+          label={en ? 'Allowed domains' : '允许域名'}
+          initial={p.allow.join('\n')}
+        />
+      </div>
+      <div>
+        <Area name="deny" label={en ? 'Blocked domains' : '拒绝域名'} initial={p.deny.join('\n')} />
+      </div>
+      <h2 className="wide mp-hairline-t">
+        {en ? 'Email verification via SMTP' : '验证码发信服务'}
+      </h2>
+      <Input
+        name="smtp_host"
+        label={en ? 'SMTP host' : 'SMTP 主机'}
+        placeholder="smtp.example.com"
+        value={host}
+        onChange={(e) => setHost(e.target.value)}
+      />
+      <Input
+        name="smtp_port"
+        label={en ? 'Port' : '端口'}
+        type="number"
+        min={1}
+        max={65535}
+        defaultValue={p.smtp_port}
+      />
+      <Input
+        wide
+        name="smtp_from"
+        label={en ? 'Sender email' : '发件邮箱'}
+        type="email"
+        required={!!host.trim()}
+        defaultValue={p.smtp_from}
+      />
+      <Input
+        name="smtp_username"
+        label={en ? 'SMTP username' : 'SMTP 用户名'}
+        value={username}
+        onChange={(e) => setUsername(e.target.value)}
+        required={hasPassword}
+        autoComplete="off"
+      />
+      <Input
+        name="smtp_password"
+        label={en ? 'SMTP password' : 'SMTP 密码'}
+        type="password"
+        autoComplete="new-password"
+        required={!!username.trim() && !keepPassword}
+        onChange={(e) => setHasPassword(!!e.target.value)}
+        placeholder={keepPassword ? keepSecret(en) : ''}
+      />
+    </Editor>
   );
 }
 
@@ -94,8 +128,12 @@ type Mapping = {
 };
 type Instance = OAuthLogin & { issuer?: string; mapping?: Mapping };
 type Groups = Record<string, string>;
-const types = { logto: 'Logto', oidc: 'OpenID Connect', qq: 'QQ 互联' };
-type Kind = keyof typeof types;
+const types = (en: boolean) => ({
+  logto: 'Logto',
+  oidc: 'OpenID Connect',
+  qq: en ? 'QQ Connect' : 'QQ 互联',
+});
+type Kind = keyof ReturnType<typeof types>;
 function kindOf(p: Instance): Kind {
   return p.provider_key === 'qq' ? 'qq' : p.provider_key.startsWith('logto') ? 'logto' : 'oidc';
 }
@@ -109,16 +147,19 @@ export function IdentityInstances({
   groups: Groups;
   reload: () => void;
 }) {
+  const en = useApp().state.locale === 'en-US';
+  const labels = types(en);
   const [edit, setEdit] = useState<{ kind: Kind; initial?: Instance }>();
   const list = usePagination(items);
   return (
     <section className="adm-panel adm-box">
       <div className="adm-row">
-        <h2 className="mr-auto">外部身份实例</h2>
-        {(Object.keys(types) as Kind[]).map((kind) =>
+        <h2 className="mr-auto">{en ? 'External identity providers' : '外部身份实例'}</h2>
+        {(Object.keys(labels) as Kind[]).map((kind) =>
           kind === 'qq' && items.some((p) => p.provider_key === 'qq') ? null : (
             <button key={kind} className="adm-secondary" onClick={() => setEdit({ kind })}>
-              添加 {types[kind]}
+              {en ? 'Add ' : '添加 '}
+              {labels[kind]}
             </button>
           ),
         )}
@@ -128,17 +169,15 @@ export function IdentityInstances({
           <div className="mr-auto min-w-0 break-all">
             <h3>{p.display_name}</h3>
             <small>
-              {p.provider_key} / 已绑定 {p.connected_count} 个账号
+              {p.provider_key} / {linkedAccounts(p.connected_count, en)}
             </small>
           </div>
-          <Badge tone={p.available ? 'success' : 'warn'}>
-            {p.available ? '可用' : p.enabled ? '不可用' : '已停用'}
-          </Badge>
+          <Badge tone={p.available ? 'success' : 'warn'}>{loginStatus(p, en)}</Badge>
           <button
             className="adm-secondary"
             onClick={() => setEdit({ kind: kindOf(p), initial: p })}
           >
-            编辑
+            {en ? 'Edit' : '编辑'}
           </button>
         </div>
       ))}
@@ -171,7 +210,10 @@ function InstanceEditor({
   close: () => void;
   done: () => void;
 }) {
-  const { refreshBootstrap } = useApp();
+  const { state, refreshBootstrap } = useApp();
+  const en = state.locale === 'en-US';
+  const label = types(en)[kind];
+  const [displayName] = useState(p?.display_name ?? label);
   const qq = kind === 'qq',
     logto = kind === 'logto';
   const m = p?.mapping;
@@ -183,11 +225,12 @@ function InstanceEditor({
   );
   return (
     <Editor
-      title={(p ? '编辑 ' : '添加 ') + types[kind]}
+      title={(p ? (en ? 'Edit ' : '编辑 ') : en ? 'Add ' : '添加 ') + label}
       done={done}
       close={close}
       save={async (d) => {
-        if (!p && items.some((i) => i.provider_key === key)) throw new Error('实例标识已使用');
+        if (!p && items.some((i) => i.provider_key === key))
+          throw new Error(en ? 'This provider ID is already in use' : '实例标识已使用');
         const enabled = d.has('enabled');
         const mapping = qq
           ? undefined
@@ -213,20 +256,25 @@ function InstanceEditor({
             issuer: qq || (p && !enabled) ? undefined : value(d, 'issuer'),
             mapping,
           },
-        });
+        }).catch(settingsError(en));
         await refreshBootstrap();
       }}
     >
       <Input
-        label="显示名称"
+        label={en ? 'Display name' : '显示名称'}
         name="display_name"
-        defaultValue={p?.display_name ?? types[kind]}
+        defaultValue={displayName}
         required
+      />
+      <Check
+        label={en ? 'Allow sign-in and account linking' : '允许登录与绑定'}
+        name="enabled"
+        initial={p?.enabled ?? false}
       />
       {!qq && (
         <Input
           name="provider_key"
-          label="实例标识"
+          label={en ? 'Provider ID' : '实例标识'}
           value={key}
           readOnly={!!p}
           onChange={(e) => setKey(e.target.value)}
@@ -237,8 +285,7 @@ function InstanceEditor({
       )}
       {!qq && (
         <Input
-          wide
-          label="签发者地址 (Issuer)"
+          label={en ? 'Issuer URL' : '签发者地址 (Issuer)'}
           type="url"
           required
           name="issuer"
@@ -259,70 +306,75 @@ function InstanceEditor({
         type="password"
         autoComplete="new-password"
         required={!p?.secret_configured}
-        placeholder={p?.secret_configured ? '留空保留原值' : ''}
+        placeholder={p?.secret_configured ? keepSecret(en) : ''}
       />
       {p && (
         <div className="wide">
-          <small>回调地址</small>
+          <small>{en ? 'Redirect URI' : '回调地址'}</small>
           <CopyValue text={p.redirect_uri} />
         </div>
       )}
       {!qq && (
         <>
-          <h2 className="wide mp-hairline-t">用户字段</h2>
+          <h2 className="wide mp-hairline-t">{en ? 'User claims' : '用户字段'}</h2>
           <Input
             name="name_claim"
-            label="昵称声明"
+            label={en ? 'Name claim' : '昵称声明'}
             defaultValue={m?.name_claim ?? 'name'}
             required
           />
           <Input
             name="email_claim"
-            label="邮箱声明"
+            label={en ? 'Email claim' : '邮箱声明'}
             defaultValue={m?.email_claim ?? 'email'}
             required
           />
           <Input
             name="verified_claim"
-            label="邮箱验证声明"
+            label={en ? 'Email verification claim' : '邮箱验证声明'}
             defaultValue={m?.verified_claim ?? 'email_verified'}
             required
           />
           <Input
             name="tenant_claim"
-            label="租户声明"
+            label={en ? 'Tenant claim' : '租户声明'}
             defaultValue={m?.tenant_claim ?? (logto ? 'organizations' : 'tid')}
             required
           />
           <Input
             wide
             name="allowed_tenants"
-            label="允许的租户"
-            placeholder="租户 ID，以逗号分隔"
+            label={en ? 'Allowed tenants' : '允许的租户'}
+            placeholder={en ? 'Comma-separated tenant IDs' : '租户 ID，以逗号分隔'}
             defaultValue={m?.allowed_tenants?.join(', ')}
           />
-          <h2 className="wide mp-hairline-t">初始用户组</h2>
+          <h2 className="wide mp-hairline-t">{en ? 'Initial group assignment' : '初始用户组'}</h2>
           <Input
-            label="用户组声明"
+            label={en ? 'Groups claim' : '用户组声明'}
             name="groups_claim"
             defaultValue={m?.groups_claim ?? (logto ? 'roles' : 'groups')}
             required
           />
           <button
-            className="adm-secondary"
+            className="adm-secondary self-end"
             type="button"
             onClick={() =>
               change([...rules, { value: '', group_id: '', id: (rules.at(-1)?.id ?? -1) + 1 }])
             }
           >
-            添加映射
+            {en ? 'Add mapping' : '添加映射'}
           </button>
           <PagedFields>
             {rules.map((r) => (
               <div key={r.id} className="wide grid items-end gap-3 sm:grid-cols-[1fr_1fr_auto]">
-                <Input label="外部组标识" name={'value_' + r.id} defaultValue={r.value} required />
+                <Input
+                  label={en ? 'External group ID' : '外部组标识'}
+                  name={'value_' + r.id}
+                  defaultValue={r.value}
+                  required
+                />
                 <Choice
-                  label="本地用户组"
+                  label={en ? 'Local group' : '本地用户组'}
                   name={'group_' + r.id}
                   items={groups}
                   initial={r.group_id || 'grp-user'}
@@ -332,14 +384,13 @@ function InstanceEditor({
                   className="adm-secondary"
                   onClick={() => change(rules.filter((a) => a.id !== r.id))}
                 >
-                  移除
+                  {en ? 'Remove' : '移除'}
                 </button>
               </div>
             ))}
           </PagedFields>
         </>
       )}
-      <Check label="允许登录与绑定" name="enabled" initial={p?.enabled ?? false} />
     </Editor>
   );
 }
