@@ -105,6 +105,7 @@ func (s *Service) handleCreateUpload(w http.ResponseWriter, r *http.Request) {
 		TotalSizeBytes flexInt64 `json:"total_size_bytes"`
 		MimeType       string    `json:"mime_type"`
 		PolicyID       string    `json:"policy_id"`
+		AllowConflict  bool      `json:"allow_conflict"`
 	}
 	if apiErr := httpwrap.DecodeJSON(r, &req); apiErr != nil {
 		httpwrap.WriteError(w, r, apiErr)
@@ -120,24 +121,21 @@ func (s *Service) handleCreateUpload(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, errInvalid("文件大小无效"))
 		return
 	}
-	parentID, apiErr := s.validateParent(r.Context(), p.UserID, req.ParentID)
+	ctx := r.Context()
+	parentID, apiErr := s.validateParent(ctx, p.UserID, req.ParentID)
 	if apiErr != nil {
 		httpwrap.WriteError(w, r, apiErr)
 		return
 	}
-	conflict, err := s.nameConflict(r.Context(), p.UserID, parentID, normName, "")
-	if err != nil {
-		httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "检查名称失败", true))
-		return
-	}
-	if conflict {
-		httpwrap.WriteError(w, r, errConflict("同一目录下已存在同名项目"))
-		return
-	}
-	ctx := r.Context()
 	if ae := CheckDAVLock(ctx, s.database, p.UserID, parentID, false); ae != nil {
 		httpwrap.WriteError(w, r, ae)
 		return
+	}
+	if !req.AllowConflict {
+		if ae := s.checkUploadConflict(ctx, s.database, p.UserID, parentID, normName); ae != nil {
+			httpwrap.WriteError(w, r, ae)
+			return
+		}
 	}
 	mimeType := sniffMimeByName(displayName, req.MimeType)
 	st, err := db.Settings(ctx, s.database, s.cfg)
@@ -496,6 +494,11 @@ func (s *Service) handleCompleteUpload(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, errInvalid("上传会话已过期"))
 		return
 	}
+	choice, apiErr := decodeCompleteUploadRequest(r)
+	if apiErr != nil {
+		httpwrap.WriteError(w, r, apiErr)
+		return
+	}
 	rows, err := s.database.Query(r.Context(), `
 		SELECT part_no, size_bytes, etag, sha256 FROM upload_parts WHERE upload_id = ? ORDER BY part_no ASC
 	`, id)
@@ -540,13 +543,8 @@ func (s *Service) handleCompleteUpload(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, ae)
 		return
 	}
-	conflict, err := s.nameConflict(r.Context(), p.UserID, u.ParentID, u.NormalizedName, "")
-	if err != nil {
-		httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "检查名称失败", true))
-		return
-	}
-	if conflict {
-		httpwrap.WriteError(w, r, errConflict("同一目录下已存在同名项目"))
+	if ae := s.precheckCompleteConflict(r.Context(), p.UserID, u, choice); ae != nil {
+		httpwrap.WriteError(w, r, ae)
 		return
 	}
 	driver, apiErr := domain.DriverForIO(r.Context(), s.storageReg, u.PolicyID)
@@ -598,24 +596,14 @@ func (s *Service) handleCompleteUpload(w http.ResponseWriter, r *http.Request) {
 	if meta.ETag == "" {
 		meta.ETag = meta.SHA256
 	}
-	if meta.ETag == "" {
-		meta.ETag = computeETag(u.StorageKey, 1, nowString(), u.DisplayName)
-	}
-	objectID := newID("obj")
-	nodeID := newID("node")
 	now := nowString()
-	fileType, mediaKind := classifyFileType(u.DisplayName, u.MimeType)
-	payload, _ := json.Marshal(map[string]any{
-		"node_id":      nodeID,
-		"owner_id":     p.UserID,
-		"parent_id":    u.ParentID,
-		"size_bytes":   meta.SizeBytes,
-		"sha256":       meta.SHA256,
-		"policy_id":    u.PolicyID,
-		"upload_id":    u.ID,
-		"display_name": u.DisplayName,
-	})
+	if meta.ETag == "" {
+		meta.ETag = computeETag(u.StorageKey, 1, now, u.DisplayName)
+	}
 	var resultNodeID string
+	var finalDisplayName string
+	var finalVersion int
+	var netQuotaBytes int64
 	var idempotent bool
 	var dbQuotaHandled bool
 	err = s.database.WithTx(r.Context(), func(tx *db.Tx) error {
@@ -643,27 +631,42 @@ func (s *Service) handleCompleteUpload(w http.ResponseWriter, r *http.Request) {
 		if ae := CheckDAVLock(ctx, tx, p.UserID, u.ParentID, false); ae != nil {
 			return ae
 		}
-		if _, err := tx.Exec(r.Context(), `
-			INSERT INTO objects (id, policy_id, storage_key, size_bytes, sha256, etag, mime_type, ref_count, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
-		`, objectID, u.PolicyID, meta.StorageKey, meta.SizeBytes, meta.SHA256, meta.ETag, u.MimeType, now); err != nil {
-			return err
+		if u.ParentID != "root" {
+			parentQuery := `SELECT id FROM nodes WHERE id = ? AND owner_id = ? AND kind = 'folder' AND deleted_at IS NULL`
+			if s.database != nil && s.database.Dialect == db.DialectPostgres {
+				parentQuery += " FOR SHARE"
+			}
+			var parentCheck string
+			if err := tx.QueryRow(ctx, parentQuery, u.ParentID, p.UserID).Scan(&parentCheck); err != nil {
+				if err == sql.ErrNoRows {
+					return errInvalid("目标目录无效")
+				}
+				return err
+			}
 		}
-		if _, err := tx.Exec(r.Context(), `
-			INSERT INTO nodes (id, space_id, owner_id, parent_id, display_name, normalized_name, kind, file_type, media_kind,
-				version, object_id, policy_id, size_bytes, sha256, etag, mime_type, tags_json, custom_meta_json,
-				starred, locked, folder_color, folder_emoji, original_parent_id, deleted_at, purge_at, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, 'file', ?, ?, 1, ?, ?, ?, ?, ?, ?, '[]', '{}', 0, 0, '', '', '', NULL, NULL, ?, ?)
-		`, nodeID, p.UserID, p.UserID, u.ParentID, u.DisplayName, u.NormalizedName, fileType, mediaKind,
-			objectID, u.PolicyID, meta.SizeBytes, meta.SHA256, meta.ETag, u.MimeType, now, now); err != nil {
-			return err
+		var nodeID, displayName string
+		var version int
+		var released int64
+		var txErr error
+		if choice.Mode == uploadConflictReplace {
+			nodeID, displayName, version, released, txErr = s.replaceUploadedNodeTx(ctx, tx, p.UserID, u, meta, choice, now)
+		} else {
+			nodeID, displayName, version, txErr = s.insertUploadedNodeTx(ctx, tx, p.UserID, u, meta, now, choice.Mode == uploadConflictKeepBoth)
 		}
-		if _, err := tx.Exec(r.Context(), `
-			INSERT INTO node_versions (id, node_id, version_no, object_id, size_bytes, sha256, etag, author_id, note, created_at)
-			VALUES (?, ?, 1, ?, ?, ?, ?, ?, 'upload', ?)
-		`, newID("ver"), nodeID, objectID, meta.SizeBytes, meta.SHA256, meta.ETag, p.UserID, now); err != nil {
-			return err
+		if txErr != nil {
+			return txErr
 		}
+		payload, _ := json.Marshal(map[string]any{
+			"node_id":        nodeID,
+			"owner_id":       p.UserID,
+			"parent_id":      u.ParentID,
+			"size_bytes":     meta.SizeBytes,
+			"sha256":         meta.SHA256,
+			"policy_id":      u.PolicyID,
+			"upload_id":      u.ID,
+			"display_name":   displayName,
+			"upload_version": version,
+		})
 		if _, err := tx.Exec(r.Context(), `
 			INSERT INTO outbox_events (id, event_type, aggregate_id, payload_json, published_at, created_at)
 			VALUES (?, 'file.uploaded', ?, ?, NULL, ?)
@@ -674,11 +677,12 @@ func (s *Service) handleCompleteUpload(w http.ResponseWriter, r *http.Request) {
 		// Group only the inbox rows created for users with upload alerts enabled.
 		if batch != "" {
 			if _, err := tx.Exec(ctx, `UPDATE notify_events SET upload_batch_id=? WHERE user_id=? AND event_key=?`,
-				batch, p.UserID, "upload:"+nodeID); err != nil {
+				batch, p.UserID, uploadNotifyEventKey(nodeID, version)); err != nil {
 				return err
 			}
 		}
-		handled, err := s.commitQuotaInTx(r.Context(), tx, p.UserID, u.OperationID, meta.SizeBytes, now)
+		netBytes := meta.SizeBytes - released
+		handled, err := s.commitQuotaInTx(r.Context(), tx, p.UserID, u.OperationID, netBytes, now)
 		if err != nil {
 			return err
 		}
@@ -694,6 +698,9 @@ func (s *Service) handleCompleteUpload(w http.ResponseWriter, r *http.Request) {
 			return domain.NewAPIError(http.StatusConflict, domain.CodeVersionConflict, "上传会话状态已变化", false)
 		}
 		resultNodeID = nodeID
+		finalDisplayName = displayName
+		finalVersion = version
+		netQuotaBytes = netBytes
 		return nil
 	})
 	if err != nil {
@@ -731,9 +738,20 @@ func (s *Service) handleCompleteUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !dbQuotaHandled {
-		if apiErr := s.authSvc.CommitQuota(r.Context(), p.UserID, u.OperationID, meta.SizeBytes); apiErr != nil {
-			httpwrap.WriteError(w, r, apiErr)
-			return
+		if netQuotaBytes >= 0 {
+			if apiErr := s.authSvc.CommitQuota(r.Context(), p.UserID, u.OperationID, netQuotaBytes); apiErr != nil {
+				httpwrap.WriteError(w, r, apiErr)
+				return
+			}
+		} else {
+			if apiErr := s.authSvc.CommitQuota(r.Context(), p.UserID, u.OperationID, 0); apiErr != nil {
+				httpwrap.WriteError(w, r, apiErr)
+				return
+			}
+			if apiErr := s.authSvc.AdjustUsedQuota(r.Context(), p.UserID, netQuotaBytes); apiErr != nil {
+				httpwrap.WriteError(w, r, apiErr)
+				return
+			}
 		}
 	}
 	node, _, apiErr := s.loadOwnedNode(r.Context(), p.UserID, resultNodeID, false)
@@ -742,7 +760,7 @@ func (s *Service) handleCompleteUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.recordAudit(r.Context(), r, p, "file.upload", "node", resultNodeID, map[string]any{
-		"upload_id": u.ID, "size_bytes": meta.SizeBytes, "policy_id": u.PolicyID, "display_name": u.DisplayName,
+		"upload_id": u.ID, "size_bytes": meta.SizeBytes, "policy_id": u.PolicyID, "display_name": finalDisplayName, "version": finalVersion,
 	})
 	httpwrap.WriteJSON(w, r, http.StatusCreated, node)
 }
