@@ -13,6 +13,14 @@ export function resourceError(locale: Locale, error: unknown) {
 
 export function useResource<T>(load: (params: AdminQuery) => Promise<T>, params?: AdminQuery) {
   const { locale } = useApp().state;
+  return useResourceWithLocale(locale, load, params);
+}
+
+export function useResourceWithLocale<T>(
+  locale: Locale,
+  load: (params: AdminQuery) => Promise<T>,
+  params?: AdminQuery,
+) {
   const [version, setVersion] = useState(0);
   const reload = useCallback(() => setVersion((v) => v + 1), []);
   const [result, setResult] = useState<{ key: string; data?: T; error?: unknown }>();
