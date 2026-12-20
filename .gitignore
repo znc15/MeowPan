@@ -12,6 +12,8 @@ server/web/dist/*
 coverage.out
 
 # Local data & secrets
+/deploy/oci/
+/docker-compose.oci.yml
 .env
 .env.local
 .env.*.local

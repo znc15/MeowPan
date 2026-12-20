@@ -81,7 +81,7 @@ MEOWPAN_WEB_MODE=api-only MEOWPAN_BASE_URL=https://pan.example.com MEOWPAN_ALLOW
 cd app && VITE_API_BASE_URL=https://api.pan.example.com npm run build
 ```
 
-生产环境使用 HTTPS，设置 `MEOWPAN_ENV=production`、`MEOWPAN_BASE_URL`、`MEOWPAN_COOKIE_SECURE=true` 和独立的 `MEOWPAN_MASTER_KEY` 或密钥环。同域反代参考 [Nginx 配置](deploy/oci/nginx-standalone-frontend.conf)，部署步骤见 [OCI 指南](deploy/oci/README.md)。
+生产环境使用 HTTPS，设置 `MEOWPAN_ENV=production`、`MEOWPAN_BASE_URL`、`MEOWPAN_COOKIE_SECURE=true` 和独立的 `MEOWPAN_MASTER_KEY` 或密钥环。同域部署时将 `/api/`、`/oauth/`、`/dav/`、`/d/` 和 `/healthz` 转发到后端，其余前端路由回退至 `index.html`。
 
 反向代理部署时，将 `MEOWPAN_BASE_URL` 与 `MEOWPAN_ALLOWED_ORIGINS` 设置为用户实际访问的 HTTPS 地址。若代理直连后端并用客户端地址覆盖 `X-Real-IP`，可将 `MEOWPAN_TRUSTED_PROXY` 设为代理的单个 IP（同机反代如 `127.0.0.1`）。这样访问记录与限流可区分客户端。未设置时服务端使用直连地址。
 
