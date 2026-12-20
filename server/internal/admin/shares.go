@@ -14,6 +14,7 @@ import (
 )
 
 type share struct {
+	UploadOnly   bool    `json:"upload_only,omitempty"`
 	ID           string  `json:"id"`
 	NodeID       string  `json:"node_id"`
 	NodeName     string  `json:"node_name"`
@@ -66,12 +67,12 @@ const shareQuery = `SELECT s.id,
  WHEN REPLACE(s.expires_at,'Z','')<=REPLACE(?,'Z','') THEN 'expired' ELSE 'active' END AS status,
  s.expires_at,s.revoked_at,s.created_at,s.updated_at,
  COALESCE(pr.price_cents,0) AS price_cents,s.public_read,(s.source_share_id IS NOT NULL) AS derived,
- (SELECT COUNT(*) FROM share_acl a WHERE a.share_id=s.id) AS rule_count
+ (SELECT COUNT(*) FROM share_acl a WHERE a.share_id=s.id) AS rule_count,s.upload_only
  FROM shares s LEFT JOIN shares src ON src.id=s.source_share_id LEFT JOIN share_prices pr ON pr.share_id=s.id JOIN nodes n ON n.id=s.node_id JOIN users u ON u.id=s.owner_id`
 
 func scanShare(sc scanner) (share, error) {
 	var v share
-	err := sc.Scan(&v.ID, &v.NodeID, &v.NodeName, &v.NodeKind, &v.NodePath, &v.ItemCount, &v.OwnerID, &v.OwnerName, &v.OwnerEmail, &v.TokenPrefix, &v.HasPassword, &v.Preview, &v.Download, &v.Views, &v.Downloads, &v.Status, &v.ExpiresAt, &v.RevokedAt, &v.CreatedAt, &v.UpdatedAt, &v.PriceCents, &v.PublicRead, &v.Derived, &v.RuleCount)
+	err := sc.Scan(&v.ID, &v.NodeID, &v.NodeName, &v.NodeKind, &v.NodePath, &v.ItemCount, &v.OwnerID, &v.OwnerName, &v.OwnerEmail, &v.TokenPrefix, &v.HasPassword, &v.Preview, &v.Download, &v.Views, &v.Downloads, &v.Status, &v.ExpiresAt, &v.RevokedAt, &v.CreatedAt, &v.UpdatedAt, &v.PriceCents, &v.PublicRead, &v.Derived, &v.RuleCount, &v.UploadOnly)
 	v.IsCollection = v.ItemCount != nil
 	return v, err
 }
@@ -135,15 +136,18 @@ func (s *Service) updateShare(r *http.Request) (any, error) {
 	ctx, id := r.Context(), r.PathValue("id")
 	err := s.mutate(r, "share.update", "share", id, func(tx *db.Tx) error {
 		var expiry, revoked, deleted *string
-		var preview, download, emptyCollection bool
+		var preview, download, emptyCollection, uploadOnly bool
 		if err := tx.QueryRow(ctx, s.lock(`SELECT s.expires_at,s.revoked_at,s.allow_preview,s.allow_download,n.deleted_at,
- (s.collection_name<>'' AND NOT EXISTS(SELECT 1 FROM share_items i WHERE i.share_id=s.id))
- FROM shares s JOIN nodes n ON n.id=s.node_id WHERE s.id=?`), id).Scan(&expiry, &revoked, &preview, &download, &deleted, &emptyCollection); err != nil {
+ (s.collection_name<>'' AND NOT EXISTS(SELECT 1 FROM share_items i WHERE i.share_id=s.id)),s.upload_only
+ FROM shares s JOIN nodes n ON n.id=s.node_id WHERE s.id=?`), id).Scan(&expiry, &revoked, &preview, &download, &deleted, &emptyCollection, &uploadOnly); err != nil {
 			return err
 		}
 		now := domain.NowUTC()
 		apply(&preview, req.Preview)
 		apply(&download, req.Download)
+		if uploadOnly && (preview || download) {
+			return conflict("收集链接只允许提交文件")
+		}
 		if req.Revoked != nil {
 			if *req.Revoked {
 				if revoked == nil {
