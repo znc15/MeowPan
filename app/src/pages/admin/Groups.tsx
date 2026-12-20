@@ -6,6 +6,7 @@ import { useApp } from '../../lib/store';
 import { admin, bytes, changed, useResource, value } from './data';
 import { Check, Field, Editor, Input, PagedFields, Size } from './forms';
 import { Action, Badge, Empty, PagedTable, Resource } from './ui';
+import './accounts.css';
 
 type RoutedGroup = AdminGroup & {
   policy_ids: string[];
@@ -14,14 +15,6 @@ type RoutedGroup = AdminGroup & {
   allow_policy_migration: boolean;
 };
 
-const permissions = {
-  share_enabled: '分享',
-  drive_enabled: '云盘连接',
-  webdav_enabled: 'WebDAV',
-  allow_remote_download: '远程下载',
-  allow_policy_migration: '存储迁移',
-};
-const keys = Object.keys(permissions) as (keyof typeof permissions)[];
 const load = () =>
   Promise.all([
     admin.listGroups() as Promise<RoutedGroup[]>,
@@ -38,19 +31,24 @@ function PolicyFields({
   policies: AdminPolicy[];
   initial: string;
 }) {
+  const en = useApp().state.locale === 'en-US';
+  const defaultStorage = en ? 'Default storage' : '默认存储';
+  const regionLabel = en ? 'Region' : '分配区域';
+  const weight = en ? 'Weight' : '权重';
   const [selected, select] = useState(group?.policy_ids ?? [initial]);
   const [primary, setPrimary] = useState(initial);
   const [balance, setBalance] = useState(Object.keys(group?.balance_weights ?? {}).length > 0);
+  const [region, setRegion] = useState(group?.balance_region ?? '');
   const shown = policies.filter((p) => p.enabled || group?.policy_ids.includes(p.id));
   const active = shown.filter((p) => p.enabled && selected.includes(p.id));
   const areas = [...new Set(active.map((p) => p.region).filter(Boolean))];
   return (
     <>
-      <h3 className="wide mp-hairline-t pt-4">可用存储</h3>
+      <h3 className="wide mp-hairline-t pt-4">{en ? 'Available storage' : '可用存储'}</h3>
       <PagedFields>
         {shown.map((p) => (
           <div key={p.id} className="wide flex items-center gap-3">
-            <label className="adm-check min-w-0 flex-1">
+            <label className="adm-check adm-group-policy min-w-0 flex-1">
               <input
                 type="checkbox"
                 className="md-checkbox"
@@ -62,18 +60,18 @@ function PolicyFields({
                   )
                 }
               />
-              <span className="truncate">
+              <span>
                 {p.label}
                 {p.region ? ' / ' + p.region : ''}
-                {!p.enabled && ' / 已停用'}
+                {!p.enabled && (en ? ' / Disabled' : ' / 已停用')}
               </span>
             </label>
             {selected.includes(p.id) && <input type="hidden" name="policy_ids" value={p.id} />}
             {balance && selected.includes(p.id) && (
               <div className="w-28">
                 <Input
-                  label="权重"
-                  aria-label={p.label + '权重'}
+                  label={weight}
+                  aria-label={p.label + (en ? ' weight' : '权重')}
                   type="number"
                   min={0}
                   max={10000}
@@ -90,10 +88,10 @@ function PolicyFields({
           </div>
         ))}
       </PagedFields>
-      <Field label="默认存储" name="default_policy_id">
+      <Field label={defaultStorage} name="default_policy_id">
         <Select
           name="default_policy_id"
-          label="默认存储"
+          label={defaultStorage}
           value={primary}
           options={Object.fromEntries(active.map((p) => [p.id, p.label]))}
           onChange={setPrimary}
@@ -107,15 +105,19 @@ function PolicyFields({
           checked={balance}
           onChange={(e) => setBalance(e.target.checked)}
         />
-        按权重分配
+        {en ? 'Weighted allocation' : '按权重分配'}
       </label>
       {balance && (
-        <Field label="分配区域" name="balance_region" wide>
+        <Field label={regionLabel} name="balance_region" wide>
           <Select
-            label="分配区域"
+            label={regionLabel}
             name="balance_region"
-            options={{ '': '全部区域', ...Object.fromEntries(areas.map((area) => [area, area])) }}
-            defaultValue={group?.balance_region ?? ''}
+            options={{
+              '': en ? 'All regions' : '全部区域',
+              ...Object.fromEntries(areas.map((area) => [area, area])),
+            }}
+            value={areas.includes(region) ? region : ''}
+            onChange={setRegion}
           />
         </Field>
       )}
@@ -124,7 +126,27 @@ function PolicyFields({
 }
 export default function Groups() {
   const source = useResource(load);
-  const { refreshBootstrap } = useApp();
+  const {
+    refreshBootstrap,
+    state: { locale },
+  } = useApp();
+  const en = locale === 'en-US';
+  const permissions = {
+    share_enabled: en ? 'Sharing' : '分享',
+    drive_enabled: en ? 'Cloud drives' : '云盘连接',
+    webdav_enabled: 'WebDAV',
+    allow_remote_download: en ? 'Remote download' : '远程下载',
+    allow_policy_migration: en ? 'Storage migration' : '存储迁移',
+  };
+  const keys = Object.keys(permissions) as (keyof typeof permissions)[];
+  const createGroup = en ? 'New group' : '新建用户组';
+  const members = en ? 'Members' : '成员';
+  const policy = en ? 'Default policy' : '默认策略';
+  const quota = en ? 'Quota' : '配额';
+  const fileLimit = en ? 'File limit' : '单文件上限';
+  const speed = en ? 'Speed limit' : '限速';
+  const trash = en ? 'Trash retention' : '回收站';
+  const grants = en ? 'Permissions' : '权限';
   const [editing, edit] = useState<RoutedGroup | null>();
   const done = () => {
     source.reload();
@@ -137,70 +159,91 @@ export default function Groups() {
           <div className="adm-actions">
             <button className="adm-primary" onClick={() => edit(null)}>
               <Plus size={18} />
-              新建用户组
+              {createGroup}
             </button>
           </div>
-          <div className="adm-panel">
+          <div className="adm-panel adm-groups">
             {groups.length ? (
               <PagedTable
                 items={groups}
                 head={[
-                  '用户组',
-                  '成员',
-                  '默认策略',
-                  '配额 / 单文件上限',
-                  '限速',
-                  '回收站',
-                  '权限',
-                  '操作',
+                  en ? 'Group' : '用户组',
+                  members,
+                  policy,
+                  quota + ' / ' + fileLimit,
+                  speed,
+                  trash,
+                  grants,
+                  en ? 'Actions' : '操作',
                 ]}
               >
-                {(g) => (
-                  <tr key={g.id}>
-                    <td>
-                      <strong>{g.name}</strong>
-                      {settings.default_group_id === g.id && <small>注册默认组</small>}
-                    </td>
-                    <td>{g.member_count}</td>
-                    <td>
-                      {g.default_policy_name || g.default_policy_id}
-                      <small>
-                        {policies.filter((p) => p.enabled && g.policy_ids.includes(p.id)).length}{' '}
-                        个可用存储
-                        {Object.keys(g.balance_weights).length ? ' / 加权分配' : ''}
-                      </small>
-                    </td>
-                    <td>
-                      {bytes(g.quota_limit_bytes)}
-                      <small>{bytes(g.max_file_size_bytes)}</small>
-                    </td>
-                    <td>{g.speed_limit_kbps ? g.speed_limit_kbps + ' kbps' : '不限速'}</td>
-                    <td>{g.trash_retention_days} 天</td>
-                    <td>
-                      <div className="adm-row">
-                        {keys.some((k) => g[k])
-                          ? keys
-                              .filter((k) => g[k])
-                              .map((k) => <Badge key={k}>{permissions[k]}</Badge>)
-                          : '未授权'}
-                      </div>
-                    </td>
-                    <td>
-                      <div className="adm-row">
-                        <button className="adm-link" onClick={() => edit(g)}>
-                          编辑
-                        </button>
-                        <Action
-                          label="删除用户组"
-                          confirm={'删除用户组「' + g.name + '」？'}
-                          action={() => admin.deleteGroup(g.id)}
-                          done={done}
-                          message="已删除用户组"
-                        />
-                      </div>
-                    </td>
-                  </tr>
-                )}
+                {(g) => {
+                  const count = policies.filter(
+                    (p) => p.enabled && g.policy_ids.includes(p.id),
+                  ).length;
+                  const weighted = Object.keys(g.balance_weights).length > 0;
+                  return (
+                    <tr key={g.id}>
+                      <td className="adm-account-wide">
+                        <strong>{g.name}</strong>
+                        {settings.default_group_id === g.id && (
+                          <small>{en ? 'Default signup group' : '注册默认组'}</small>
+                        )}
+                      </td>
+                      <td data-label={members}>{g.member_count}</td>
+                      <td data-label={policy}>
+                        {g.default_policy_name || g.default_policy_id}
+                        <small>
+                          {en
+                            ? `${count} ${count === 1 ? 'policy' : 'policies'} available`
+                            : `${count} 个可用存储`}
+                          {weighted && (en ? ' / Weighted' : ' / 加权分配')}
+                        </small>
+                      </td>
+                      <td className="adm-group-limits">
+                        <span data-label={quota}>{bytes(g.quota_limit_bytes, locale)}</span>
+                        <small data-label={fileLimit}>{bytes(g.max_file_size_bytes, locale)}</small>
+                      </td>
+                      <td data-label={speed}>
+                        {g.speed_limit_kbps
+                          ? g.speed_limit_kbps + ' kbps'
+                          : en
+                            ? 'Unlimited'
+                            : '不限速'}
+                      </td>
+                      <td data-label={trash}>
+                        {en
+                          ? `${g.trash_retention_days} ${g.trash_retention_days === 1 ? 'day' : 'days'}`
+                          : `${g.trash_retention_days} 天`}
+                      </td>
+                      <td className="adm-account-wide" data-label={grants}>
+                        <div className="adm-row">
+                          {keys.some((k) => g[k])
+                            ? keys
+                                .filter((k) => g[k])
+                                .map((k) => <Badge key={k}>{permissions[k]}</Badge>)
+                            : en
+                              ? 'None'
+                              : '未授权'}
+                        </div>
+                      </td>
+                      <td className="adm-account-wide">
+                        <div className="adm-row">
+                          <button className="adm-link" onClick={() => edit(g)}>
+                            {en ? 'Edit' : '编辑'}
+                          </button>
+                          <Action
+                            label={en ? 'Delete group' : '删除用户组'}
+                            confirm={en ? `Delete group “${g.name}”?` : `删除用户组「${g.name}」？`}
+                            action={() => admin.deleteGroup(g.id)}
+                            done={done}
+                            message={en ? 'Group deleted' : '已删除用户组'}
+                          />
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                }}
               </PagedTable>
             ) : (
               <Empty />
@@ -208,7 +251,7 @@ export default function Groups() {
           </div>
           {editing !== undefined && (
             <Editor
-              title={editing ? '编辑用户组' : '新建用户组'}
+              title={editing ? (en ? 'Edit group' : '编辑用户组') : createGroup}
               close={() => edit(undefined)}
               done={done}
               save={async (data) => {
@@ -237,7 +280,7 @@ export default function Groups() {
               }}
             >
               <Input
-                label="用户组名称"
+                label={en ? 'Group name' : '用户组名称'}
                 name="name"
                 defaultValue={editing?.name}
                 required
@@ -245,17 +288,17 @@ export default function Groups() {
               />
               <Size
                 name="quota_limit_bytes"
-                label="容量配额"
+                label={en ? 'Storage quota' : '容量配额'}
                 initial={editing?.quota_limit_bytes ?? '50000000000'}
               />
               <Size
                 name="max_file_size_bytes"
-                label="单文件上限"
+                label={en ? 'Max file size' : '单文件上限'}
                 initial={editing?.max_file_size_bytes ?? settings.max_upload_bytes}
               />
               <Input
                 name="speed_limit_kbps"
-                label="限速 (kbps)"
+                label={speed + ' (kbps)'}
                 type="number"
                 min={0}
                 max={2147483647}
@@ -264,7 +307,7 @@ export default function Groups() {
               />
               <Input
                 name="trash_retention_days"
-                label="回收站保留天数"
+                label={en ? 'Trash retention (days)' : '回收站保留天数'}
                 type="number"
                 min={0}
                 max={36500}
@@ -276,7 +319,7 @@ export default function Groups() {
                 group={editing}
                 initial={editing?.default_policy_id ?? settings.default_policy_id}
               />
-              <h3 className="wide mp-hairline-t pt-4">权限</h3>
+              <h3 className="wide mp-hairline-t pt-4">{grants}</h3>
               {keys.map((k) => (
                 <Check
                   name={k}
