@@ -2,6 +2,7 @@ import { useEffect, useRef, type ChangeEvent } from 'react';
 import { Categories } from '../../features/Categories';
 import { Icon } from '../ui/Icon';
 import { useApp } from '../../lib/store';
+import { emptyFileFilters } from '../../lib/browse';
 import { NewFolderDialog, NewMarkdownDialog } from '../../features/FileCreateDialogs';
 import OfflineTaskDialog from '../../features/OfflineTaskDialog';
 import { DefaultShareLinks } from '../../features/SharedInbox';
@@ -70,8 +71,7 @@ export default function Sidebar() {
               nav: 'files',
               overlay: null,
               currentFolderId: 'root',
-              activeTag: '全部',
-              search: '',
+              ...emptyFileFilters,
               selectedIds: new Set(),
             })
           }
@@ -270,13 +270,7 @@ export default function Sidebar() {
             title={t.nav.files}
             onClick={() => {
               goNav('files');
-              patch({
-                activeTag: '全部',
-                search: '',
-                advType: 'all',
-                advPolicy: 'all',
-                advSize: 'all',
-              });
+              patch(emptyFileFilters);
             }}
           >
             <span className="flex items-center gap-3">

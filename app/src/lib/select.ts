@@ -1,19 +1,65 @@
 import type { AppState } from './store';
 import type { FileItem, NavKey } from './types';
 import { messages } from './i18n';
-import { folderPath, isFileSearch } from './browse';
+import { displayBounds, emptyFileFilters, folderPath, isFileSearch } from './browse';
 
 export const NAV_TITLES: Record<NavKey, string> = {
   ...messages['zh-CN'].nav,
   admin: '后台管理与监控',
 };
 
-/** Port of the prototype's getVisibleFiles(): search, tag, type and advanced filters plus sorting. */
+export function getAdvancedFilters(state: AppState) {
+  const { advType, advPolicy, advSize, advExtension } = state;
+  const { from, to } = displayBounds(state);
+  const bar = messages[state.locale].topbar;
+  const filters: Array<{ key: string; label: string; clear: Partial<AppState> }> = [];
+  if (advType !== 'all')
+    filters.push({ key: 'type', label: bar.types[advType], clear: { advType: 'all' } });
+  if (advExtension)
+    filters.push({ key: 'extension', label: '.' + advExtension, clear: { advExtension: '' } });
+  if (from || to)
+    filters.push({
+      key: 'modified',
+      label: bar.modified(from, to),
+      clear: { advFrom: '', advTo: '' },
+    });
+  if (advSize !== 'all')
+    filters.push({ key: 'size', label: bar.sizes[advSize], clear: { advSize: 'all' } });
+  if (advPolicy !== 'all')
+    filters.push({
+      key: 'policy',
+      label: state.policies.find((p) => p.value === advPolicy)?.label || advPolicy,
+      clear: { advPolicy: 'all' },
+    });
+  return filters;
+}
+
+export function clearedFileFilters(state: AppState): Partial<AppState> {
+  return { ...emptyFileFilters, category: state.category, docFilter: 'all', mediaFilter: 'all' };
+}
+
+export function getFileScope(state: AppState) {
+  return isFileSearch(state) ? (state.fileScope ?? 'all') : 'folder';
+}
+
 export function getVisibleFiles(state: AppState): FileItem[] {
   let list = state.files.slice();
-  const hasAdv = state.advType !== 'all' || state.advPolicy !== 'all' || state.advSize !== 'all';
 
   if (state.nav === 'files') {
+    const scope = getFileScope(state);
+    if (scope === 'folder') list = list.filter((f) => f.parentId === state.currentFolderId);
+    if (scope === 'tree' && state.currentFolderId !== 'root') {
+      const parents =
+        state.filePage?.parents ??
+        Object.fromEntries(
+          list
+            .filter((f) => f.type === 'folder')
+            .map((f) => [f.id, { name: f.name, parent_id: f.parentId }]),
+        );
+      list = list.filter((f) =>
+        folderPath(f.parentId, { parents }).some((folder) => folder.id === state.currentFolderId),
+      );
+    }
     const query = state.search.trim().toLowerCase();
     if (query) {
       list = list.filter(
@@ -23,16 +69,15 @@ export function getVisibleFiles(state: AppState): FileItem[] {
           Object.values(f.customMeta ?? {}).some((value) => value.toLowerCase().includes(query)) ||
           f.policy.toLowerCase().includes(query),
       );
-    } else if (!hasAdv) {
-      list = list.filter((f) => f.parentId === state.currentFolderId);
     }
-    if (state.activeTag === '★ 星标') list = list.filter((f) => Boolean(f.starred));
-    else if (state.activeTag === '图片') list = list.filter((f) => f.type === 'image');
-    else if (state.activeTag === '文档')
+    const { activeTag } = state;
+    if (typeof activeTag === 'object') list = list.filter((f) => f.tags.includes(activeTag.tag));
+    else if (activeTag === '★ 星标') list = list.filter((f) => Boolean(f.starred));
+    else if (activeTag === '图片') list = list.filter((f) => f.type === 'image');
+    else if (activeTag === '文档')
       list = list.filter((f) => ['pdf', 'doc', 'code'].includes(f.type));
-    else if (state.activeTag === '影音') list = list.filter((f) => f.type === 'video');
-    else if (state.activeTag !== '全部')
-      list = list.filter((f) => f.tags.includes(state.activeTag));
+    else if (activeTag === '影音') list = list.filter((f) => f.type === 'video');
+    else if (activeTag !== '全部') list = list.filter((f) => f.tags.includes(activeTag));
   } else if (state.nav === 'images') {
     list = list.filter((f) => f.type === 'image');
   } else if (state.nav === 'docs') {
@@ -57,6 +102,18 @@ export function getVisibleFiles(state: AppState): FileItem[] {
     );
   }
   if (state.advPolicy !== 'all') list = list.filter((f) => f.policy === state.advPolicy);
+  if (state.advExtension) {
+    const suffix = '.' + state.advExtension.toLowerCase();
+    list = list.filter((f) => f.type !== 'folder' && f.name.toLowerCase().endsWith(suffix));
+  }
+  if (state.advFrom || state.advTo) {
+    list = list.filter((f) => {
+      const day = f.updatedAt.slice(0, 10);
+      return (
+        day && (!state.advFrom || day >= state.advFrom) && (!state.advTo || day <= state.advTo)
+      );
+    });
+  }
   if (state.advSize !== 'all') {
     const MiB = 1024 * 1024;
     list = list.filter((f) => {
@@ -84,16 +141,19 @@ export function getBreadcrumbPath(state: AppState): Array<{ id: string; name: st
   if (state.nav !== 'files') return [{ id: state.nav, name: titles[state.nav] }];
   const root = { id: 'root', name: titles.files };
   if (state.category) return [root, { id: state.category.id, name: state.category.name }];
-  if (isFileSearch(state) && state.fileScope !== 'folder') {
+  const scope = getFileScope(state);
+  if (scope !== 'folder') {
     const en = state.locale === 'en-US';
     const name = state.search.trim()
       ? en
         ? 'Search results'
         : '搜索结果'
       : en
-        ? 'Filtered results'
+        ? 'Results'
         : '筛选结果';
-    return [root, { id: 'search', name }];
+    const path = scope === 'tree' ? folderPath(state.currentFolderId, state.filePage) : [root];
+    path[0] = root;
+    return [...path, { id: 'search', name }];
   }
   if (state.filePage) {
     const path = folderPath(state.currentFolderId, state.filePage);

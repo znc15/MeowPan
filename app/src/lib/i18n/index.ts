@@ -54,17 +54,41 @@ const zh = {
     filters: '高级筛选',
     reset: '重置条件',
     resetDone: '已重置高级筛选',
+    clearFilters: '清除筛选',
+    removeFilter: (label: string) => `移除筛选：${label}`,
+    closeFilters: '关闭筛选',
+    apply: '应用',
+    applyBeforeSave: '请先应用筛选条件，再保存搜索',
+    scope: '搜索范围',
+    scopes: { all: '全盘', folder: '当前目录', tree: '含子目录' },
+    extension: '扩展名',
+    extensionExample: '.zip 或 tar.gz',
+    from: '修改日期（起）',
+    to: '修改日期（止）',
+    invalidDate: '请输入完整的有效日期',
+    dateOrder: '结束日期早于开始日期',
+    invalidExtension: '限 1 至 32 个字符，可用字母、数字、下划线、加号和减号，多段之间用一个点分隔',
+    modified: (from: string, to: string) =>
+      from && to
+        ? from === to
+          ? `修改于 ${from}`
+          : `${from} 至 ${to}`
+        : from
+          ? `修改日期 ≥ ${from}`
+          : `修改日期 ${to.includes(':') ? '<' : '≤'} ${to}`,
     fileType: '文件类型',
     fileSize: '文件大小',
     types: {
       all: '全部',
+      folder: '文件夹',
       image: '图片',
       doc: '文档',
+      pdf: 'PDF',
       video: '音视频',
       archive: '压缩包',
       code: '代码',
     },
-    allSizes: '不限大小',
+    sizes: { all: '不限大小', small: '< 10 MiB', medium: '10 至不足 100 MiB', large: '≥ 100 MiB' },
     allNodes: '全部节点',
     switchPolicy: '选择上传位置',
     automatic: '自动选择',
@@ -222,17 +246,47 @@ const en: typeof zh = {
     filters: 'Advanced filters',
     reset: 'Reset filters',
     resetDone: 'Filters reset',
+    clearFilters: 'Clear filters',
+    removeFilter: (label) => `Remove filter: ${label}`,
+    closeFilters: 'Close filters',
+    apply: 'Apply',
+    applyBeforeSave: 'Apply changes before saving this search.',
+    scope: 'Search scope',
+    scopes: { all: 'All files', folder: 'This folder', tree: 'Include subfolders' },
+    extension: 'Extension',
+    extensionExample: '.zip or tar.gz',
+    from: 'Modified from',
+    to: 'Modified through',
+    invalidDate: 'Enter a complete, valid date.',
+    dateOrder: 'The end date must be on or after the start date.',
+    invalidExtension:
+      'Use 1–32 characters: letters, numbers, underscores, plus signs or hyphens. Separate parts with a single dot.',
+    modified: (from, to) =>
+      from && to
+        ? from === to
+          ? `Modified on ${from}`
+          : `${from} to ${to}`
+        : from
+          ? `Modified from ${from}`
+          : `Modified ${to.includes(':') ? 'before' : 'through'} ${to}`,
     fileType: 'File type',
     fileSize: 'File size',
     types: {
       all: 'All',
+      folder: 'Folders',
       image: 'Images',
       doc: 'Documents',
+      pdf: 'PDF',
       video: 'Media',
       archive: 'Archives',
       code: 'Code',
     },
-    allSizes: 'Any size',
+    sizes: {
+      all: 'Any size',
+      small: '< 10 MiB',
+      medium: '10 to under 100 MiB',
+      large: '≥ 100 MiB',
+    },
     allNodes: 'All nodes',
     switchPolicy: 'Choose an upload location',
     automatic: 'Automatic',

@@ -88,7 +88,7 @@ export interface AppState extends Appearance {
 
   files: FileItem[];
   filePage: BrowsePage | null;
-  fileScope: 'folder' | 'all' | null;
+  fileScope: 'folder' | 'tree' | 'all' | null;
   fileTarget: { id: string; select: boolean } | null;
   shareCount: number | null;
   trashCount: number | null;
@@ -109,8 +109,12 @@ export interface AppState extends Appearance {
   sortBy: 'name' | 'updatedAt' | 'size';
   sortDir: 'asc' | 'desc';
   search: string;
-  activeTag: string;
-  advType: 'all' | 'image' | 'doc' | 'video' | 'archive' | 'code';
+  activeTag: string | { tag: string };
+  savedBounds: { from?: string; before?: string } | null;
+  advType: 'all' | 'image' | 'doc' | 'video' | 'archive' | 'code' | 'folder' | 'pdf';
+  advExtension: string;
+  advFrom: string;
+  advTo: string;
   advPolicy: 'all' | string;
   advSize: 'all' | 'small' | 'medium' | 'large';
   listCols: { policy: boolean; size: boolean; updated: boolean; hash: boolean; meta: boolean };
@@ -380,8 +384,11 @@ const accountFiles = {
 
 function changeWorkspace(prev: AppState, partial: Partial<AppState>): AppState {
   const next = { ...prev, ...partial };
+  if (next.advFrom !== prev.advFrom || next.advTo !== prev.advTo) {
+    next.savedBounds = partial.savedBounds ?? null;
+  }
   if (partial.currentFolderId !== undefined) {
-    Object.assign(next, emptyFileFilters, { category: partial.category ?? null });
+    Object.assign(next, emptyFileFilters, partial);
     next.fileTarget = partial.inspectedId
       ? { id: partial.inspectedId, select: partial.selectedIds?.has(partial.inspectedId) ?? false }
       : null;

@@ -3,7 +3,13 @@ import { Fragment, useEffect } from 'react';
 import { Icon } from '../ui/Icon';
 import { useApp, type AppState } from '../../lib/store';
 import { messages } from '../../lib/i18n';
-import { getCountLabel, getBreadcrumbPath } from '../../lib/select';
+import {
+  clearedFileFilters,
+  getAdvancedFilters,
+  getBreadcrumbPath,
+  getCountLabel,
+  getFileScope,
+} from '../../lib/select';
 import { isFileSearch } from '../../lib/browse';
 import { useFolderDrop } from '../files/BrowseItems';
 import OfflineTaskDialog from '../../features/OfflineTaskDialog';
@@ -43,8 +49,14 @@ export default function SheetHeader() {
 
   const showSort = ['files', 'images', 'docs', 'media'].includes(state.nav);
   const isFiles = state.nav === 'files';
-  const searching = isFiles && isFileSearch(state) && !state.category;
+  const searching =
+    isFiles && !state.category && (isFileSearch(state) || state.activeTag !== '全部');
+  const scope = getFileScope(state);
+  const filters = showSort ? getAdvancedFilters(state) : [];
   const page = state.filePage;
+  useEffect(() => {
+    if (searching) document.getElementById('tag-filter-bar')?.scrollTo(0, 0);
+  }, [searching]);
   useEffect(() => {
     const bar = document.getElementById('breadcrumb-bar');
     if (bar) bar.scrollLeft = bar.scrollWidth;
@@ -55,6 +67,7 @@ export default function SheetHeader() {
       ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }, [state.nav, state.settingsTab, locale]);
   const path = getBreadcrumbPath(state);
+  const nestedResults = path.length > 2 && path.at(-1)?.id === 'search';
   const countLabel =
     showSort && !page
       ? ''
@@ -71,16 +84,20 @@ export default function SheetHeader() {
     ['文档', topbar.types.doc],
     ['影音', en ? 'Media' : '影音'],
   ]);
-  const dynamicTags = Array.from(
-    new Set([state.activeTag, ...(page?.tags ?? []), ...state.files.flatMap((f) => f.tags)]),
-  )
-    .filter((t) => !builtInTags.has(t))
-    .sort((a, b) => a.localeCompare(b, locale));
-  const quickFilters = [
+  const { activeTag } = state;
+  const selectedTag = typeof activeTag === 'object' ? activeTag.tag : null;
+  const dynamicTags = new Set([...(page?.tags ?? []), ...state.files.flatMap((f) => f.tags)]);
+  if (selectedTag !== null) dynamicTags.delete(selectedTag);
+  const quickFilters: AppState['activeTag'][] = [
+    ...(typeof activeTag === 'object' ? [activeTag] : []),
     '全部',
     '★ 星标',
-    ...(['图片', '文档', '影音'].includes(state.activeTag) ? [state.activeTag] : []),
-    ...dynamicTags,
+    ...(typeof activeTag === 'string' && ['图片', '文档', '影音'].includes(activeTag)
+      ? [activeTag]
+      : []),
+    ...Array.from(dynamicTags)
+      .sort((a, b) => a.localeCompare(b, locale))
+      .map((tag) => ({ tag })),
   ];
 
   const docTabs: Array<{ id: AppState['docFilter']; label: string }> = [
@@ -134,10 +151,15 @@ export default function SheetHeader() {
           >
             {path.map((seg, idx) => {
               const isLast = idx === path.length - 1;
+              const compactRoot = nestedResults && idx === 0;
+              const hideAncestor = nestedResults && idx > 0 && idx < path.length - 2;
               return (
                 <Fragment key={`${seg.id}-${idx}`}>
                   {idx > 0 ? (
-                    <Icon name="chevron-right" className="h-4 w-4 shrink-0 md-text-variant" />
+                    <Icon
+                      name="chevron-right"
+                      className={`h-4 w-4 shrink-0 md-text-variant${hideAncestor ? ' max-sm:hidden' : ''}`}
+                    />
                   ) : null}
                   {isLast ? (
                     <span
@@ -152,7 +174,10 @@ export default function SheetHeader() {
                       data-crumb={seg.id}
                       {...drop(seg.id)}
                       title={seg.name}
-                      className="md-btn-text md-ripple max-w-36 shrink-0 truncate rounded-[9px] px-2 py-2 text-[13px] font-medium"
+                      aria-label={seg.name}
+                      className={`md-btn-text md-ripple max-w-36 truncate rounded-[9px] px-2 py-2 text-[13px] font-medium ${
+                        nestedResults && !compactRoot ? 'min-w-0 sm:shrink-0' : 'shrink-0'
+                      }${hideAncestor ? ' max-sm:hidden' : ''}`}
                       onClick={() =>
                         patch({
                           nav: 'files',
@@ -162,7 +187,14 @@ export default function SheetHeader() {
                         })
                       }
                     >
-                      {seg.name}
+                      {compactRoot ? (
+                        <>
+                          <Icon name="hard-drive" className="h-4 w-4 sm:hidden" />
+                          <span className="hidden sm:inline">{seg.name}</span>
+                        </>
+                      ) : (
+                        seg.name
+                      )}
                     </button>
                   )}
                 </Fragment>
@@ -295,50 +327,54 @@ export default function SheetHeader() {
               state.nav === 'settings' ? 'mp-settings-tabs py-0.5' : 'mp-chip-strip py-0.5'
             }
           >
-            {searching &&
-              (['all', 'folder'] as const).map((scope) => {
-                const active = scope === (state.fileScope ?? 'all');
-                return (
-                  <button
-                    key={scope}
-                    type="button"
-                    data-file-scope={scope}
-                    aria-pressed={active}
-                    className={`md-chip flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[10px] px-3 text-[12px] font-medium${active ? ' active' : ''}`}
-                    onClick={() => set('fileScope', scope)}
-                  >
-                    {scope === 'all'
-                      ? en
-                        ? 'All files'
-                        : '全盘'
-                      : en
-                        ? 'This folder'
-                        : '当前目录'}
-                  </button>
-                );
-              })}
             {searching && (
-              <span
-                className="mx-1 h-4 w-[0.5px] shrink-0 bg-[var(--md-outline-variant)]"
-                aria-hidden="true"
-              />
+              <div
+                role="group"
+                aria-label={topbar.scope}
+                className="md-container mr-1 flex gap-0.5 rounded-[10px] p-0.5"
+              >
+                {(['all', 'folder', 'tree'] as const).map((value) => (
+                  <button
+                    key={value}
+                    type="button"
+                    data-file-scope={value}
+                    aria-pressed={scope === value}
+                    className={`h-8 rounded-lg px-2 text-[12px] font-medium sm:px-3${
+                      scope === value
+                        ? ' bg-[var(--md-secondary-container)] font-semibold text-[var(--md-on-secondary-container)]'
+                        : ' md-text-variant hover:text-[var(--md-on-surface)]'
+                    }`}
+                    onClick={() => set('fileScope', value)}
+                  >
+                    {topbar.scopes[value]}
+                  </button>
+                ))}
+              </div>
             )}
             {state.nav === 'files'
-              ? quickFilters.map((tag) => {
-                  const active = state.activeTag === tag;
+              ? quickFilters.map((item) => {
+                  const custom = typeof item === 'object';
+                  const value = custom ? item.tag : item;
+                  const active = custom ? selectedTag === value : activeTag === value;
                   return (
                     <button
-                      key={tag}
+                      key={custom ? 'tag:' + value : 'quick:' + value}
                       type="button"
-                      data-tag-filter={tag}
+                      data-tag-filter={value}
+                      data-custom-tag={custom || undefined}
+                      aria-label={custom ? (en ? 'Tag: ' : '标签：') + value : undefined}
                       aria-pressed={active}
                       className={`md-chip md-ripple flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[10px] px-3 text-[12px] font-medium${
                         active ? ' active' : ''
                       }`}
-                      onClick={() => set('activeTag', tag)}
+                      onClick={() => set('activeTag', item)}
                     >
-                      {active ? <Icon name="check" className="h-3.5 w-3.5" /> : null}
-                      {builtInTags.get(tag) ?? tag}
+                      {custom ? (
+                        <Icon name="tag" className="h-3.5 w-3.5" />
+                      ) : active ? (
+                        <Icon name="check" className="h-3.5 w-3.5" />
+                      ) : null}
+                      {custom ? value : builtInTags.get(value)}
                     </button>
                   );
                 })
@@ -355,7 +391,7 @@ export default function SheetHeader() {
                       className={`md-chip md-ripple flex h-8 items-center gap-1.5 rounded-lg px-3 text-[12px] font-medium${
                         active ? ' active' : ''
                       }`}
-                      onClick={() => set('docFilter', t.id)}
+                      onClick={() => patch({ docFilter: t.id, advType: 'all' })}
                     >
                       {active ? <Icon name="check" className="h-3.5 w-3.5" /> : null}
                       {t.label}
@@ -408,6 +444,39 @@ export default function SheetHeader() {
               : null}
           </div>
         ) : null}
+        {filters.length > 0 && (
+          <div
+            id="active-file-filters"
+            role="group"
+            aria-label={topbar.filters}
+            className="mp-scroll flex max-h-[min(30dvh,8rem)] min-w-0 flex-wrap items-center gap-1.5 overflow-y-auto py-0.5"
+          >
+            {filters.map(({ key, label, clear }) => (
+              <button
+                key={key}
+                type="button"
+                data-clear-filter={key}
+                title={topbar.removeFilter(label)}
+                aria-label={topbar.removeFilter(label)}
+                className="md-chip active flex min-h-8 max-w-full items-center gap-2 px-2.5 py-1 text-left text-[12px]"
+                onClick={() => patch(clear)}
+              >
+                <span className={key === 'modified' ? 'text-balance' : 'truncate'}>{label}</span>
+                <Icon name="x" className="h-3.5 w-3.5 shrink-0" />
+              </button>
+            ))}
+            {state.files.length > 0 && (
+              <button
+                type="button"
+                id="clear-file-filters"
+                className="md-btn-text h-8 shrink-0 rounded-lg px-2 text-[12px] font-semibold"
+                onClick={() => patch(clearedFileFilters(state))}
+              >
+                {topbar.clearFilters}
+              </button>
+            )}
+          </div>
+        )}
         {showSort && state.files.length > 0 && state.filesError && (
           <div
             role="alert"

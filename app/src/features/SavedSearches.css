@@ -1,0 +1,70 @@
+.saved-searches {
+  overflow-wrap: anywhere;
+}
+
+.saved-searches button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 36px;
+  border-radius: var(--md-radius-ctrl-sm);
+}
+
+.saved-searches button:focus-visible {
+  outline-offset: -2px;
+}
+
+.saved-searches button:disabled:not([data-search-action]) {
+  opacity: 0.5;
+}
+
+.saved-searches .mp-input {
+  font-size: 13px;
+}
+
+.saved-searches ul {
+  max-height: min(220px, 36dvh);
+}
+
+.saved-searches li button {
+  min-width: 36px;
+  color: var(--md-on-surface-variant);
+}
+
+.saved-searches [data-search-action='apply'] {
+  display: block;
+  padding: 6px;
+  color: var(--md-on-surface);
+}
+
+@media (hover: hover) {
+  .saved-searches > div:first-child button:enabled:hover {
+    color: var(--md-primary);
+    text-decoration: underline;
+  }
+
+  .saved-searches li button:enabled:hover {
+    background: var(--md-surface-container-high);
+    color: var(--md-primary);
+  }
+
+  .saved-searches li button[data-search-action='delete']:hover {
+    background: var(--rx-red-3);
+    color: var(--rx-red-11);
+  }
+}
+
+@media (pointer: coarse) {
+  .saved-searches .mp-input {
+    font-size: 16px;
+  }
+
+  .saved-searches button {
+    min-height: 42px;
+  }
+
+  .saved-searches li button {
+    min-width: 42px;
+  }
+}

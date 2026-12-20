@@ -330,6 +330,13 @@ export interface FileBatchResult {
   }>;
 }
 
+export interface SavedSearch {
+  id: string;
+  name: string;
+  filters: Record<string, string>;
+  unavailable: boolean;
+}
+
 export interface NodeDTO {
   id: string;
   parent_id: string;
@@ -896,6 +903,7 @@ const patch = <T>(path: string, body: unknown) => requestData<T>(path, { method:
 const billingBase = '/api/v1/billing';
 const adminBilling = adminBase + '/billing';
 const dav = '/api/v1/webdav/accounts';
+const savedSearches = '/api/v1/saved-searches';
 const directPath = (id: string) => '/api/v1/files/' + encodeURIComponent(id) + '/direct-links';
 function products<T extends Product>(kind: 'plans' | 'packs') {
   const path = adminBilling + '/' + kind;
@@ -1017,6 +1025,15 @@ export const api = {
         method: 'POST',
       });
     },
+  },
+
+  savedSearches: {
+    list: (signal?: AbortSignal) => requestData<SavedSearch[]>(savedSearches, { signal }),
+    create: (name: string, filters: SavedSearch['filters']) =>
+      post<SavedSearch>(savedSearches, { name, filters }),
+    rename: (id: string, name: string) =>
+      patch<SavedSearch>(savedSearches + '/' + encodeURIComponent(id), { name }),
+    delete: (id: string) => remove(savedSearches + '/' + encodeURIComponent(id)),
   },
 
   files: {

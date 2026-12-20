@@ -9,10 +9,10 @@ import { formatBytes } from '../../lib/format';
 import { BrowseName, FileLocation, usePageSelection } from '../../components/files/BrowseItems';
 import { useApp } from '../../lib/store';
 import type { FileItem } from '../../lib/types';
-import { triggerFilePicker } from '../../features/upload';
+import EmptyFileList from '../../components/files/EmptyFileList';
 
 export default function MediaPage() {
-  const { state, patch, openModal, refreshFiles } = useApp();
+  const { state, openModal, refreshFiles } = useApp();
   const selection = usePageSelection();
   const openFileMenu = useFileContextMenu();
   const openPreview = (file: FileItem) => openModal(<PreviewDialog file={file} />);
@@ -21,13 +21,6 @@ export default function MediaPage() {
     state.animateEntrance && !state.filePage?.next_cursor && !state.filePage?.prev_cursor
       ? 'md-stagger'
       : '';
-
-  const hasFilter =
-    state.search.trim() !== '' ||
-    state.mediaFilter !== 'all' ||
-    state.advType !== 'all' ||
-    state.advPolicy !== 'all' ||
-    state.advSize !== 'all';
 
   const openMoreMenu = (e: ReactMouseEvent, file: FileItem) => {
     e.stopPropagation();
@@ -56,44 +49,7 @@ export default function MediaPage() {
     );
   }
 
-  if (media.length === 0) {
-    return (
-      <div className="flex flex-col items-center justify-center py-24 text-center">
-        <div className="md-container mb-4 flex h-16 w-16 items-center justify-center rounded-3xl md-text-variant">
-          <Icon name={hasFilter ? 'search' : 'film'} className="h-8 w-8" />
-        </div>
-        <p className="text-base font-semibold md-text">
-          {hasFilter ? '没有匹配的文件' : '还没有影音'}
-        </p>
-        {hasFilter ? (
-          <button
-            type="button"
-            id="reset-filter-btn"
-            onClick={() =>
-              patch({
-                search: '',
-                mediaFilter: 'all',
-                advType: 'all',
-                advPolicy: 'all',
-                advSize: 'all',
-              })
-            }
-            className="md-btn-tonal md-ripple mt-5 rounded-[10px] px-4 py-2 text-[12px] font-semibold"
-          >
-            清除筛选
-          </button>
-        ) : (
-          <button
-            type="button"
-            onClick={() => triggerFilePicker()}
-            className="md-btn-filled md-ripple mt-5 rounded-[10px] px-4 py-2 text-[12px] font-semibold"
-          >
-            上传文件
-          </button>
-        )}
-      </div>
-    );
-  }
+  if (media.length === 0) return <EmptyFileList />;
 
   return (
     <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">

@@ -3,13 +3,56 @@
 }
 
 #search-filter-menu {
+  scroll-padding-block: 56px 12px;
   transition: none;
 }
 
 #search-filter-menu .md-chip {
   min-height: 36px;
-  padding-inline: 4px;
+  padding: 6px 4px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 500;
   line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+#adv-fields input {
+  padding-inline: 8px;
+  font-size: 13px;
+}
+
+#adv-fields input:disabled {
+  opacity: 0.5;
+}
+
+#adv-fields input[aria-invalid='true'] {
+  border-color: var(--rx-red-11);
+}
+
+.dark #adv-fields input[type='date'] {
+  color-scheme: dark;
+}
+
+@media (max-width: 359px) {
+  #search-filter-menu {
+    padding-inline: 10px;
+  }
+
+  #adv-fields input[type='date'] {
+    padding-inline: 4px;
+    font-size: 12px;
+  }
+}
+
+@media (pointer: coarse) {
+  #search-filter-menu .md-chip {
+    min-height: 42px;
+  }
+
+  #adv-fields input:not([type='date']) {
+    font-size: 16px;
+  }
 }
 
 #policy-dropdown-menu {

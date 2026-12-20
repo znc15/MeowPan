@@ -26,7 +26,7 @@ import {
   ShareDialog,
   useFileContextMenu,
 } from '../../components/files/FileDialogs';
-import { triggerFilePicker } from '../../features/upload';
+import EmptyFileList from '../../components/files/EmptyFileList';
 import './files-workspace.css';
 
 type CustomStyle = CSSProperties & { '--i'?: number };
@@ -53,13 +53,6 @@ export default function FilesWorkspace() {
     state.animateEntrance && !state.filePage?.next_cursor && !state.filePage?.prev_cursor
       ? 'md-stagger'
       : '';
-
-  const hasFilter =
-    state.search.trim() !== '' ||
-    state.activeTag !== '全部' ||
-    state.advType !== 'all' ||
-    state.advPolicy !== 'all' ||
-    state.advSize !== 'all';
 
   const goIntoFolder = (folderId: string) => {
     patch({
@@ -138,16 +131,6 @@ export default function FilesWorkspace() {
     if (state.selectedIds.size > 0) set('selectedIds', new Set<string>());
   };
 
-  const clearFilters = () => {
-    patch({
-      search: '',
-      activeTag: '全部',
-      advType: 'all',
-      advPolicy: 'all',
-      advSize: 'all',
-    });
-  };
-
   if (state.loadingFiles && state.files.length === 0) {
     return <Spinner />;
   }
@@ -188,65 +171,7 @@ export default function FilesWorkspace() {
     );
   }
 
-  if (files.length === 0 && state.category && !hasFilter) {
-    return (
-      <div className="grid justify-items-center gap-3 py-24 text-center">
-        <Icon name="tags" className="h-9 w-9 md-text-variant" />
-        <p className="text-[15px] font-semibold md-text">
-          {en ? 'This category is empty' : '这个分类还没有文件'}
-        </p>
-        <p className="text-[13px] md-text-variant">
-          {en
-            ? 'Add existing items or upload files here.'
-            : '从网盘添加已有文件，或直接上传到此分类。'}
-        </p>
-        <button type="button" className="mp-tonal" onClick={() => triggerFilePicker()}>
-          {en ? 'Upload files' : '上传文件'}
-        </button>
-      </div>
-    );
-  }
-  if (files.length === 0) {
-    return (
-      <div
-        className="flex flex-col items-center justify-center py-24 text-center"
-        onClick={handleWorkspaceClick}
-      >
-        <div className="md-container mb-4 flex h-16 w-16 items-center justify-center rounded-3xl md-text-variant">
-          <Icon name={hasFilter ? 'search' : 'folder-open'} className="h-8 w-8" />
-        </div>
-        <p className="text-base font-semibold md-text">
-          {hasFilter
-            ? en
-              ? 'No matching files'
-              : '没有匹配的文件'
-            : en
-              ? 'No files yet'
-              : '还没有文件'}
-        </p>
-        {hasFilter ? (
-          <button
-            type="button"
-            id="reset-filter-btn"
-            onClick={clearFilters}
-            className="md-btn-tonal md-ripple mt-5 rounded-[10px] px-4 py-2 text-[12px] font-semibold"
-          >
-            {en ? 'Clear filters' : '清除筛选'}
-          </button>
-        ) : (
-          <button
-            type="button"
-            id="upload-empty-btn"
-            onClick={() => triggerFilePicker()}
-            className="md-btn-filled md-ripple mt-5 flex items-center gap-1.5 rounded-[10px] px-4 py-2 text-[12px] font-semibold"
-          >
-            <Icon name="upload" className="h-3.5 w-3.5" />
-            <span>{en ? 'Upload files' : '上传文件'}</span>
-          </button>
-        )}
-      </div>
-    );
-  }
+  if (files.length === 0) return <EmptyFileList onClick={handleWorkspaceClick} />;
 
   if (state.viewMode === 'grid') {
     const folders = files.filter((f) => f.type === 'folder');

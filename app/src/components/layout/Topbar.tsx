@@ -1,8 +1,11 @@
 import ThemeButton from '../ui/ThemeButton';
 import Notifications from '../../features/Notifications';
+import { SavedSearches } from '../../features/SavedSearches';
 import { useEffect, useRef } from 'react';
 import { Icon } from '../ui/Icon';
 import { useApp, type AppState } from '../../lib/store';
+import { getAdvancedFilters } from '../../lib/select';
+import FileFilterPanel from './FileFilterPanel';
 import { MobileCreatePanel } from '../../features/FileCreateDialogs';
 import { usePolicyHint } from '../../features/policyApi';
 import { messages } from '../../lib/i18n';
@@ -23,20 +26,12 @@ const SEED_OPTIONS: Array<{ value: AppState['seed']; bgClass: string }> = [
 
 const SHAPE_OPTIONS = ['crisp', 'standard', 'expressive'] as const;
 const DENSITY_OPTIONS = ['comfortable', 'compact'] as const;
-const ADV_TYPES = ['all', 'image', 'doc', 'video', 'archive', 'code'] as const;
-const ADV_SIZES = ['all', 'small', 'medium', 'large'] as const;
 
 export default function Topbar() {
   const { state, set, patch, toast, openOverlay, goNav, openModal, logout } = useApp();
   const { locale } = state;
-  const { topbar: bar, appearance, tabs, nav } = messages[locale];
+  const { topbar: bar, appearance, nav } = messages[locale];
   const en = locale === 'en-US';
-  const sizes: Record<AppState['advSize'], string> = {
-    all: bar.allSizes,
-    small: '< 10 MiB',
-    medium: en ? '10 to under 100 MiB' : '10 至不足 100 MiB',
-    large: '≥ 100 MiB',
-  };
 
   useEffect(() => {
     const close = () => {
@@ -71,16 +66,18 @@ export default function Topbar() {
   const filterOpen = state.activePopover === 'search-filter';
   const fileView = ['files', 'images', 'docs', 'media'].includes(state.nav);
   const commandLabel = en ? 'Search files, pages or actions' : '搜索文件、页面或操作';
-  const filters = [
-    state.advType !== 'all' && bar.types[state.advType],
-    state.advPolicy !== 'all' &&
-      (state.policies.find((p) => p.value === state.advPolicy)?.label || state.advPolicy),
-    state.advSize !== 'all' && sizes[state.advSize],
-  ].filter(Boolean);
-  const filterLabel = [bar.filters, ...filters].join(' / ');
+  const filters = getAdvancedFilters(state);
+  const filterLabel = [bar.filters, ...filters.map((filter) => filter.label)].join(' / ');
   const clearLabel = state.search ? (en ? 'Clear search' : '清除搜索') : bar.reset;
   const resetFilters = () => {
-    patch({ advType: 'all', advPolicy: 'all', advSize: 'all' });
+    patch({
+      advType: 'all',
+      advPolicy: 'all',
+      advSize: 'all',
+      advFrom: '',
+      advTo: '',
+      advExtension: '',
+    });
     toast(bar.resetDone);
   };
   const uploadFolder = state.nav === 'files' ? state.currentFolderId : 'root';
@@ -130,7 +127,7 @@ export default function Topbar() {
         <button
           id="mobile-new-btn"
           type="button"
-          className="md-btn-filled md-ripple flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-[11px] md:group-has-[input:focus]/workspace-header:hidden lg:hidden"
+          className="md-btn-filled md-ripple flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-[11px] md:group-has-[#search-input:focus]/workspace-header:hidden lg:hidden"
           aria-label={bar.create}
           title={bar.create}
           onClick={() => openModal(<MobileCreatePanel />)}
@@ -139,7 +136,7 @@ export default function Topbar() {
         </button>
 
         <div
-          className="relative min-w-0 flex-1 md:max-w-xl md:max-xl:has-[input:focus]:max-w-none"
+          className="relative min-w-0 flex-1 md:max-w-xl md:max-xl:has-[#search-input:focus]:max-w-none"
           onBlur={(e) => {
             if (filterOpen && e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) {
               set('activePopover', null);
@@ -249,130 +246,35 @@ export default function Topbar() {
                   </span>
                 </button>
               </div>
-              <div
-                ref={filterMenu}
-                id="search-filter-menu"
-                role="group"
-                aria-label={bar.filters}
-                inert={!filterOpen}
-                className={`md-dropdown-menu fixed inset-x-3 top-14 max-h-[calc(100dvh-72px)] overflow-y-auto overscroll-contain sm:absolute sm:left-0 sm:right-auto sm:top-12 z-50 sm:w-80 rounded-[16px] p-4${filterOpen ? ' open' : ''}`}
-                onClick={(e) => e.stopPropagation()}
-              >
-                <div className="mb-3 flex items-center justify-between">
-                  <span className="text-[13px] font-semibold md-text">{bar.filters}</span>
-                  <button
-                    id="reset-adv-filter-btn"
-                    type="button"
-                    className="text-[12px] font-semibold enabled:hover:underline disabled:opacity-50"
-                    style={{ color: 'var(--md-primary)' }}
-                    disabled={!filters.length}
-                    onClick={() => {
-                      resetFilters();
+              {filterOpen && (
+                <div
+                  ref={filterMenu}
+                  id="search-filter-menu"
+                  role="group"
+                  aria-label={bar.filters}
+                  className="md-dropdown-menu open mp-scroll fixed inset-x-3 top-14 z-50 max-h-[calc(100dvh-72px)] overflow-y-auto overscroll-contain rounded-[16px] px-4 pb-4 sm:absolute sm:left-0 sm:right-auto sm:top-12 sm:w-96"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <FileFilterPanel
+                    active={filters.length > 0}
+                    onReset={resetFilters}
+                    onClose={() => {
+                      set('activePopover', null);
                       filterButton.current?.focus();
                     }}
                   >
-                    {bar.reset}
-                  </button>
+                    {state.nav === 'files' && (
+                      <SavedSearches onClose={() => set('activePopover', null)} />
+                    )}
+                  </FileFilterPanel>
                 </div>
-                <div className="mb-3">
-                  <div className="mb-1.5 text-[12px] font-medium md-text-variant">
-                    {bar.fileType}
-                  </div>
-                  <div
-                    className="grid grid-cols-3 gap-1.5"
-                    id="adv-type-group"
-                    role="group"
-                    aria-label={bar.fileType}
-                  >
-                    {ADV_TYPES.map((type) => (
-                      <button
-                        key={type}
-                        type="button"
-                        data-adv-type={type}
-                        aria-pressed={state.advType === type}
-                        className={`md-chip rounded-[8px] py-1.5 text-[12px] font-medium${
-                          state.advType === type ? ' active' : ''
-                        }`}
-                        onClick={() => set('advType', state.advType === type ? 'all' : type)}
-                      >
-                        {bar.types[type]}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div className="mb-3">
-                  <div className="mb-1.5 text-[12px] font-medium md-text-variant">
-                    {tabs.policies}
-                  </div>
-                  <div
-                    className="grid grid-cols-2 gap-1.5"
-                    id="adv-policy-group"
-                    role="group"
-                    aria-label={tabs.policies}
-                  >
-                    <button
-                      type="button"
-                      data-adv-policy="all"
-                      aria-pressed={state.advPolicy === 'all'}
-                      className={`md-chip truncate rounded-[8px] px-1 py-1.5 text-[12px] font-medium${
-                        state.advPolicy === 'all' ? ' active' : ''
-                      }`}
-                      onClick={() => set('advPolicy', 'all')}
-                    >
-                      {bar.allNodes}
-                    </button>
-                    {state.policies.map((p) => (
-                      <button
-                        key={p.id || p.value}
-                        type="button"
-                        data-adv-policy={p.value}
-                        aria-pressed={state.advPolicy === p.value}
-                        title={p.label || p.value}
-                        className={`md-chip truncate rounded-[8px] px-1 py-1.5 text-[12px] font-medium${
-                          state.advPolicy === p.value ? ' active' : ''
-                        }`}
-                        onClick={() =>
-                          set('advPolicy', state.advPolicy === p.value ? 'all' : p.value)
-                        }
-                      >
-                        {p.label || p.value}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div>
-                  <div className="mb-1.5 text-[12px] font-medium md-text-variant">
-                    {bar.fileSize}
-                  </div>
-                  <div
-                    className="grid grid-cols-2 gap-1.5"
-                    id="adv-size-group"
-                    role="group"
-                    aria-label={bar.fileSize}
-                  >
-                    {ADV_SIZES.map((size) => (
-                      <button
-                        key={size}
-                        type="button"
-                        data-adv-size={size}
-                        aria-pressed={state.advSize === size}
-                        className={`md-chip rounded-[8px] py-1.5 text-[12px] font-medium${
-                          state.advSize === size ? ' active' : ''
-                        }`}
-                        onClick={() => set('advSize', state.advSize === size ? 'all' : size)}
-                      >
-                        {sizes[size]}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
+              )}
             </>
           )}
         </div>
       </div>
 
-      <div className="flex min-w-0 items-center gap-1 md:max-xl:group-has-[input:focus]/workspace-header:hidden xl:gap-2 [&>*:not(:first-child)]:shrink-0">
+      <div className="flex min-w-0 items-center gap-1 md:max-xl:group-has-[#search-input:focus]/workspace-header:hidden xl:gap-2 [&>*:not(:first-child)]:shrink-0">
         <div
           className="relative mr-auto min-w-0 md:max-w-[172px] xl:max-w-[208px]"
           onKeyDown={(e) => {
