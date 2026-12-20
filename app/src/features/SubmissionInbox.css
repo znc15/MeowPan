@@ -1,0 +1,125 @@
+#submission-inbox {
+  container-type: inline-size;
+  gap: 10px;
+}
+.submission-search,
+.submission-actions,
+.submission-selection,
+.submission-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.submission-search {
+  flex-wrap: wrap;
+}
+#submission-clear-share {
+  max-width: 38%;
+}
+.submission-selection,
+.submission-row {
+  justify-content: space-between;
+  border-bottom: 0.5px solid var(--md-outline-variant);
+  padding: 10px 8px;
+}
+.submission-selection {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  flex-wrap: wrap;
+  background: var(--md-surface-sheet);
+  padding-block: 4px;
+}
+#submission-inbox input[type='checkbox'] {
+  flex: none;
+  width: 17px;
+  height: 17px;
+  cursor: pointer;
+  accent-color: var(--md-primary);
+}
+.submission-row:has(:checked) {
+  background: var(--md-surface-container-low);
+}
+.submission-details {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  gap: 4px 10px;
+}
+.submission-name {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 10px;
+  grid-column: 1 / -1;
+}
+.submission-submitter {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  max-width: 40%;
+  font-size: 12px;
+  color: var(--md-on-surface-variant);
+}
+.submission-actions {
+  flex: none;
+  gap: 4px;
+}
+.submission-actions [aria-label] {
+  width: 38px;
+  color: var(--md-on-surface-variant);
+}
+#submission-inbox dialog::backdrop {
+  background: color-mix(in srgb, var(--md-on-surface) 35%, transparent);
+}
+.dark #submission-inbox dialog::backdrop {
+  background: color-mix(in srgb, var(--md-surface) 70%, transparent);
+}
+@container (width >= 780px) {
+  .submission-row label,
+  .submission-details {
+    flex: 1;
+  }
+  .submission-details {
+    grid-template-columns: minmax(0, 1fr) 212px;
+    align-items: center;
+  }
+  .submission-name {
+    grid-column: 1;
+  }
+  .submission-details small:last-of-type {
+    grid-area: 1 / 2 / 3;
+    justify-content: space-between;
+    margin-right: 12px;
+  }
+}
+@container (width < 590px) {
+  #submission-refresh span {
+    display: none;
+  }
+  #submission-clear-share {
+    order: 1;
+    max-width: 100%;
+  }
+  .submission-search > div {
+    flex-basis: calc(100% - 48px);
+  }
+  .submission-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    padding: 12px 4px 8px;
+    gap: 6px;
+  }
+  .submission-actions {
+    justify-content: flex-end;
+    gap: 8px;
+  }
+  .submission-selection {
+    padding-inline: 4px;
+    gap: 4px;
+  }
+  .submission-selection button {
+    padding-inline: 10px;
+  }
+}

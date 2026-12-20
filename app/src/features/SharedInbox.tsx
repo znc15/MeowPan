@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react';
+import { lazy, useEffect, useState } from 'react';
 import { File, Folder, Pin, RefreshCw } from 'lucide-react';
-import { Notice, Readout } from '../components/ui/Common';
+import { Readout } from '../components/ui/Common';
 import Pagination, { usePagination } from '../components/ui/Pagination';
-import { apiUrl, requestData, requestRaw } from '../lib/api';
-import { useAction, useResource, bytes, money, when } from '../lib/resources';
+import { requestData } from '../lib/api';
+import { useResource, money } from '../lib/resources';
 import { useApp } from '../lib/store';
 import ShareExpiry from './ShareExpiry';
 
@@ -19,16 +19,7 @@ type Entry = {
   expires_at: string | null;
   has_password: boolean;
 };
-type Submission = {
-  id: string;
-  display_name: string;
-  parent_name: string;
-  size_bytes: string;
-  created_at: string;
-};
-const base = '/api/v1/share-submissions';
 const incoming = () => requestData<Entry[]>('/api/v1/shares/incoming');
-const submissions = () => requestData<Submission[]>(base);
 
 function useOpenEntry() {
   const { patch, navigatePath, openOverlay } = useApp();
@@ -138,103 +129,4 @@ export function SharedInbox() {
   );
 }
 
-export function SubmissionInbox() {
-  const en = useApp().state.locale === 'en-US';
-  const { source, list } = useInbox(submissions);
-  const a = useAction();
-  const [reject, setReject] = useState('');
-  function decide(id: string, approve: boolean) {
-    void a.run(
-      () =>
-        requestRaw<void>(base + '/' + encodeURIComponent(id), {
-          method: 'POST',
-          body: { approve },
-        }),
-      approve
-        ? en
-          ? 'Submission accepted'
-          : '已接收到目录'
-        : en
-          ? 'Submission rejected'
-          : '已拒绝投稿',
-      source.reload,
-    );
-  }
-  return (
-    <div className="mp-stack">
-      <div className="mp-split">
-        <span className="mp-sub">
-          {source.data && (en ? `${list.total} pending` : `待审核 ${list.total} 项`)}
-        </span>
-        <button type="button" className="mp-text" disabled={a.busy} onClick={source.reload}>
-          <RefreshCw size={16} />
-          {en ? 'Refresh' : '刷新'}
-        </button>
-      </div>
-      <Notice error={a.error} />
-      <Readout source={source}>
-        {(items) =>
-          items.length === 0 ? (
-            <div className="mp-empty">{en ? 'No pending submissions' : '暂无待审核的投稿'}</div>
-          ) : (
-            list.items.map((v) => (
-              <div key={v.id} className="mp-split mp-line">
-                <div className="min-w-0">
-                  <h3 className="truncate">{v.display_name}</h3>
-                  <small>
-                    {bytes(v.size_bytes)} /{' '}
-                    {v.parent_name || (en ? 'Folder deleted' : '目标目录已删除')} /{' '}
-                    {when(v.created_at)}
-                  </small>
-                </div>
-                <div className="mp-row">
-                  {reject === v.id ? (
-                    <>
-                      <button className="mp-text" onClick={() => setReject('')}>
-                        {en ? 'Cancel' : '取消'}
-                      </button>
-                      <button
-                        className="mp-danger"
-                        disabled={a.busy}
-                        onClick={() => decide(v.id, false)}
-                      >
-                        {en ? 'Reject and delete' : '确认拒绝并删除'}
-                      </button>
-                    </>
-                  ) : (
-                    <>
-                      <a className="mp-text" href={apiUrl(base + '/' + encodeURIComponent(v.id))}>
-                        {en ? 'Download' : '下载检查'}
-                      </a>
-                      <button className="mp-text" onClick={() => setReject(v.id)}>
-                        {en ? 'Reject' : '拒绝'}
-                      </button>
-                      <button
-                        className="mp-tonal"
-                        disabled={a.busy || !v.parent_name}
-                        onClick={() => decide(v.id, true)}
-                      >
-                        {en ? 'Accept' : '接收'}
-                      </button>
-                    </>
-                  )}
-                </div>
-              </div>
-            ))
-          )
-        }
-      </Readout>
-      {source.data && (
-        <Pagination
-          page={list.page}
-          pages={list.pages}
-          disabled={a.busy}
-          onChange={(page) => {
-            setReject('');
-            list.setPage(page);
-          }}
-        />
-      )}
-    </div>
-  );
-}
+export const SubmissionInbox = lazy(() => import('./SubmissionInbox'));

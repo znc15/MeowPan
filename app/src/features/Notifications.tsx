@@ -33,6 +33,7 @@ interface Summary {
 }
 interface Item {
   report_id?: string;
+  share_id?: string;
   id: string;
   type: string;
   title: string;
@@ -42,6 +43,7 @@ interface Item {
 }
 
 const titles: Record<string, string> = {
+  'share.submitted': 'New submission',
   'report.reviewed': 'Report decision',
   'appeal.reviewed': 'Appeal decision',
   'file.uploaded': 'Upload complete',
@@ -381,13 +383,15 @@ function InboxList({
           const failed = item.type.endsWith('.failed');
           const Icon = failed
             ? CircleAlert
-            : item.type === 'file.uploaded'
-              ? Upload
-              : item.type === 'offline.succeeded'
-                ? Download
-                : item.type === 'membership.expiring'
-                  ? Clock
-                  : ShieldCheck;
+            : item.type === 'share.submitted'
+              ? Inbox
+              : item.type === 'file.uploaded'
+                ? Upload
+                : item.type === 'offline.succeeded'
+                  ? Download
+                  : item.type === 'membership.expiring'
+                    ? Clock
+                    : ShieldCheck;
           const title = en ? (titles[item.type] ?? item.title) : item.title;
           const detail = item.report_id
             ? reportResults[item.detail]
@@ -413,19 +417,31 @@ function InboxList({
                 <time className="mp-sub" dateTime={item.occurred_at}>
                   {formatDateTime(locale, item.occurred_at)}
                 </time>
-                {item.report_id && (
+                {(item.report_id || item.share_id) && (
                   <button
                     type="button"
+                    data-submission-alert={item.share_id}
                     className="mt-1 block py-1 font-semibold text-[var(--md-primary)]"
                     disabled={busy}
                     onClick={() => {
                       if (!item.read_at) void read(item.id);
                       close();
                       goNav('shares');
-                      patch({ shareTab: 'appeals', appealReportId: item.report_id });
+                      if (item.share_id) {
+                        patch({
+                          shareTab: 'pending',
+                          submissionShare: { id: item.share_id, name: item.detail },
+                        });
+                      } else patch({ shareTab: 'appeals', appealReportId: item.report_id });
                     }}
                   >
-                    {en ? 'View decision' : '查看处理记录'}
+                    {item.share_id
+                      ? en
+                        ? 'View submissions'
+                        : '查看投稿'
+                      : en
+                        ? 'View decision'
+                        : '查看处理记录'}
                   </button>
                 )}
               </div>
