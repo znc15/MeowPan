@@ -130,6 +130,18 @@ func (s *Service) browseLower(term string) string {
 func (s *Service) browseFilters(q url.Values, search, tag, typ, media string) ([]string, []any, *domain.APIError) {
 	var where []string
 	var args []any
+	switch q.Get("preview_only") {
+	case "", "false":
+	case "true":
+		// Match FilePreview's navigable formats before counting and paging.
+		where = append(where, `n.kind='file' AND (n.file_type IN ('image','video','pdf','code') OR
+		 (n.file_type='doc' AND (n.mime_type LIKE 'text/%' OR n.mime_type='application/json'
+		  OR LOWER(n.display_name) LIKE '%.txt' OR LOWER(n.display_name) LIKE '%.csv' OR LOWER(n.display_name) LIKE '%.log' OR LOWER(n.display_name) LIKE '%.ini' OR LOWER(n.display_name) LIKE '%.rst'
+		  OR LOWER(n.display_name) LIKE '%.json' OR LOWER(n.display_name) LIKE '%.conf'
+		  OR LOWER(n.display_name) LIKE '%.md' OR LOWER(n.display_name) LIKE '%.markdown')))`)
+	default:
+		return nil, nil, errInvalid("preview_only 参数无效")
+	}
 	ext, from, before, ae := searchBounds(q)
 	if ae != nil {
 		return nil, nil, ae

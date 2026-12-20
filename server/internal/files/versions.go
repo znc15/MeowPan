@@ -18,6 +18,7 @@ import (
 func (s *Service) registerVersionRoutes(mux *http.ServeMux) {
 	auth, csrf := s.authSvc.RequireAuth, s.authSvc.RequireCSRF
 	mux.Handle("GET /api/v1/auth/me/version-usage", auth(httpwrap.Endpoint(200, s.versionUsage)))
+	mux.Handle("GET /api/v1/auth/me/space-report", auth(httpwrap.Endpoint(200, s.spaceReport)))
 	mux.Handle("GET /api/v1/files/{id}/version-policy", auth(httpwrap.Endpoint(200, s.versionPolicy)))
 	mux.Handle("PUT /api/v1/files/{id}/version-policy", auth(csrf(httpwrap.Endpoint(200, s.updateVersionPolicy))))
 	mux.Handle("GET /api/v1/files/{id}/versions/{version_id}/download", auth(http.HandlerFunc(s.downloadVersion)))

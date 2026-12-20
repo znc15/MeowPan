@@ -270,7 +270,7 @@ func (s *Service) dav(w http.ResponseWriter, r *http.Request) {
 	case "UNLOCK":
 		s.davUnlock(w, r, uid, account, id)
 	case "GET", "HEAD":
-		s.handleDownloadFile(w, r)
+		s.serveDownload(w, r, true)
 	case "DELETE":
 		s.handleDeleteFile(w, r)
 	case "PUT", "MKCOL":

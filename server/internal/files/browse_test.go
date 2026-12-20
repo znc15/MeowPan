@@ -249,3 +249,30 @@ func TestBrowseMediaAndSize(t *testing.T) {
 		}
 	}
 }
+
+func TestBrowsePreviewOnly(t *testing.T) {
+	h := newFilesHarness(t)
+	dir := h.createFolder("usr-a", "root", "docs")
+	h.createFolder("usr-a", dir.ID, "not-a-file.txt")
+	for _, v := range []struct{ name, kind string }{
+		{"a.md", "doc"}, {"b.zip", "archive"}, {"c.MARKDOWN", "doc"}, {"d.docx", "doc"}, {"e.json", "code"}, {"f.mp4", "video"}, {"g.jpg", "image"}, {"h.pdf", "pdf"},
+	} {
+		if _, err := h.db.Exec(t.Context(), `INSERT INTO nodes(id,space_id,owner_id,parent_id,display_name,normalized_name,kind,file_type,policy_id,created_at,updated_at)
+ VALUES(?,'personal','usr-a',?,?,?,'file',?,'pol-local',?,?)`, v.name, dir.ID, v.name, v.name, v.kind, domain.NowUTC(), domain.NowUTC()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := "parent_id=" + dir.ID + "&limit=2&sort_by=name&sort_dir=asc"
+	page := browseAsOwner(t, h, base+"&preview_only=true&locate_id=e.json")
+	if *page.Page.Total != 6 || page.Page.Offset != 2 || len(page.Data) != 2 || page.Data[0].ID != "e.json" || page.Data[1].ID != "f.mp4" || page.Page.NextCursor == nil {
+		t.Fatal(page)
+	}
+	r := h.do("GET", "/api/v1/browse?"+base+"&cursor="+url.QueryEscape(*page.Page.NextCursor), "usr-a", "")
+	if r.Status != 400 {
+		t.Fatalf("cursor changed scope: %d", r.Status)
+	}
+	images := browseAsOwner(t, h, base+"&preview_only=true&category=images")
+	if *images.Page.Total != 1 || images.Data[0].ID != "g.jpg" {
+		t.Fatal(images)
+	}
+}

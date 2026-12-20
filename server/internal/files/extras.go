@@ -24,6 +24,7 @@ func (s *Service) registerExtras(mux *http.ServeMux) {
 	secure := func(f http.HandlerFunc) http.Handler { return s.authSvc.RequireAuth(s.authSvc.RequireCSRF(f)) }
 	mux.Handle("POST /api/v1/files/archive", secure(s.archive))
 	mux.Handle("PUT /api/v1/files/{id}/content", secure(httpwrap.Endpoint(200, s.saveContent)))
+	mux.Handle("GET /api/v1/direct-links", secure(httpwrap.Endpoint(200, s.listDirectLinks)))
 	mux.Handle("GET /api/v1/files/{id}/direct-links", secure(httpwrap.Endpoint(200, s.links)))
 	mux.Handle("POST /api/v1/files/{id}/direct-links", secure(httpwrap.Endpoint(201, s.links)))
 	mux.Handle("DELETE /api/v1/direct-links/{id}", secure(httpwrap.Endpoint(204, s.links)))

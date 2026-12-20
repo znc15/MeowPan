@@ -165,8 +165,9 @@ func Middleware(logger *slog.Logger, metrics *Metrics, allowedOrigins []string, 
 				if _, ok := originSet[origin]; ok {
 					w.Header().Set("Access-Control-Allow-Origin", origin)
 					w.Header().Set("Access-Control-Allow-Credentials", "true")
-					w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-CSRF-Token, X-Request-Id, If-Match, Idempotency-Key, X-Upload-Batch")
-					w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+					w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-CSRF-Token, X-Request-Id, If-Match, If-Range, Range, Idempotency-Key, X-Upload-Batch")
+					w.Header().Set("Access-Control-Expose-Headers", "Content-Range, Accept-Ranges, ETag")
+					w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS")
 					w.Header().Set("Vary", "Origin")
 				}
 			}

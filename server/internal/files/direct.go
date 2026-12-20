@@ -148,5 +148,5 @@ func (s *Service) direct(w http.ResponseWriter, r *http.Request) {
 	}
 	r.SetPathValue("id", id)
 	r.SetPathValue("link_id", linkID)
-	s.handleDownloadFile(w, r.WithContext(domain.ContextWithPrincipal(ctx, &domain.Principal{UserID: uid})))
+	s.serveDownload(w, r.WithContext(domain.ContextWithPrincipal(ctx, &domain.Principal{UserID: uid})), kind == "folder")
 }

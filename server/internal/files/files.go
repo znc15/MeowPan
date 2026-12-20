@@ -176,7 +176,7 @@ func (s *Service) handleListFiles(w http.ResponseWriter, r *http.Request) {
 		if categoryID != "" {
 			binding = append(binding, categoryID)
 		}
-		for _, key := range []string{"extension", "updated_from", "updated_before"} {
+		for _, key := range []string{"extension", "updated_from", "updated_before", "preview_only"} {
 			if q.Has(key) {
 				binding = append(binding, key, q.Get(key))
 			}
@@ -870,6 +870,12 @@ func (s *Service) handleDeleteFile(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, apiErr)
 		return
 	}
+	keepID := r.URL.Query().Get("keep_id")
+	guarded := r.Pattern == "DELETE /api/v1/files/{id}" && (keepID != "" || r.Header.Get("If-Match") != "")
+	if guarded && (!matchIfMatch(r.Header.Values("If-Match"), formatVersionETag(node.Version)) || keepID == id) {
+		httpwrap.WriteError(w, r, versionConflict())
+		return
+	}
 	ids, err := s.recursiveSubtreeIDs(r.Context(), p.UserID, id)
 	if err != nil || len(ids) == 0 {
 		httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "查询子目录失败", true))
@@ -886,6 +892,25 @@ func (s *Service) handleDeleteFile(w http.ResponseWriter, r *http.Request) {
 		updateArgs = append(updateArgs, v)
 	}
 	err = s.database.WithTx(r.Context(), func(tx *db.Tx) error {
+		if guarded {
+			// Space cleanup must not trash a newer revision or the last
+			// remaining copy if the chosen original has changed since listing.
+			var current string
+			query := `SELECT n.id FROM nodes n WHERE n.owner_id=? AND n.id=? AND n.deleted_at IS NULL AND n.version=?`
+			args := []any{p.UserID, id, node.Version}
+			if keepID != "" {
+				query += ` AND n.kind='file' AND TRIM(n.sha256)<>'' AND EXISTS (
+					SELECT 1 FROM nodes k WHERE k.id=? AND k.owner_id=n.owner_id AND k.kind='file'
+					AND k.deleted_at IS NULL AND k.size_bytes=n.size_bytes AND LOWER(TRIM(k.sha256))=LOWER(TRIM(n.sha256)))`
+				args = append(args, keepID)
+			}
+			if err := tx.QueryRow(r.Context(), tx.ForUpdate(query), args...).Scan(&current); err != nil {
+				if err == sql.ErrNoRows {
+					return versionConflict()
+				}
+				return err
+			}
+		}
 		if ae := CheckDAVLock(r.Context(), tx, p.UserID, node.ParentID, false); ae != nil {
 			return ae
 		}
@@ -1502,7 +1527,143 @@ func (s *Service) loadObjectForNode(ctx context.Context, ownerID, nodeID string)
 	return node, policyID, storageKey, size, mimeType, nil
 }
 
+type downloadSnapshot struct {
+	nodeTag     string
+	kind        string
+	displayName string
+	version     int
+	policyID    string
+	storageKey  string
+	size        int64
+	mimeType    string
+}
+
+func (s *Service) loadDownloadSnapshot(ctx context.Context, ownerID, nodeID string) (*downloadSnapshot, *domain.APIError) {
+	var snap downloadSnapshot
+	var objectID string
+	var objSize, nodeSize int64
+	err := s.database.QueryRow(ctx, `
+		SELECT n.kind, n.display_name, n.version, n.size_bytes,n.etag,
+			COALESCE(o.id, ''), COALESCE(o.policy_id, ''), COALESCE(o.storage_key, ''), COALESCE(o.size_bytes, 0), COALESCE(o.mime_type, '')
+		FROM nodes n
+		LEFT JOIN objects o ON o.id = n.object_id
+		WHERE n.id = ? AND n.owner_id = ? AND n.deleted_at IS NULL
+	`, nodeID, ownerID).Scan(
+		&snap.kind, &snap.displayName, &snap.version, &nodeSize, &snap.nodeTag,
+		&objectID, &snap.policyID, &snap.storageKey, &objSize, &snap.mimeType,
+	)
+	if err == sql.ErrNoRows {
+		return nil, errNotFound()
+	}
+	if err != nil {
+		return nil, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "查询对象失败", true)
+	}
+	if snap.kind == "folder" {
+		return nil, errInvalid("目录不能下载")
+	}
+	if objectID == "" || snap.policyID == "" || snap.storageKey == "" {
+		return nil, errNotFound()
+	}
+	snap.size = objSize
+	if snap.size == 0 {
+		snap.size = nodeSize
+	}
+	return &snap, nil
+}
+
+func formatVersionETag(version int) string {
+	return `"` + strconv.Itoa(version) + `"`
+}
+
+func trimOWS(s string) string {
+	return strings.Trim(s, " \t")
+}
+
+// scanEntityTag parses one RFC 9110 entity-tag at the start of s.
+func scanEntityTag(s string) (opaque string, weak bool, rest string, ok bool) {
+	if strings.HasPrefix(s, "W/") {
+		weak = true
+		s = s[2:]
+	}
+	if len(s) < 2 || s[0] != '"' {
+		return "", false, "", false
+	}
+	for i := 1; i < len(s); i++ {
+		b := s[i]
+		if b == '"' {
+			return s[:i+1], weak, s[i+1:], true
+		}
+		if !(b == 0x21 || (b >= 0x23 && b <= 0x7E) || b >= 0x80) {
+			return "", false, "", false
+		}
+	}
+	return "", false, "", false
+}
+
+// matchIfMatch evaluates RFC 9110 If-Match using strong comparison.
+func matchIfMatch(values []string, currentETag string) bool {
+	if len(values) == 0 {
+		return true
+	}
+	raw := trimOWS(strings.Join(values, ","))
+	if raw == "" {
+		return false
+	}
+	if raw == "*" {
+		return true
+	}
+	matched := false
+	hasElement := false
+	s := raw
+	for len(s) > 0 {
+		s = trimOWS(s)
+		if len(s) == 0 {
+			break
+		}
+		if s[0] == ',' {
+			s = s[1:]
+			continue
+		}
+		opaque, weak, rest, ok := scanEntityTag(s)
+		if !ok {
+			return false
+		}
+		hasElement = true
+		if !weak && opaque == currentETag {
+			matched = true
+		}
+		rest = trimOWS(rest)
+		if len(rest) == 0 {
+			break
+		}
+		if rest[0] != ',' {
+			return false
+		}
+		s = rest[1:]
+	}
+	return hasElement && matched
+}
+
+// matchIfRange evaluates RFC 9110 If-Range using strong entity-tag comparison.
+func matchIfRange(values []string, currentETag string) bool {
+	if len(values) == 0 {
+		return true
+	}
+	if len(values) != 1 {
+		return false
+	}
+	raw := trimOWS(values[0])
+	opaque, weak, rest, ok := scanEntityTag(raw)
+	return ok && !weak && trimOWS(rest) == "" && opaque == currentETag
+}
+
 func (s *Service) handleDownloadFile(w http.ResponseWriter, r *http.Request) {
+	s.serveDownload(w, r, false)
+}
+
+// Paths can resolve to different nodes with the same version number. WebDAV
+// clients also reuse the entity tag from PROPFIND for both GET and PUT.
+func (s *Service) serveDownload(w http.ResponseWriter, r *http.Request, byPath bool) {
 	if !s.downloads(w, r) {
 		return
 	}
@@ -1511,40 +1672,54 @@ func (s *Service) handleDownloadFile(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, statusErr(http.StatusUnauthorized, domain.CodeSessionExpired, "登录已过期", false))
 		return
 	}
-	node, policyID, storageKey, total, mimeType, apiErr := s.loadObjectForNode(r.Context(), p.UserID, r.PathValue("id"))
+	snap, apiErr := s.loadDownloadSnapshot(r.Context(), p.UserID, r.PathValue("id"))
 	if apiErr != nil {
 		httpwrap.WriteError(w, r, apiErr)
 		return
 	}
-	if node.Kind == "folder" {
-		httpwrap.WriteError(w, r, errInvalid("目录不能下载"))
+	etag := formatVersionETag(snap.version)
+	if byPath && snap.nodeTag != "" {
+		etag = `"` + strings.Trim(snap.nodeTag, `"`) + `"`
+	}
+	w.Header().Set("Cache-Control", "private, no-store, no-transform")
+	if !matchIfMatch(r.Header.Values("If-Match"), etag) {
+		httpwrap.WriteError(w, r, versionConflict())
 		return
 	}
-	driver, apiErr := domain.DriverForIO(r.Context(), s.storageReg, policyID)
-	if apiErr != nil {
-		httpwrap.WriteError(w, r, apiErr)
-		return
+	rangeHeader := strings.TrimSpace(r.Header.Get("Range"))
+	if rangeHeader != "" && !matchIfRange(r.Header.Values("If-Range"), etag) {
+		rangeHeader = ""
 	}
-	if mimeType == "" {
-		mimeType = "application/octet-stream"
-	}
-	start, end, isRange, invalid := parseRangeHeader(r.Header.Get("Range"), total)
-	if invalid || (total == 0 && isRange) {
-		w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", total))
+	start, end, isRange, invalid := parseRangeHeader(rangeHeader, snap.size)
+	if invalid || (snap.size == 0 && isRange) {
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", snap.size))
 		httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusRequestedRangeNotSatisfiable, domain.CodeInvalidArgument, "请求范围无效", false))
 		return
 	}
+	driver, apiErr := domain.DriverForIO(r.Context(), s.storageReg, snap.policyID)
+	if apiErr != nil {
+		httpwrap.WriteError(w, r, apiErr)
+		return
+	}
+	mimeType := snap.mimeType
+	if mimeType == "" {
+		mimeType = "application/octet-stream"
+	}
 	length := int64(0)
-	if total > 0 {
+	if snap.size > 0 {
 		length = end - start + 1
 	}
-	rc, _, err := driver.OpenRange(r.Context(), storageKey, start, length)
+	openLen := length
+	if r.Method == http.MethodHead && openLen > 1 {
+		openLen = 1
+	}
+	rc, _, err := driver.OpenRange(r.Context(), snap.storageKey, start, openLen)
 	if err != nil || rc == nil {
 		httpwrap.WriteError(w, r, errStorageUnavailable("读取存储对象失败"))
 		return
 	}
 	defer rc.Close()
-	if linkID := r.PathValue("link_id"); linkID != "" && r.Method != "HEAD" {
+	if linkID := r.PathValue("link_id"); linkID != "" && r.Method != http.MethodHead {
 		if db.Changed(s.database.Exec(r.Context(), `UPDATE direct_links SET downloads=downloads+1 WHERE id=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?) AND (max_downloads=0 OR downloads<max_downloads)`, linkID, domain.NowUTC())) != nil {
 			httpwrap.WriteError(w, r, errNotFound())
 			return
@@ -1552,15 +1727,16 @@ func (s *Service) handleDownloadFile(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", mimeType)
 	w.Header().Set("Accept-Ranges", "bytes")
-	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": sanitizeFilename(node.DisplayName)}))
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": sanitizeFilename(snap.displayName)}))
 	w.Header().Set("Content-Length", strconv.FormatInt(length, 10))
 	status := http.StatusOK
 	if isRange {
 		status = http.StatusPartialContent
-		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, total))
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, snap.size))
 	}
 	w.WriteHeader(status)
-	if length > 0 && r.Method != "HEAD" {
+	if length > 0 && r.Method != http.MethodHead {
 		_, _ = io.Copy(httpwrap.ThrottleDownload(r, s.database, p.UserID, w), io.LimitReader(rc, length))
 	}
 }
