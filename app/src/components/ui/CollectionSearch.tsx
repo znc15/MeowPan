@@ -38,7 +38,7 @@ export default function CollectionSearch({
             clear();
           }
         }}
-        className="min-w-0 flex-1 bg-transparent text-[14px] outline-none md-text"
+        className="min-w-0 flex-1 bg-transparent text-[14px] focus-visible:outline-none md-text"
       />
       {value && (
         <button
