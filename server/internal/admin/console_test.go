@@ -480,3 +480,40 @@ func TestAdminJobStateAndAudit(t *testing.T) {
 	}
 	e.checkInt(2, "SELECT COUNT(*) FROM audit_logs WHERE action IN ('admin.job.retry','admin.job.cancel') AND actor_role='admin'")
 }
+
+func TestAdminCopyProgressAndRetry(t *testing.T) {
+	e := newAdminEnv(t)
+	now := domain.NowUTC()
+	for kind, status := range map[string]string{"file_copy": "paused", "share_save": "failed"} {
+		e.exec(`INSERT INTO jobs(id,user_id,kind,status,attempt,progress,payload_json,result_json,created_at,updated_at)
+			VALUES(?,'owner',?,?,7,50,'{"name":"sensitive-value"}',
+			'{"completed_files":2,"total_files":4,"copied_bytes":"9007199254740993","total_bytes":"18014398509481986","node_id":"sensitive-value","parent_id":"private-session","display_name":"private-extract","source":"sensitive-value"}',?,?)`,
+			kind, kind, status, now, now)
+	}
+	var list page[domain.JobDTO]
+	e.call("GET", "jobs", "", 200, &list)
+	if list.Total != 2 {
+		t.Fatalf("jobs: %+v", list)
+	}
+	for _, j := range list.Items {
+		if j.Payload != nil || len(j.Result) != 4 || j.Result["completed_files"] != float64(2) || j.Result["total_files"] != float64(4) ||
+			j.Result["copied_bytes"] != "9007199254740993" || j.Result["total_bytes"] != "18014398509481986" {
+			t.Fatalf("admin progress: %+v", j)
+		}
+	}
+	var resumed domain.JobDTO
+	e.call("POST", "jobs/file_copy/retry", "", 200, &resumed)
+	if resumed.Status != "queued" || resumed.Attempt != 7 || resumed.Progress != 50 || len(resumed.Result) != 4 {
+		t.Fatalf("resume: %+v", resumed)
+	}
+	e.exec("UPDATE jobs SET status='running',attempt=8 WHERE id='file_copy'")
+	e.call("POST", "jobs/file_copy/cancel", "", 200, nil)
+	for id, attempt := range map[string]int{"file_copy": 8, "share_save": 7} {
+		var j domain.JobDTO
+		e.call("POST", "jobs/"+id+"/retry", "", 200, &j)
+		if j.Status != "queued" || j.Progress != 0 || j.Result != nil || j.Attempt != attempt {
+			t.Fatalf("retry: %+v", j)
+		}
+	}
+	e.checkInt(4, "SELECT COUNT(*) FROM audit_logs WHERE action IN ('admin.job.retry','admin.job.cancel') AND actor_role='admin'")
+}

@@ -29,10 +29,11 @@ type HandlerFunc func(ctx context.Context, payload map[string]any) error
 // Runner implements domain.JobEnqueuer plus a polling worker loop with short
 // transaction claiming, leases, outbox publishing, and SSE notifications.
 type Runner struct {
-	offline    *offlineEngine
-	db         *db.DB
-	storageReg domain.StorageRegistry
-	logger     *slog.Logger
+	offline     *offlineEngine
+	copyCleanup func(context.Context) error
+	db          *db.DB
+	storageReg  domain.StorageRegistry
+	logger      *slog.Logger
 
 	PollInterval  time.Duration
 	LeaseDuration time.Duration
@@ -41,7 +42,7 @@ type Runner struct {
 
 	mu       sync.RWMutex
 	handlers map[string]HandlerFunc
-	running  map[string]context.CancelFunc
+	running  map[execution]context.CancelFunc
 
 	subMu sync.Mutex
 	subs  map[*subscriber]struct{}
@@ -51,10 +52,15 @@ type Runner struct {
 
 var _ domain.JobEnqueuer = (*Runner)(nil)
 
+type execution struct {
+	id      string
+	attempt int
+}
+
 type subscriber struct {
 	userID string
 	all    bool
-	ch     chan []byte
+	ch     chan domain.JobDTO
 }
 
 // NewRunner creates a job runner with built-in purge_objects and
@@ -72,7 +78,7 @@ func NewRunner(database *db.DB, storageReg domain.StorageRegistry, logger *slog.
 		SSEHeartbeat:  15 * time.Second,
 		SweepInterval: 5 * time.Minute,
 		handlers:      make(map[string]HandlerFunc),
-		running:       make(map[string]context.CancelFunc),
+		running:       make(map[execution]context.CancelFunc),
 		subs:          make(map[*subscriber]struct{}),
 		notify:        make(chan struct{}, 1),
 	}
@@ -111,11 +117,17 @@ func (r *Runner) Enqueue(ctx context.Context, userID, kind string, payload map[s
 	})
 	if err == nil {
 		r.signal()
-		if kind == "offline_download" {
+		if kind == "offline_download" || isCopyJob(kind) {
 			r.broadcastJob(ctx, id)
 		}
 	}
 	return id, err
+}
+
+// EnqueueTx lets the caller commit private job state alongside the public payload.
+// Call NotifyChange after the transaction commits.
+func (r *Runner) EnqueueTx(ctx context.Context, tx *db.Tx, userID, kind string, payload map[string]any, requestID string) (string, error) {
+	return EnqueueTx(ctx, tx, userID, kind, payload, requestID)
 }
 
 // EnqueueTx includes the job and its outbox notification in the caller's commit.
@@ -142,13 +154,26 @@ func EnqueueTx(ctx context.Context, tx *db.Tx, userID, kind string, payload map[
 	return jobID, err
 }
 
-// NotifyChange broadcasts a committed administrative change.
+// NotifyChange broadcasts a committed job change.
 func (r *Runner) NotifyChange(ctx context.Context, id string, cancel bool) {
 	if cancel {
-		r.cancelRunning(id)
-	} else {
-		r.signal()
+		// A retry may already have started before the notification arrives.
+		job, err := r.loadJobRow(context.WithoutCancel(ctx), id)
+		if err != nil {
+			return
+		}
+		if job.Status == domain.JobCanceled || job.Status == domain.JobPaused || job.Status == domain.JobFailed {
+			r.mu.RLock()
+			stop := r.running[execution{job.ID, job.Attempt}]
+			r.mu.RUnlock()
+			if stop != nil {
+				stop()
+			}
+		}
+		r.broadcast(job)
+		return
 	}
+	r.signal()
 	r.broadcastJob(ctx, id)
 }
 
@@ -241,7 +266,20 @@ func (r *Runner) Start(ctx context.Context) {
 		workers.Go(func() { runPeriodic(ctx, time.Minute, r.heartbeat) })
 		workers.Go(func() { runPeriodic(ctx, 10*time.Second, r.reconcileOffline) })
 	}
+	r.mu.RLock()
+	cleanup := r.copyCleanup
+	r.mu.RUnlock()
+	if cleanup != nil {
+		workers.Go(func() {
+			runPeriodic(ctx, 5*time.Second, func(ctx context.Context) {
+				if err := cleanup(ctx); err != nil && ctx.Err() == nil {
+					r.logger.Warn("copy cleanup pending")
+				}
+			})
+		})
+	}
 	downloads := make(chan struct{}, 2)
+	copies := make(chan struct{}, 2)
 	poll := r.PollInterval
 	if poll <= 0 {
 		poll = 100 * time.Millisecond
@@ -263,7 +301,7 @@ func (r *Runner) Start(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			job, err := r.claimNext(ctx, len(downloads) < cap(downloads))
+			job, err := r.claimNext(ctx, len(downloads) < cap(downloads), len(copies) < cap(copies))
 			if err != nil {
 				r.logger.Error("claim job failed", "error", err)
 				break
@@ -271,12 +309,19 @@ func (r *Runner) Start(ctx context.Context) {
 			if job == nil {
 				break
 			}
-			if job.Kind == "offline_download" {
-				downloads <- struct{}{}
+			var slots chan struct{}
+			switch {
+			case job.Kind == "offline_download":
+				slots = downloads
+			case isCopyJob(job.Kind):
+				slots = copies
+			}
+			if slots != nil {
+				slots <- struct{}{}
 				workers.Go(func() {
-					defer func() { <-downloads; r.signal() }()
+					defer func() { <-slots; r.signal() }()
 					r.executeJob(ctx, job)
-					if ctx.Err() == nil && r.offline != nil {
+					if job.Kind == "offline_download" && ctx.Err() == nil && r.offline != nil {
 						if e := r.settleRun(ctx, job.ID); e != nil {
 							r.logger.Warn("offline cleanup pending", "job", job.ID)
 						}
@@ -322,14 +367,21 @@ func (r *Runner) leaseDuration() time.Duration {
 	return r.LeaseDuration
 }
 
-func (r *Runner) claimNext(ctx context.Context, allowDownloads bool) (*jobRow, error) {
+func (r *Runner) claimNext(ctx context.Context, allowDownloads, allowCopies bool) (*jobRow, error) {
 	var claimed *jobRow
 	err := r.db.WithTx(ctx, func(tx *db.Tx) error {
 		filter := ""
 		if !allowDownloads {
 			filter = " AND kind <> 'offline_download'"
 		}
-		rows, err := tx.Query(ctx, `SELECT `+jobColumns+` FROM jobs WHERE status IN ('queued', 'running')`+filter+` ORDER BY created_at ASC, id ASC LIMIT 50`)
+		if !allowCopies {
+			filter += " AND kind NOT IN " + copyKinds
+		}
+		// Apply lease and capacity filters before the limit: active transfers
+		// held by other workers must not hide queued maintenance jobs.
+		rows, err := tx.Query(ctx, `SELECT `+jobColumns+` FROM jobs
+			WHERE (status='queued' OR (status='running' AND COALESCE(REPLACE(lease_until,'Z',''),'') <= REPLACE(?,'Z','')))`+
+			filter+` ORDER BY created_at ASC, id ASC LIMIT 50`, domain.NowUTC())
 		if err != nil {
 			return err
 		}
@@ -351,33 +403,23 @@ func (r *Runner) claimNext(ctx context.Context, allowDownloads bool) (*jobRow, e
 		now := time.Now().UTC()
 		nowStr := now.Format(time.RFC3339Nano)
 		for _, c := range candidates {
-			eligible := false
-			if c.Status == domain.JobQueued {
-				eligible = true
-			} else if c.Status == domain.JobRunning {
-				if strings.TrimSpace(c.LeaseUntil) == "" {
-					eligible = true
-				} else if exp, ok := parseTimeStr(c.LeaseUntil); !ok || !exp.After(now) {
-					eligible = true
+			if c.Status == domain.JobRunning && c.Attempt >= c.MaxAttempts && c.Kind != "offline_download" && !isCopyJob(c.Kind) {
+				_, err := tx.Exec(ctx, `
+					UPDATE jobs SET status = 'failed', stage = 'failed', lease_until = NULL,
+						error_code = 'LEASE_EXPIRED', error_message = '任务执行租约已过期', updated_at = ?
+					WHERE id = ? AND status = 'running' AND attempt = ? AND updated_at = ? AND COALESCE(lease_until,'') = ?
+				`, nowStr, c.ID, c.Attempt, c.UpdatedAt, c.LeaseUntil)
+				if err != nil {
+					return err
 				}
-				if eligible && c.Attempt >= c.MaxAttempts && c.Kind != "offline_download" {
-					_, _ = tx.Exec(ctx, `
-						UPDATE jobs SET status = 'failed', stage = 'failed', lease_until = NULL,
-							error_code = 'LEASE_EXPIRED', error_message = '任务执行租约已过期', updated_at = ?
-						WHERE id = ? AND status = 'running' AND attempt = ? AND updated_at = ?
-					`, nowStr, c.ID, c.Attempt, c.UpdatedAt)
-					continue
-				}
-			}
-			if !eligible {
 				continue
 			}
 			lease := now.Add(r.leaseDuration()).Format(time.RFC3339Nano)
 			res, err := tx.Exec(ctx, `
 				UPDATE jobs SET status = 'running', stage = 'running', attempt = attempt + 1,
 					lease_until = ?, updated_at = ?, error_code = '', error_message = ''
-				WHERE id = ? AND status = ? AND updated_at = ?
-			`, lease, nowStr, c.ID, c.Status, c.UpdatedAt)
+				WHERE id = ? AND status = ? AND attempt = ? AND updated_at = ? AND COALESCE(lease_until,'') = ?
+			`, lease, nowStr, c.ID, c.Status, c.Attempt, c.UpdatedAt, c.LeaseUntil)
 			if err != nil {
 				return err
 			}
@@ -400,19 +442,28 @@ func (r *Runner) claimNext(ctx context.Context, allowDownloads bool) (*jobRow, e
 
 func (r *Runner) executeJob(parent context.Context, job *jobRow) {
 	ctx, cancel := context.WithCancel(parent)
+	key := execution{job.ID, job.Attempt}
 	r.mu.Lock()
-	r.running[job.ID] = cancel
+	r.running[key] = cancel
 	r.mu.Unlock()
 	defer func() {
 		cancel()
 		r.mu.Lock()
-		delete(r.running, job.ID)
+		delete(r.running, key)
 		r.mu.Unlock()
 	}()
 	ctx = context.WithValue(ctx, ctxKeyJobID, job.ID)
 	ctx = context.WithValue(ctx, ctxKeyAttempt, job.Attempt)
 	ctx = context.WithValue(ctx, runnerCtxKey{}, r)
 
+	if isCopyJob(job.Kind) {
+		defer r.watchCopy(ctx, cancel, job)()
+		if ctx.Err() != nil {
+			r.finishCopy(parent, ctx, job, ctx.Err())
+			return
+		}
+		r.broadcastJob(ctx, job.ID)
+	}
 	payload := map[string]any{}
 	if strings.TrimSpace(job.PayloadJSON) != "" {
 		_ = json.Unmarshal([]byte(job.PayloadJSON), &payload)
@@ -432,6 +483,10 @@ func (r *Runner) executeJob(parent context.Context, job *jobRow) {
 		}()
 	}
 
+	if isCopyJob(job.Kind) {
+		r.finishCopy(parent, ctx, job, err)
+		return
+	}
 	if job.Kind == "offline_download" && parent.Err() != nil {
 		_, _ = r.db.Exec(context.WithoutCancel(parent), "UPDATE jobs SET status='queued',lease_until=NULL,updated_at=? WHERE id=? AND status='running' AND attempt=?", domain.NowUTC(), job.ID, job.Attempt)
 		return
@@ -545,15 +600,6 @@ func updateProgress(ctx context.Context, stage string, progress int, result *Off
 
 type runnerCtxKey struct{}
 
-func (r *Runner) cancelRunning(jobID string) {
-	r.mu.RLock()
-	cancel := r.running[jobID]
-	r.mu.RUnlock()
-	if cancel != nil {
-		cancel()
-	}
-}
-
 func (r *Runner) broadcastJob(ctx context.Context, jobID string) {
 	r.subMu.Lock()
 	listening := len(r.subs) > 0
@@ -565,18 +611,17 @@ func (r *Runner) broadcastJob(ctx context.Context, jobID string) {
 	if err != nil {
 		return
 	}
-	raw, err := json.Marshal(job.toDTO())
-	if err != nil {
-		return
-	}
-	msg := append([]byte("event: job\ndata: "), raw...)
-	msg = append(msg, '\n', '\n')
+	r.broadcast(job)
+}
+
+func (r *Runner) broadcast(job *jobRow) {
+	dto := job.toDTO()
 	r.subMu.Lock()
 	defer r.subMu.Unlock()
 	for sub := range r.subs {
 		if sub.all || sub.userID == job.UserID {
 			select {
-			case sub.ch <- msg:
+			case sub.ch <- dto:
 			default:
 			}
 		}

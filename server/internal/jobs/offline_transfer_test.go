@@ -81,7 +81,7 @@ func (e *offlineEnv) submit(node string, torrent bool) domain.JobDTO {
 }
 func (e *offlineEnv) run() {
 	e.t.Helper()
-	j, err := e.runner.claimNext(e.ctx, true)
+	j, err := e.runner.claimNext(e.ctx, true, true)
 	if err != nil || j == nil {
 		e.t.Fatalf("no queued job: %v", err)
 	}
@@ -408,7 +408,7 @@ func TestOfflineCheckpointAndInvalidManifest(t *testing.T) {
 		}
 	}
 	job := e.submit(e.node("aria2", "http://127.0.0.1:0"), false)
-	j, err := e.runner.claimNext(e.ctx, true)
+	j, err := e.runner.claimNext(e.ctx, true, true)
 	if err != nil || j == nil {
 		t.Fatal(err)
 	}
@@ -585,7 +585,7 @@ func TestOfflineDispatchModeAndLoad(t *testing.T) {
 	// Keep the first eligible node busy while a second task is claimed.
 	var queued domain.JobDTO
 	e.call("POST", "jobs/offline", map[string]string{"url": testMagnet, "mode": "node"}, 201, &queued)
-	busy, err := e.runner.claimNext(e.ctx, true)
+	busy, err := e.runner.claimNext(e.ctx, true, true)
 	if err != nil || busy == nil {
 		t.Fatal(err)
 	}
@@ -618,7 +618,7 @@ func TestOfflineHTTPProgress(t *testing.T) {
 			}))
 			defer srv.Close()
 			e.runner.offline.client.Transport = http.DefaultTransport
-			sub := &subscriber{userID: "usr-admin", ch: make(chan []byte, 120)}
+			sub := &subscriber{userID: "usr-admin", ch: make(chan domain.JobDTO, 120)}
 			e.runner.subscribe(sub)
 			defer e.runner.unsubscribe(sub)
 			var queued domain.JobDTO
@@ -626,11 +626,7 @@ func TestOfflineHTTPProgress(t *testing.T) {
 			e.run()
 			sawFetch := false
 			for len(sub.ch) > 0 {
-				var frame domain.JobDTO
-				raw := bytes.TrimSpace(bytes.TrimPrefix(<-sub.ch, []byte("event: job\ndata: ")))
-				if err := json.Unmarshal(raw, &frame); err != nil {
-					t.Fatal(err)
-				}
+				frame := <-sub.ch
 				if frame.Stage == "fetch" {
 					sawFetch = true
 					if frame.Result["executor_id"] != "local" || frame.Result["downloaded_bytes"] == nil || known && frame.Result["total_bytes"] != fmt.Sprint(size) || !known && (frame.Result["total_bytes"] != nil || frame.Progress != 5) {
@@ -669,7 +665,7 @@ func TestOfflineMaintenanceIndependence(t *testing.T) {
 	defer srv.Close()
 	id := e.node("aria2", srv.URL)
 	submitted := e.submit(id, false)
-	j, err := e.runner.claimNext(e.ctx, true)
+	j, err := e.runner.claimNext(e.ctx, true, true)
 	if err != nil || j == nil {
 		t.Fatal(err)
 	}

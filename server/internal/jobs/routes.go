@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/meowpan/server/internal/db"
 	"github.com/meowpan/server/internal/domain"
+	"github.com/meowpan/server/internal/files"
 	"github.com/meowpan/server/internal/httpwrap"
 )
 
@@ -49,11 +51,11 @@ func (r *Runner) RegisterRoutes(mux *http.ServeMux, authSvc domain.AuthService) 
 	mux.Handle("DELETE /api/v1/admin/offline-nodes/{id}", admin(204, r.deleteNode))
 	mux.Handle("POST /api/v1/admin/offline-nodes/{id}/probe", admin(200, r.probeNode))
 	mux.Handle("GET /api/v1/jobs/offline-nodes", r.requireAuth(authSvc, httpwrap.Endpoint(200, r.listOfflineNodes)))
-	mux.Handle("POST /api/v1/jobs/{id}/pause", r.requireCSRF(authSvc, httpwrap.Endpoint(200, r.pauseJob)))
+	mux.Handle("POST /api/v1/jobs/{id}/pause", r.requireCSRF(authSvc, r.jobAction("pause")))
 	mux.Handle("POST /api/v1/jobs/offline", r.requireCSRF(authSvc, httpwrap.Endpoint(201, r.createOffline)))
 	mux.Handle("GET /api/v1/jobs", r.requireAuth(authSvc, r.handleListJobs))
-	mux.Handle("POST /api/v1/jobs/{id}/retry", r.requireCSRF(authSvc, r.handleRetryJob))
-	mux.Handle("POST /api/v1/jobs/{id}/cancel", r.requireCSRF(authSvc, r.handleCancelJob))
+	mux.Handle("POST /api/v1/jobs/{id}/retry", r.requireCSRF(authSvc, r.jobAction("retry")))
+	mux.Handle("POST /api/v1/jobs/{id}/cancel", r.requireCSRF(authSvc, r.jobAction("cancel")))
 	mux.Handle("GET /api/v1/jobs/stream", r.requireAuth(authSvc, r.handleStreamJobs))
 }
 
@@ -66,6 +68,24 @@ func jobScope(principal *domain.Principal, all bool) (where string, args []any, 
 
 const jobOrder = " ORDER BY created_at DESC, id DESC"
 
+// An all-users view exposes transfer progress, not another user's filenames
+// or destination identifiers.
+func forViewer(job domain.JobDTO, userID string) domain.JobDTO {
+	if isCopyJob(job.Kind) && job.UserID != userID {
+		job.Payload = nil
+		if job.Result != nil {
+			progress := make(map[string]any, 4)
+			for _, field := range []string{"completed_files", "total_files", "copied_bytes", "total_bytes"} {
+				if value, ok := job.Result[field]; ok {
+					progress[field] = value
+				}
+			}
+			job.Result = progress
+		}
+	}
+	return job
+}
+
 func (r *Runner) queryJobs(ctx context.Context, clause string, args ...any) ([]domain.JobDTO, error) {
 	rows, err := r.db.Query(ctx, `SELECT `+jobColumns+` FROM jobs`+clause, args...)
 	if err != nil {
@@ -73,12 +93,13 @@ func (r *Runner) queryJobs(ctx context.Context, clause string, args ...any) ([]d
 	}
 	defer rows.Close()
 	out := make([]domain.JobDTO, 0)
+	viewer := domain.PrincipalFromContext(ctx).UserID
 	for rows.Next() {
 		j, scanErr := scanJob(rows)
 		if scanErr != nil {
 			return nil, scanErr
 		}
-		out = append(out, j.toDTO())
+		out = append(out, forViewer(j.toDTO(), viewer))
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -136,6 +157,9 @@ func (r *Runner) handleListJobs(w http.ResponseWriter, req *http.Request) {
 	}
 	params := req.URL.Query()
 	scope, args, _ := jobScope(principal, params.Get("all") == "true")
+	if params.Get("transfers") == "1" {
+		scope += " AND kind IN " + copyKinds
+	}
 	var list any
 	var err error
 	if params.Has("page") || params.Has("limit") || params.Has("filter") {
@@ -155,145 +179,86 @@ func (r *Runner) handleListJobs(w http.ResponseWriter, req *http.Request) {
 	httpwrap.WriteJSON(w, req, http.StatusOK, list)
 }
 
-func (r *Runner) canAccessJob(principal *domain.Principal, job *jobRow) bool {
-	if principal == nil || job == nil {
-		return false
+// ControlTx applies the same transition to user and audited admin requests.
+// A control may race with a worker in another process, so bind it to the
+// status and attempt observed when checking access.
+func ControlTx(ctx context.Context, tx *db.Tx, id, action string) error {
+	p := domain.PrincipalFromContext(ctx)
+	if p == nil {
+		return domain.NewAPIError(401, domain.CodeSessionExpired, "请先登录", false)
 	}
-	if job.UserID == principal.UserID {
-		return true
+	var owner, kind, status string
+	var attempt int
+	if err := tx.QueryRow(ctx, "SELECT user_id,kind,status,attempt FROM jobs WHERE id=?", id).
+		Scan(&owner, &kind, &status, &attempt); err != nil {
+		return err
 	}
-	return principal.Role == domain.RoleAdmin
+	resumable := kind == "offline_download" || isCopyJob(kind)
+	if p.Role == domain.RoleOperator && (!resumable || owner != p.UserID) {
+		return domain.NewAPIError(403, domain.CodePermissionDenied, "无权限执行此操作", false)
+	}
+	if owner != p.UserID && p.Role != domain.RoleAdmin {
+		return sql.ErrNoRows
+	}
+	var set string
+	switch action {
+	case "pause":
+		if !resumable {
+			return domain.NewAPIError(400, domain.CodeInvalidArgument, "该任务不支持暂停", false)
+		}
+		if status == domain.JobQueued || status == domain.JobRunning {
+			set = "status='paused'"
+		}
+	case "cancel":
+		if status == domain.JobQueued || status == domain.JobRunning || status == domain.JobPaused {
+			set = "status='canceled',stage='canceled'"
+		}
+	case "retry":
+		if status == domain.JobFailed || status == domain.JobCanceled || status == domain.JobPaused {
+			set = "status='queued',stage='queued',error_code='',error_message=''"
+			if !resumable {
+				set += ",attempt=0"
+			}
+			if !isCopyJob(kind) || status != domain.JobPaused {
+				set += ",progress=0"
+			}
+			if isCopyJob(kind) && status != domain.JobPaused {
+				set += ",result_json='{}'"
+			}
+		}
+	}
+	if set == "" {
+		return domain.NewAPIError(409, domain.CodeVersionConflict, "当前任务状态不支持此操作", false)
+	}
+	if err := db.Changed(tx.Exec(ctx, "UPDATE jobs SET "+set+",lease_until=NULL,updated_at=? WHERE id=? AND status=? AND attempt=?",
+		domain.NowUTC(), id, status, attempt)); err != nil {
+		return err
+	}
+	if action == "cancel" && isCopyJob(kind) {
+		return files.DiscardCopyTx(ctx, tx, id)
+	}
+	return nil
 }
 
-func (r *Runner) pauseJob(req *http.Request) (any, error) {
-	ctx := req.Context()
-	j, e := r.loadJobRow(ctx, req.PathValue("id"))
-	if e != nil {
-		return nil, e
-	}
-	if !r.canAccessJob(domain.PrincipalFromContext(ctx), j) {
-		return nil, sql.ErrNoRows
-	}
-	if j.Kind != "offline_download" {
-		return nil, invalidOffline("该任务不支持暂停")
-	}
-	if e = db.Changed(r.db.Exec(ctx, "UPDATE jobs SET status='paused',lease_until=NULL,updated_at=? WHERE id=? AND status IN ('queued','running')", domain.NowUTC(), j.ID)); e != nil {
-		return nil, e
-	}
-	r.NotifyChange(ctx, j.ID, true)
-	j, e = r.loadJobRow(ctx, j.ID)
-	if e != nil {
-		return nil, e
-	}
-	return j.toDTO(), nil
-}
-
-func (r *Runner) handleRetryJob(w http.ResponseWriter, req *http.Request) {
-	principal := domain.PrincipalFromContext(req.Context())
-	if principal == nil {
-		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusUnauthorized, domain.CodeSessionExpired, "请先登录", false))
-		return
-	}
-	jobID := req.PathValue("id")
-	job, err := r.loadJobRow(req.Context(), jobID)
-	if err == sql.ErrNoRows {
-		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusNotFound, domain.CodeResourceNotFound, "任务不存在", false))
-		return
-	}
-	if err != nil {
-		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "读取任务失败", true))
-		return
-	}
-	if principal.Role == domain.RoleOperator && (job.Kind != "offline_download" || job.UserID != principal.UserID) {
-		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusForbidden, domain.CodePermissionDenied, "无权限执行此操作", false))
-		return
-	}
-	if !r.canAccessJob(principal, job) {
-		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusNotFound, domain.CodeResourceNotFound, "任务不存在", false))
-		return
-	}
-	switch job.Status {
-	case domain.JobFailed, domain.JobCanceled, domain.JobPaused:
-	default:
-		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusConflict, domain.CodeVersionConflict, "当前任务状态不可重试", false))
-		return
-	}
-	// Return the requeue transition even if a worker claims the job as soon
-	// as the transaction commits.
-	var updated *jobRow
-	err = r.db.WithTx(req.Context(), func(tx *db.Tx) error {
-		var scanErr error
-		updated, scanErr = scanJob(tx.QueryRow(req.Context(), `
-			UPDATE jobs SET status = 'queued', stage = 'queued', attempt = CASE WHEN kind='offline_download' THEN attempt ELSE 0 END, progress = 0,
-				lease_until = NULL, error_code = '', error_message = '', updated_at = ?
-			WHERE id = ? AND status = ? RETURNING `+jobColumns, domain.NowUTC(), job.ID, job.Status))
-		return scanErr
+func (r *Runner) jobAction(action string) http.HandlerFunc {
+	return httpwrap.Endpoint(200, func(req *http.Request) (any, error) {
+		ctx, id := req.Context(), req.PathValue("id")
+		var job *jobRow
+		// Capture the response before a worker can claim a requeued job.
+		err := r.db.WithTx(ctx, func(tx *db.Tx) error {
+			if err := ControlTx(ctx, tx, id, action); err != nil {
+				return err
+			}
+			var err error
+			job, err = scanJob(tx.QueryRow(ctx, "SELECT "+jobColumns+" FROM jobs WHERE id=?", id))
+			return err
+		})
+		if err != nil {
+			return nil, err
+		}
+		r.NotifyChange(ctx, id, action != "retry")
+		return forViewer(job.toDTO(), domain.PrincipalFromContext(ctx).UserID), nil
 	})
-	if err == sql.ErrNoRows {
-		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusConflict, domain.CodeVersionConflict, "任务状态已变更，请刷新后重试", false))
-		return
-	}
-	if err != nil {
-		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "重试任务失败", true))
-		return
-	}
-	r.broadcastJob(req.Context(), job.ID)
-	r.signal()
-	httpwrap.WriteJSON(w, req, http.StatusOK, updated.toDTO())
-}
-
-func (r *Runner) handleCancelJob(w http.ResponseWriter, req *http.Request) {
-	principal := domain.PrincipalFromContext(req.Context())
-	if principal == nil {
-		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusUnauthorized, domain.CodeSessionExpired, "请先登录", false))
-		return
-	}
-	jobID := req.PathValue("id")
-	job, err := r.loadJobRow(req.Context(), jobID)
-	if err == sql.ErrNoRows {
-		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusNotFound, domain.CodeResourceNotFound, "任务不存在", false))
-		return
-	}
-	if err != nil {
-		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "读取任务失败", true))
-		return
-	}
-	if principal.Role == domain.RoleOperator && (job.Kind != "offline_download" || job.UserID != principal.UserID) {
-		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusForbidden, domain.CodePermissionDenied, "无权限执行此操作", false))
-		return
-	}
-	if !r.canAccessJob(principal, job) {
-		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusNotFound, domain.CodeResourceNotFound, "任务不存在", false))
-		return
-	}
-	switch job.Status {
-	case domain.JobQueued, domain.JobRunning, domain.JobPaused:
-	default:
-		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusConflict, domain.CodeVersionConflict, "当前任务状态不可取消", false))
-		return
-	}
-	nowStr := domain.NowUTC()
-	res, err := r.db.Exec(req.Context(), `
-		UPDATE jobs SET status = 'canceled', stage = 'canceled', lease_until = NULL, updated_at = ?
-		WHERE id = ? AND status IN ('queued', 'running', 'paused')
-	`, nowStr, job.ID)
-	if err != nil {
-		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "取消任务失败", true))
-		return
-	}
-	if n, _ := res.RowsAffected(); n != 1 {
-		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusConflict, domain.CodeVersionConflict, "任务状态已变更，请刷新后重试", false))
-		return
-	}
-	// Cancel any in-flight handler context; late results are discarded by the status guard.
-	r.cancelRunning(job.ID)
-	updated, err := r.loadJobRow(req.Context(), job.ID)
-	if err != nil {
-		httpwrap.WriteError(w, req, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "读取任务失败", true))
-		return
-	}
-	r.broadcastJob(req.Context(), job.ID)
-	httpwrap.WriteJSON(w, req, http.StatusOK, updated.toDTO())
 }
 
 func (r *Runner) handleStreamJobs(w http.ResponseWriter, req *http.Request) {
@@ -317,12 +282,16 @@ func (r *Runner) handleStreamJobs(w http.ResponseWriter, req *http.Request) {
 	if _, err := io.WriteString(w, ": connected\n\n"); err != nil {
 		return
 	}
-	sub := &subscriber{userID: principal.UserID, all: all, ch: make(chan []byte, 32)}
+	sub := &subscriber{userID: principal.UserID, all: all, ch: make(chan domain.JobDTO, 32)}
 	r.subscribe(sub)
 	defer r.unsubscribe(sub)
+	// Overlap polls by one second so an update made just before a transaction
+	// commits is not lost. Use a UTC second prefix for RFC3339Nano text columns.
+	cutoff := func() string { return time.Now().UTC().Add(-time.Second).Format("2006-01-02T15:04:05") }
+	since := cutoff()
 	list, err := r.queryJobs(req.Context(), scope+jobOrder+" LIMIT 200", args...)
 	if err != nil {
-		list = []domain.JobDTO{}
+		return
 	}
 	raw, _ := json.Marshal(list)
 	if _, err := fmt.Fprintf(w, "event: snapshot\ndata: %s\n\n", raw); err != nil {
@@ -334,46 +303,51 @@ func (r *Runner) handleStreamJobs(w http.ResponseWriter, req *http.Request) {
 	if heartbeat <= 0 {
 		heartbeat = 15 * time.Second
 	}
-	// An API-only process has no local worker broadcasts. Pull committed updates
-	// from the common database and use the same SSE event shape.
-	var changes <-chan time.Time
 	seen := make(map[string]string)
-	if r.offline != nil && r.offline.cfg.Role == "api" {
-		for _, job := range list {
-			seen[job.ID] = job.UpdatedAt
-		}
-		poll := time.NewTicker(time.Second)
-		defer poll.Stop()
-		changes = poll.C
+	for _, job := range list {
+		seen[job.ID] = strings.TrimSuffix(job.UpdatedAt, "Z")
 	}
+	send := func(job domain.JobDTO) error {
+		updated := strings.TrimSuffix(job.UpdatedAt, "Z")
+		if seen[job.ID] >= updated {
+			return nil
+		}
+		seen[job.ID] = updated
+		raw, _ := json.Marshal(job)
+		_, err := fmt.Fprintf(w, "event: job\ndata: %s\n\n", raw)
+		return err
+	}
+	// Both API-only and combined servers can share a database with other workers.
+	poll := time.NewTicker(time.Second)
+	defer poll.Stop()
 	ticker := time.NewTicker(heartbeat)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-req.Context().Done():
 			return
-		case msg := <-sub.ch:
-			if _, err := w.Write(msg); err != nil {
+		case job := <-sub.ch:
+			if send(forViewer(job, principal.UserID)) != nil {
 				return
 			}
 			flusher.Flush()
-		case <-changes:
-			// Retrying an older job changes updated_at, not its position in the history.
-			jobs, e := r.queryJobs(req.Context(), scope+" ORDER BY updated_at DESC, id DESC LIMIT 200", args...)
-			if e != nil {
+		case <-poll.C:
+			next := cutoff()
+			jobs, err := r.queryJobs(req.Context(), scope+" AND updated_at>=?", append(args, since)...)
+			if err != nil {
 				return
 			}
-			next := make(map[string]string, len(jobs))
 			for _, job := range jobs {
-				next[job.ID] = job.UpdatedAt
-				if seen[job.ID] != job.UpdatedAt {
-					data, _ := json.Marshal(job)
-					if _, e = fmt.Fprintf(w, "event: job\ndata: %s\n\n", data); e != nil {
-						return
-					}
+				if send(job) != nil {
+					return
 				}
 			}
-			seen = next
+			since = next
+			for id, updated := range seen {
+				if updated < since {
+					delete(seen, id)
+				}
+			}
 			flusher.Flush()
 		case <-ticker.C:
 			if _, err := io.WriteString(w, ": heartbeat\n\n"); err != nil {

@@ -10,26 +10,33 @@ import (
 	"github.com/meowpan/server/internal/jobs"
 )
 
+type copyProgress struct {
+	CompletedFiles int    `json:"completed_files"`
+	TotalFiles     int    `json:"total_files"`
+	CopiedBytes    string `json:"copied_bytes"`
+	TotalBytes     string `json:"total_bytes"`
+}
+
 type job struct {
-	Result       *jobs.OfflineExecution `json:"result,omitempty"`
-	ID           string                 `json:"id"`
-	UserID       string                 `json:"user_id"`
-	UserName     string                 `json:"user_name"`
-	UserEmail    string                 `json:"user_email"`
-	Kind         string                 `json:"kind"`
-	Status       string                 `json:"status"`
-	Stage        string                 `json:"stage"`
-	Attempt      int                    `json:"attempt"`
-	MaxAttempts  int                    `json:"max_attempts"`
-	Progress     int                    `json:"progress"`
-	ErrorCode    string                 `json:"error_code"`
-	ErrorMessage string                 `json:"error_message"`
-	CreatedAt    string                 `json:"created_at"`
-	UpdatedAt    string                 `json:"updated_at"`
+	Result       any    `json:"result,omitempty"`
+	ID           string `json:"id"`
+	UserID       string `json:"user_id"`
+	UserName     string `json:"user_name"`
+	UserEmail    string `json:"user_email"`
+	Kind         string `json:"kind"`
+	Status       string `json:"status"`
+	Stage        string `json:"stage"`
+	Attempt      int    `json:"attempt"`
+	MaxAttempts  int    `json:"max_attempts"`
+	Progress     int    `json:"progress"`
+	ErrorCode    string `json:"error_code"`
+	ErrorMessage string `json:"error_message"`
+	CreatedAt    string `json:"created_at"`
+	UpdatedAt    string `json:"updated_at"`
 }
 
 const jobQuery = `SELECT j.id,j.user_id,COALESCE(u.name,'') AS user_name,COALESCE(u.email,'') AS user_email,
- j.kind,j.status,j.stage,j.attempt,j.max_attempts,j.progress,j.error_code,j.error_message,j.created_at,j.updated_at, CASE WHEN j.kind='offline_download' THEN j.result_json ELSE NULL END AS execution_result
+ j.kind,j.status,j.stage,j.attempt,j.max_attempts,j.progress,j.error_code,j.error_message,j.created_at,j.updated_at, CASE WHEN j.kind IN ('offline_download','file_copy','share_save') THEN j.result_json ELSE NULL END AS execution_result
  FROM jobs j LEFT JOIN users u ON u.id=j.user_id`
 
 func scanJob(sc scanner) (job, error) {
@@ -37,7 +44,12 @@ func scanJob(sc scanner) (job, error) {
 	var result *string
 	err := sc.Scan(&j.ID, &j.UserID, &j.UserName, &j.UserEmail, &j.Kind, &j.Status, &j.Stage, &j.Attempt, &j.MaxAttempts, &j.Progress, &j.ErrorCode, &j.ErrorMessage, &j.CreatedAt, &j.UpdatedAt, &result)
 	if err == nil && result != nil && *result != "" && *result != "{}" {
-		err = json.Unmarshal([]byte(*result), &j.Result)
+		if j.Kind == "offline_download" {
+			j.Result = &jobs.OfflineExecution{}
+		} else {
+			j.Result = &copyProgress{}
+		}
+		err = json.Unmarshal([]byte(*result), j.Result)
 	}
 	j.ErrorMessage = jobs.SanitizeJobErrorMessage(j.ErrorMessage)
 	return j, err
@@ -60,26 +72,18 @@ func (s *Service) retryJob(r *http.Request) (any, error)  { return s.changeJob(r
 func (s *Service) cancelJob(r *http.Request) (any, error) { return s.changeJob(r, true) }
 func (s *Service) changeJob(r *http.Request, cancel bool) (any, error) {
 	ctx, id := r.Context(), r.PathValue("id")
-	action := "job.retry"
-	query := `UPDATE jobs SET status='queued',stage='queued',attempt=CASE WHEN kind='offline_download' THEN attempt ELSE 0 END,progress=0,lease_until=NULL,error_message='',error_code='',updated_at=? WHERE id=? AND status IN ('failed','paused','canceled')`
+	action := "retry"
 	if cancel {
-		action = "job.cancel"
-		query = `UPDATE jobs SET status='canceled',stage='canceled',lease_until=NULL,updated_at=? WHERE id=? AND status IN ('queued','paused','running')`
+		action = "cancel"
 	}
 	var j job
-	err := s.mutate(r, action, "job", id, func(tx *db.Tx) error {
-		res, err := tx.Exec(ctx, query, domain.NowUTC(), id)
-		if err != nil {
+	err := s.mutate(r, "job."+action, "job", id, func(tx *db.Tx) error {
+		if err := jobs.ControlTx(ctx, tx, id, action); err != nil {
 			return err
 		}
+		var err error
 		j, err = scanJob(tx.QueryRow(ctx, jobQuery+" WHERE j.id=?", id))
-		if err != nil {
-			return err
-		}
-		if n, _ := res.RowsAffected(); n != 1 {
-			return domain.NewAPIError(409, domain.CodeVersionConflict, "当前任务状态不支持此操作", false)
-		}
-		return nil
+		return err
 	})
 	if err == nil {
 		s.runner.NotifyChange(ctx, id, cancel)
