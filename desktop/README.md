@@ -1,6 +1,6 @@
 # MeowPan Windows 同步
 
-双击 `publish\MeowPan.Sync.exe`，填写站点地址，选择一个本地文件夹，粘贴在个人中心创建的**读写 API 令牌**，点「开始同步」。下次打开会自动连接。每个 Windows 用户绑定一组目录，令牌由当前 Windows 账号的 DPAPI 加密保存在 `%LOCALAPPDATA%\MeowPan\Sync`。
+双击解压后的 `MeowPan.Sync.exe`，填写站点地址，选择一个本地文件夹，粘贴在个人中心创建的**读写 API 令牌**，点「开始同步」。下次打开会自动连接。每个 Windows 用户绑定一组目录，令牌由当前 Windows 账号的 DPAPI 加密保存在 `%LOCALAPPDATA%\MeowPan\Sync`。
 
 - 远端站点使用 HTTPS，例如 `https://pan.example.com`。本机开发或 SSH 本地端口转发可填 `http://127.0.0.1:8080`，端口按实际监听值填写。客户端自行追加 `/api/v1`。
 - 云端目录 ID 填 `root` 同步个人网盘，或填要同步的文件夹 ID。首次绑定会合并两边已有内容；只想从云端取回时选择空文件夹。
@@ -18,7 +18,7 @@
 
 ## 命令行
 
-先退出图形客户端。在 PowerShell 进入 `desktop\publish`，首次使用时执行 `init`，按提示输入令牌。完整下载模式省略 `--on-demand`。
+先退出图形客户端。在 PowerShell 进入程序所在目录，首次使用时执行 `init`，按提示输入令牌。完整下载模式省略 `--on-demand`。
 
 ```powershell
 .\MeowPan.Sync.exe init https://pan.example.com D:\MeowPan --remote root --on-demand
@@ -43,10 +43,11 @@ Windows x64、.NET 8 SDK。在仓库根目录执行：
 
 ```powershell
 .\desktop\build.ps1
+.\desktop\build.ps1 -Version 2.0.0
 .\desktop\test.ps1
 ```
 
-构建输出为 `desktop\publish\MeowPan.Sync.exe`，包含 Windows Desktop 运行时。首次发布由 .NET SDK 还原 win-x64 运行包。开发时可用 `dotnet run --project desktop/MeowPan.Sync` 直接打开客户端。
+构建输出为 `desktop\publish\MeowPan.Sync.exe`，包含 Windows Desktop 运行时。省略 `-Version` 时沿用默认构建版本；传入 `-Version`（支持 `2.0.0` 或 `2.0.1-rc.1` 等语义化版本）会将其写入可执行文件的 Windows 文件版本与产品版本，并在发布后校验元数据及执行 `--help` 冒烟检查。首次发布由 .NET SDK 还原 win-x64 运行包。开发时可用 `dotnet run --project desktop/MeowPan.Sync` 直接打开客户端。
 
 测试另需 Go 和可用的 Windows Cloud Files 服务。脚本在临时目录启动 SQLite、文件存储和 HTTP 服务，使用隔离的测试账号、完整下载目录和按需目录；通过真实文件读取触发 Windows 取回回调，并验证断连、冲突和恢复。
 

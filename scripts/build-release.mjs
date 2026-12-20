@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 const root = process.cwd();
@@ -15,7 +15,8 @@ function parseArg(name, def = '') {
 }
 
 const goos = parseArg('goos', process.platform === 'win32' ? 'windows' : process.platform);
-const goarch = parseArg('goarch', process.arch === 'arm64' ? 'arm64' : 'amd64');
+const goarch = parseArg('goarch', { x64: 'amd64', ia32: '386' }[process.arch] ?? process.arch);
+const { version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 const apiOnly = process.argv.includes('--api-only');
 const skipWebBuild = process.argv.includes('--skip-web-build');
 
@@ -45,7 +46,7 @@ if (!apiOnly) {
 const ext = goos === 'windows' ? '.exe' : '';
 const suffix = apiOnly ? '-api-only' : '';
 const outFile = join(outDir, `meowpan-${goos}-${goarch}${suffix}${ext}`);
-const buildArgs = ['build', '-trimpath', '-ldflags=-s -w'];
+const buildArgs = ['build', '-trimpath', `-ldflags=-s -w -X main.version=${version}`];
 if (!apiOnly) {
   buildArgs.push('-tags', 'embedweb');
 }

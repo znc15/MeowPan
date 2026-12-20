@@ -338,7 +338,10 @@ func registerSPAFS(mux *http.ServeMux, staticFS fs.FS) {
 	})
 }
 
+var version = "dev"
+
 func main() {
+	versionFlag := flag.Bool("version", false, "print the MeowPan version and exit")
 	cfg := config.Load()
 	roleFlag := flag.String("role", cfg.Role, "runtime role: all | api | worker")
 	addrFlag := flag.String("addr", cfg.Addr, "HTTP listen address")
@@ -346,6 +349,10 @@ func main() {
 	webDistFlag := flag.String("web-dist", cfg.WebDistDir, "external frontend dist directory (used in external mode)")
 	openapiFlag := flag.String("openapi", "", "path to openapi.yaml")
 	flag.Parse()
+	if *versionFlag {
+		fmt.Println("MeowPan " + version)
+		return
+	}
 
 	cfg.Role = strings.ToLower(strings.TrimSpace(*roleFlag))
 	cfg.Addr = strings.TrimSpace(*addrFlag)
