@@ -209,6 +209,18 @@ func openShare(ctx context.Context, q db.Reader, sh *shareRow, st db.SiteSetting
 		return nil, errForbidden("该用户组已关闭分享")
 	}
 	sc := &publicShareContext{Share: sh, OwnerName: name, MaxUpload: st.MaxUploadBytes}
+	if sh.UploadOnly {
+		n, err := loadNode(ctx, q, sh.OwnerID, sh.NodeID)
+		if err != nil {
+			return nil, asError(err)
+		}
+		if n.Kind != "folder" || n.Locked {
+			return nil, errForbidden("收集文件夹暂不可用")
+		}
+		sc.Root = resource{node: n, grant: grant{allow: create}}
+		sc.MaxUpload = submissionLimit(st.MaxUploadBytes)
+		return sc, nil
+	}
 	var uid, gid string
 	var canShare bool
 	if p := domain.PrincipalFromContext(ctx); p != nil {
@@ -348,6 +360,9 @@ func (sc *publicShareContext) resolve(ctx context.Context, q db.Reader, id strin
 	if id == "" || id == sc.Root.node.ID {
 		return sc.Root, nil
 	}
+	if sc.Share.UploadOnly {
+		return resource{}, errForbidden("收集链接只接受向指定文件夹提交文件")
+	}
 	if sc.Share.Collection != "" {
 		n, err := collectionNode(ctx, q, sc.Share, id)
 		if err != nil {
@@ -430,6 +445,12 @@ func (s *Service) showShare(w http.ResponseWriter, r *http.Request, sc *publicSh
 	}
 	data := map[string]any{"share_id": sc.Share.ID, "owner_name": sc.OwnerName, "expires_at": sc.Share.ExpiresAt, "locked": !unlocked,
 		"node_name": n.DisplayName, "node_kind": n.Kind, "file_type": n.FileType}
+	if sc.Share.UploadOnly {
+		data["upload_only"] = true
+		if unlocked {
+			data["max_upload_bytes"] = domain.FormatBytesString(sc.MaxUpload)
+		}
+	}
 	if sc.Share.Collection != "" {
 		data["is_collection"] = true
 	}

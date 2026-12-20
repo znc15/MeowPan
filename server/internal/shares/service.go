@@ -218,6 +218,7 @@ func verifyArgon2id(hash, password string) bool {
 }
 
 type shareRow struct {
+	UploadOnly    bool
 	Collection    string
 	ID            string
 	OwnerID       string
@@ -248,7 +249,7 @@ func scanShare(sc rowScanner) (*shareRow, error) {
 	var expires, revoked sql.NullString
 	err := sc.Scan(&sh.ID, &sh.OwnerID, &sh.NodeID, &sh.TokenHash, &sh.TokenPrefix, &sh.TokenEnc, &sh.PasswordHash,
 		&hasPw, &allowPrev, &allowDl, &expires, &revoked, &sh.Views, &sh.Downloads, &sh.AuthVersion,
-		&sh.CreatedAt, &sh.UpdatedAt, &sh.PublicRead, &sh.SourceID, &sh.SourceVersion, &sh.Price, &sh.Collection)
+		&sh.CreatedAt, &sh.UpdatedAt, &sh.PublicRead, &sh.SourceID, &sh.SourceVersion, &sh.Price, &sh.Collection, &sh.UploadOnly)
 	if err != nil {
 		return nil, err
 	}
@@ -269,7 +270,7 @@ func scanShare(sc rowScanner) (*shareRow, error) {
 const shareSelectColumns = `id, owner_id, node_id, token_hash, token_prefix, token_enc, password_hash, has_password,
 	allow_preview, allow_download, expires_at, revoked_at, views, downloads, auth_version, created_at, updated_at,
 	public_read, COALESCE(source_share_id,''), COALESCE(source_version,0),
-	COALESCE((SELECT price_cents FROM share_prices WHERE share_id=shares.id),0), collection_name`
+	COALESCE((SELECT price_cents FROM share_prices WHERE share_id=shares.id),0), collection_name, upload_only`
 
 func (s *Service) loadOwnedShare(ctx context.Context, ownerID, shareID string) (*shareRow, *domain.APIError) {
 	sh, err := scanShare(s.database.QueryRow(ctx, `SELECT `+shareSelectColumns+` FROM shares WHERE id = ? AND owner_id = ?`, shareID, ownerID))
@@ -455,6 +456,7 @@ func (s *Service) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		Collection   string   `json:"collection_name"`
 		Password     string   `json:"password"`
 		AutoPassword bool     `json:"auto_password"`
+		UploadOnly   bool     `json:"upload_only"`
 		expiryFields
 		AllowPreview  *bool `json:"allow_preview"`
 		AllowDownload *bool `json:"allow_download"`
@@ -464,6 +466,10 @@ func (s *Service) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var node *domain.NodeDTO
+	if req.UploadOnly && req.IDs != nil {
+		httpwrap.WriteError(w, r, errInvalid("请选择一个文件夹收集文件"))
+		return
+	}
 	if req.IDs != nil {
 		if req.NodeID != "" {
 			httpwrap.WriteError(w, r, errInvalid("请选择单项分享或分享合集"))
@@ -486,6 +492,10 @@ func (s *Service) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		node, err = loadNode(r.Context(), s.database, p.UserID, req.NodeID)
 		if err != nil {
 			httpwrap.WriteError(w, r, asError(err))
+			return
+		}
+		if req.UploadOnly && (node.Kind != "folder" || node.Locked) {
+			httpwrap.WriteError(w, r, errInvalid("请选择未锁定的文件夹收集文件"))
 			return
 		}
 	}
@@ -535,6 +545,9 @@ func (s *Service) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 	if req.AllowDownload != nil {
 		allowDownload = *req.AllowDownload
 	}
+	if req.UploadOnly {
+		allowPreview, allowDownload = false, false
+	}
 	shareID := newID("shr")
 	now := nowTime.Format(time.RFC3339Nano)
 	prefix := token
@@ -554,10 +567,10 @@ func (s *Service) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		}
 		_, err := tx.Exec(ctx, `
    INSERT INTO shares (id, owner_id, node_id, token_hash, token_prefix, token_enc, password_hash, has_password,
-    allow_preview, allow_download, expires_at, revoked_at, views, downloads, auth_version, created_at, updated_at, collection_name)
-   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, 0, 1, ?, ?, ?)
+    allow_preview, allow_download, expires_at, revoked_at, views, downloads, auth_version, created_at, updated_at, collection_name, upload_only, public_read)
+   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, 0, 1, ?, ?, ?, ?, ?)
   `, shareID, p.UserID, node.ID, hashToken(token), prefix, tokenEnc, passwordHash, flag(hasPassword),
-			flag(allowPreview), flag(allowDownload), expiresAt, now, now, req.Collection)
+			flag(allowPreview), flag(allowDownload), expiresAt, now, now, req.Collection, flag(req.UploadOnly), flag(!req.UploadOnly))
 		if err != nil {
 			return err
 		}
@@ -571,7 +584,7 @@ func (s *Service) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.recordAudit(r, p, "share.create", shareID, map[string]any{
-		"node_id": node.ID, "item_count": max(1, len(members)), "has_password": hasPassword, "allow_preview": allowPreview, "allow_download": allowDownload,
+		"node_id": node.ID, "item_count": max(1, len(members)), "upload_only": req.UploadOnly, "has_password": hasPassword, "allow_preview": allowPreview, "allow_download": allowDownload,
 	})
 	dto := domain.ShareDTO{
 		ID:            shareID,
@@ -585,6 +598,7 @@ func (s *Service) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		ExtractCode:   plainCode,
 		URL:           shareURL(s.cfg, token),
 		HasPassword:   hasPassword,
+		UploadOnly:    req.UploadOnly,
 		AllowPreview:  allowPreview,
 		AllowDownload: allowDownload,
 		ExpiresAt:     expiresAt,

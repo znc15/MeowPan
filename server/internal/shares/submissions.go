@@ -1,11 +1,16 @@
 package shares
 
 import (
+	"context"
+	"database/sql"
 	"io"
 	"mime"
 	"net/http"
+	"path"
 	"strconv"
 	"strings"
+
+	"golang.org/x/text/unicode/norm"
 
 	"github.com/meowpan/server/internal/db"
 	"github.com/meowpan/server/internal/domain"
@@ -13,16 +18,121 @@ import (
 	"github.com/meowpan/server/internal/httpwrap"
 )
 
+type submissionItem struct {
+	SubmitterName string `json:"submitter_name"`
+	ID            string `json:"id"`
+	DisplayName   string `json:"display_name"`
+	ParentID      string `json:"parent_id"`
+	ParentName    string `json:"parent_name"`
+	ShareID       string `json:"share_id"`
+	CreatedAt     string `json:"created_at"`
+	SizeBytes     int64  `json:"size_bytes,string"`
+	CanApprove    bool   `json:"can_approve"`
+}
+
+type submissionPage struct {
+	httpwrap.ListPage
+	Items    []submissionItem `json:"items"`
+	AllTotal int              `json:"all_total"`
+}
+
 func (s *Service) submissions(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	items, e := db.Project(ctx, s.database, `SELECT d.id,d.display_name,d.created_at,d.share_id,o.size_bytes,COALESCE(n.display_name,'') AS parent_name
- FROM share_submissions d JOIN objects o ON d.object_id=o.id LEFT JOIN nodes n ON n.id=d.parent_id AND n.deleted_at IS NULL
- WHERE d.owner_id=? ORDER BY d.created_at DESC`, domain.PrincipalFromContext(ctx).UserID)
-	if e != nil {
-		httpwrap.WriteError(w, r, asError(e))
+	q := r.URL.Query()
+	var result submissionPage
+	if q.Has("page") || q.Has("limit") || q.Has("q") || q.Has("share_id") {
+		page, ae := httpwrap.ParseListPage(r)
+		if ae != nil {
+			httpwrap.WriteError(w, r, ae)
+			return
+		}
+		result.ListPage = page
+	}
+	uid := domain.PrincipalFromContext(r.Context()).UserID
+	if err := s.listSubmissions(r.Context(), uid, strings.TrimSpace(q.Get("share_id")), strings.TrimSpace(q.Get("q")), &result); err != nil {
+		httpwrap.WriteError(w, r, asError(err))
 		return
 	}
-	httpwrap.WriteJSON(w, r, 200, items)
+	if result.Limit == 0 {
+		httpwrap.WriteJSON(w, r, 200, result.Items)
+		return
+	}
+	httpwrap.WriteJSON(w, r, 200, result)
+}
+
+const submissionParent = ` LEFT JOIN nodes n ON n.id=d.parent_id AND n.owner_id=d.owner_id
+ AND n.kind='folder' AND n.deleted_at IS NULL`
+const submissionOrder = " ORDER BY d.created_at DESC,d.id DESC"
+
+func (s *Service) listSubmissions(ctx context.Context, uid, shareID, term string, result *submissionPage) error {
+	query := s.database.SQL.QueryContext
+	args := []any{uid}
+	suffix := submissionOrder
+	result.Items = make([]submissionItem, 0, result.Limit)
+	if result.Limit > 0 {
+		tx, err := s.database.SQL.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		query = tx.QueryContext
+		from := " FROM share_submissions d"
+		match := "1=1"
+		var filters []any
+		if shareID != "" {
+			match += " AND d.share_id=?"
+			filters = append(filters, shareID)
+		}
+		if term != "" {
+			from += submissionParent
+			parent := s.database.NameMatch()
+			file := strings.Replace(parent, "n.display_name", "d.display_name", 1)
+			match += " AND (" + file + " OR " + parent + ")"
+			pattern := db.ContainsPattern(term)
+			filters = append(filters, pattern, pattern)
+		}
+		count := "SELECT COUNT(*),COUNT(*) FILTER (WHERE " + match + ")" + from + " WHERE d.owner_id=?"
+		if err := tx.QueryRowContext(ctx, s.database.Rebind(count), append(filters, uid)...).Scan(&result.AllTotal, &result.Total); err != nil {
+			return err
+		}
+		result.SetTotal(result.Total)
+		if result.Total == 0 {
+			return nil
+		}
+		suffix = " AND " + match + submissionOrder + " LIMIT ? OFFSET ?"
+		args = append(args, filters...)
+		args = append(args, result.Limit, result.Offset())
+	}
+	// Trace each distinct destination on this page back to its original share.
+	// Stopping the link does not invalidate files already in the inbox.
+	stmt := `WITH RECURSIVE inbox AS (
+ SELECT d.id,d.display_name,d.parent_id,d.share_id,d.created_at,d.object_id,d.submitted_by,n.display_name AS parent_name,
+        n.locked,n.parent_id AS next_id,s.node_id AS root_id
+ FROM share_submissions d` + submissionParent + `
+ LEFT JOIN shares s ON s.id=d.share_id AND s.owner_id=d.owner_id
+ WHERE d.owner_id=?` + suffix + `
+ ), paths(parent_id,root_id,id,next_id) AS (
+ SELECT parent_id,root_id,parent_id,next_id FROM inbox WHERE locked=0 AND root_id IS NOT NULL
+ UNION
+ SELECT p.parent_id,p.root_id,n.id,n.parent_id FROM paths p JOIN nodes n ON n.id=p.next_id
+ WHERE p.id<>p.root_id AND n.owner_id=? AND n.kind='folder' AND n.deleted_at IS NULL
+ )
+ SELECT d.id,d.display_name,d.parent_id,COALESCE(d.parent_name,''),d.share_id,d.created_at,o.size_bytes,p.id IS NOT NULL,COALESCE(u.name,'')
+ FROM inbox d JOIN objects o ON o.id=d.object_id
+ LEFT JOIN users u ON u.id=d.submitted_by
+ LEFT JOIN paths p ON p.parent_id=d.parent_id AND p.root_id=d.root_id AND p.id=d.root_id` + submissionOrder
+	rows, err := query(ctx, s.database.Rebind(stmt), append(args, uid)...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var item submissionItem
+		if err := rows.Scan(&item.ID, &item.DisplayName, &item.ParentID, &item.ParentName, &item.ShareID, &item.CreatedAt, &item.SizeBytes, &item.CanApprove, &item.SubmitterName); err != nil {
+			return err
+		}
+		result.Items = append(result.Items, item)
+	}
+	return rows.Err()
 }
 
 func (s *Service) downloadSubmission(w http.ResponseWriter, r *http.Request) {
@@ -63,9 +173,15 @@ func (s *Service) downloadSubmission(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.Copy(httpwrap.ThrottleDownload(r, s.database, uid, w), io.LimitReader(rc, size))
 }
 
+type pendingSubmission struct {
+	shareID, parent, object, name, fileType, mediaKind, etag, author string
+}
+
 func (s *Service) review(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Approve *bool `json:"approve"`
+		Approve     *bool  `json:"approve"`
+		Conflict    string `json:"conflict"`
+		DisplayName string `json:"display_name"`
 	}
 	if ae := httpwrap.DecodeJSON(r, &body); ae != nil {
 		httpwrap.WriteError(w, r, ae)
@@ -75,58 +191,121 @@ func (s *Service) review(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, errInvalid("请选择审核结果"))
 		return
 	}
+	if body.Conflict != "" && body.Conflict != "keep_both" {
+		httpwrap.WriteError(w, r, errInvalid("无效的重名处理方式"))
+		return
+	}
+	if !*body.Approve && (body.Conflict != "" || body.DisplayName != "") {
+		httpwrap.WriteError(w, r, errInvalid("拒绝投稿时无需设置文件名"))
+		return
+	}
+	if body.DisplayName != "" {
+		if body.Conflict != "" {
+			httpwrap.WriteError(w, r, errInvalid("请在指定文件名和保留两者中选择一项"))
+			return
+		}
+		body.DisplayName = norm.NFC.String(strings.TrimSpace(body.DisplayName))
+		if !validName(body.DisplayName) {
+			httpwrap.WriteError(w, r, errInvalid("文件名无效"))
+			return
+		}
+	}
 	ctx := r.Context()
 	uid, id := domain.PrincipalFromContext(ctx).UserID, r.PathValue("id")
 	err := s.database.WithTx(ctx, func(tx *db.Tx) error {
-		var obj, parent, shareID string
-		var size int64
-		if e := tx.QueryRow(ctx, `SELECT d.share_id,d.parent_id,d.object_id,o.size_bytes FROM share_submissions d JOIN objects o ON d.object_id=o.id
-  WHERE d.id=? AND d.owner_id=?`, id, uid).Scan(&shareID, &parent, &obj, &size); e != nil {
-			return e
+		// Only the reviewer who claimed this row may publish or release it.
+		// Any failure rolls the claim back along with the rest of the decision.
+		var d pendingSubmission
+		if err := tx.QueryRow(ctx, `DELETE FROM share_submissions WHERE id=? AND owner_id=?
+ RETURNING share_id,parent_id,object_id,display_name,file_type,media_kind,etag,COALESCE(submitted_by,'anonymous')`, id, uid).
+			Scan(&d.shareID, &d.parent, &d.object, &d.name, &d.fileType, &d.mediaKind, &d.etag, &d.author); err != nil {
+			return err
 		}
-		action := "reject"
 		now := nowString()
 		if *body.Approve {
-			action = "approve"
-			var root string
-			if e := tx.QueryRow(ctx, "SELECT node_id FROM shares WHERE id=? AND owner_id=?", shareID, uid).Scan(&root); e != nil {
-				return e
-			}
-			if _, e := inherit(ctx, tx, uid, root, parent, nil, grant{}); e != nil {
-				return e
-			}
-			if ae := files.CheckDAVLock(ctx, tx, uid, parent, false); ae != nil {
-				return ae
-			}
-			if e := db.Changed(tx.Exec(ctx, `INSERT INTO nodes(id,space_id,owner_id,parent_id,display_name,normalized_name,kind,file_type,media_kind,object_id,policy_id,size_bytes,sha256,etag,mime_type,created_at,updated_at)
-    SELECT d.id,d.owner_id,d.owner_id,d.parent_id,d.display_name,d.display_name,'file',d.file_type,d.media_kind,d.object_id,o.policy_id,o.size_bytes,o.sha256,d.etag,o.mime_type,?,?
-    FROM share_submissions d JOIN objects o ON o.id=d.object_id JOIN nodes n ON n.id=d.parent_id
-    WHERE d.id=? AND d.owner_id=? AND n.deleted_at IS NULL AND n.locked=0`, now, now, id, uid)); e != nil {
-				if strings.Contains(strings.ToLower(e.Error()), "unique") {
-					return statusErr(409, domain.CodeNameConflict, "目录中已有同名文件", false)
+			if body.DisplayName != "" {
+				if !strings.EqualFold(path.Ext(d.name), path.Ext(body.DisplayName)) {
+					return errInvalid("请保留原文件扩展名")
 				}
-				return e
+				d.name = body.DisplayName
 			}
-			if _, e := tx.Exec(ctx, `INSERT INTO node_versions(id,node_id,version_no,object_id,size_bytes,sha256,etag,author_id,note,created_at)
-   SELECT ?,id,1,object_id,size_bytes,sha256,etag,'anonymous','submission',? FROM nodes WHERE id=?`, newID("ver"), now, id); e != nil {
-				return e
+			if err := s.approveSubmission(ctx, tx, uid, id, now, d, body.Conflict == "keep_both"); err != nil {
+				return err
 			}
-		} else {
-			if _, e := tx.Exec(ctx, "UPDATE objects SET ref_count=0,purge_after=? WHERE id=?", now, obj); e != nil {
-				return e
-			}
-			if _, e := tx.Exec(ctx, "UPDATE users SET quota_used_bytes=quota_used_bytes-?,updated_at=? WHERE id=?", size, now, uid); e != nil {
-				return e
-			}
+			return auditChange(ctx, tx, d.shareID, id, "approve")
 		}
-		if e := db.Changed(tx.Exec(ctx, "DELETE FROM share_submissions WHERE id=? AND owner_id=?", id, uid)); e != nil {
-			return e
+		var size int64
+		if err := tx.QueryRow(ctx, `UPDATE objects SET ref_count=ref_count-1,
+ purge_after=CASE WHEN ref_count=1 THEN ? ELSE NULL END WHERE id=? AND ref_count>0 RETURNING size_bytes`, now, d.object).Scan(&size); err != nil {
+			return err
 		}
-		return auditChange(ctx, tx, shareID, id, action)
+		if err := db.Changed(tx.Exec(ctx, "UPDATE users SET quota_used_bytes=quota_used_bytes-?,updated_at=? WHERE id=?", size, now, uid)); err != nil {
+			return err
+		}
+		return auditChange(ctx, tx, d.shareID, id, "reject")
 	})
 	if err != nil {
 		httpwrap.WriteError(w, r, asError(err))
 		return
 	}
 	httpwrap.WriteNoContent(w, r)
+}
+
+func (s *Service) approveSubmission(ctx context.Context, tx *db.Tx, uid, id, now string, d pendingSubmission, keepBoth bool) error {
+	query := `SELECT s.node_id,n.locked FROM shares s JOIN nodes n ON n.owner_id=s.owner_id
+ WHERE s.id=? AND s.owner_id=? AND n.id=? AND n.kind='folder' AND n.deleted_at IS NULL`
+	if s.database.Dialect == db.DialectPostgres {
+		// Match the upload/DAV lock order but allow other reviewers to publish in parallel.
+		if _, err := tx.Exec(ctx, "SELECT id FROM users WHERE id=? FOR KEY SHARE", uid); err != nil {
+			return err
+		}
+		query += " FOR SHARE OF n"
+	}
+	var root string
+	var locked bool
+	if err := tx.QueryRow(ctx, query, d.shareID, uid, d.parent).Scan(&root, &locked); err != nil {
+		return err
+	}
+	if locked {
+		return statusErr(http.StatusLocked, domain.CodePermissionDenied, "目标目录已锁定", false)
+	}
+	if d.parent != root {
+		if _, err := inherit(ctx, tx, uid, root, d.parent, nil, grant{}); err != nil {
+			return err
+		}
+	}
+	if ae := files.CheckDAVLock(ctx, tx, uid, d.parent, false); ae != nil {
+		return ae
+	}
+	// Let the active-name index arbitrate concurrent inserts without aborting
+	// the PostgreSQL transaction on a collision.
+	name := d.name
+	for i := 1; ; i++ {
+		res, err := tx.Exec(ctx, `INSERT INTO nodes(id,space_id,owner_id,parent_id,display_name,normalized_name,kind,file_type,media_kind,object_id,policy_id,size_bytes,sha256,etag,mime_type,created_at,updated_at)
+ SELECT ?,?,?,?,?,?,'file',?,?,o.id,o.policy_id,o.size_bytes,o.sha256,?,o.mime_type,?,? FROM objects o WHERE o.id=?
+ ON CONFLICT (owner_id,parent_id,normalized_name) WHERE deleted_at IS NULL DO NOTHING`,
+			id, uid, uid, d.parent, name, name, d.fileType, d.mediaKind, d.etag, now, now, d.object)
+		if err != nil {
+			return err
+		}
+		if count, err := res.RowsAffected(); err != nil {
+			return err
+		} else if count == 1 {
+			break
+		}
+		if !keepBoth || i >= 1000 {
+			return statusErr(409, domain.CodeNameConflict, "目录中已有同名文件", false)
+		}
+		ext := path.Ext(d.name)
+		base := strings.TrimSuffix(d.name, ext)
+		suffix := " (" + strconv.Itoa(i+1) + ")" + ext
+		if len(suffix) > 255 {
+			return statusErr(409, domain.CodeNameConflict, "请指定更短的文件名", false)
+		}
+		base = strings.ToValidUTF8(base[:min(len(base), 255-len(suffix))], "")
+		name = strings.TrimSpace(base + suffix)
+	}
+	_, err := tx.Exec(ctx, `INSERT INTO node_versions(id,node_id,version_no,object_id,size_bytes,sha256,etag,author_id,note,created_at)
+ SELECT ?,id,1,object_id,size_bytes,sha256,etag,?,'submission',? FROM nodes WHERE id=?`, newID("ver"), d.author, now, id)
+	return err
 }

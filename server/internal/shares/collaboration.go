@@ -84,6 +84,14 @@ func validName(name string) bool {
 	return name != "" && len(name) <= 255 && name != "." && name != ".." && !strings.ContainsAny(name, "/\\:\x00\r\n")
 }
 
+func submissionLimit(siteMax int64) int64 {
+	const maxBytes = 100 << 20
+	if siteMax <= 0 {
+		return maxBytes
+	}
+	return min(siteMax, maxBytes)
+}
+
 func (s *Service) putContent(w http.ResponseWriter, r *http.Request) {
 	ctx, q := r.Context(), r.URL.Query()
 	id, action := q.Get("parent_id"), create
@@ -116,15 +124,45 @@ func (s *Service) putContent(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, errInvalid("文件名无效"))
 		return
 	}
-	pending := p == nil && action == create
-	if p == nil {
+	// A retry after a lost response uses the same queue item key. Scope the
+	// receipt by share ID, never by a URL containing the private link token.
+	var key, receiptPath string
+	var params []byte
+	if sc.Share.UploadOnly {
+		key = strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+		if len(key) > 128 {
+			httpwrap.WriteError(w, r, errInvalid("请求标识过长"))
+			return
+		}
+		receiptPath = "/shares/" + sc.Share.ID + "/content"
+		params = []byte(strconv.Itoa(sc.Share.AuthVersion) + ":" + strconv.FormatInt(in.Size, 10) + ":" + name)
+	}
+	replay := func() bool {
+		if key == "" {
+			return false
+		}
+		_, _, found, ae := httpwrap.CheckIdempotency(ctx, s.database, in.User, r.Method, receiptPath, key, params)
+		if ae != nil {
+			httpwrap.WriteError(w, r, ae)
+			return true
+		}
+		if found {
+			httpwrap.WriteJSON(w, r, http.StatusOK, map[string]bool{"pending": true})
+		}
+		return found
+	}
+	if replay() {
+		return
+	}
+	pending := (p == nil || sc.Share.UploadOnly) && action == create
+	if p == nil || sc.Share.UploadOnly {
 		if ok, retry := s.database.CheckRateLimit(ctx, "share_write:"+sc.Share.ID+":"+clientIP(r), 20, 10*time.Minute); !ok {
 			ae = statusErr(429, domain.CodeRateLimited, "投稿过于频繁", true)
 			ae.RetryAfterSeconds = &retry
 			httpwrap.WriteError(w, r, ae)
 			return
 		}
-		in.Max = min(in.Max, 100<<20)
+		in.Max = submissionLimit(in.Max)
 	}
 	if pending {
 		// Use a private temporary name so a blind drop cannot probe the owner's filenames.
@@ -153,6 +191,11 @@ func (s *Service) putContent(w http.ResponseWriter, r *http.Request) {
 			return e
 		}
 		if pending {
+			if key != "" {
+				if err := httpwrap.SaveIdempotency(ctx, tx, in.User, r.Method, receiptPath, key, params, http.StatusOK, []byte(`{"pending":true}`)); err != nil {
+					return err
+				}
+			}
 			var count int
 			if e := tx.QueryRow(ctx, "SELECT COUNT(*) FROM share_submissions WHERE owner_id=? AND share_id=?", in.User, sc.Share.ID).Scan(&count); e != nil {
 				return e
@@ -160,11 +203,22 @@ func (s *Service) putContent(w http.ResponseWriter, r *http.Request) {
 			if count >= 100 {
 				return statusErr(409, domain.CodeQuotaExceeded, "待审核文件已满", false)
 			}
-			if e := db.Changed(tx.Exec(ctx, `INSERT INTO share_submissions(id,owner_id,share_id,parent_id,object_id,display_name,file_type,media_kind,etag,created_at)
-    SELECT id,owner_id,?,parent_id,object_id,?,file_type,media_kind,etag,created_at FROM nodes WHERE id=?`, sc.Share.ID, name, nodeID)); e != nil {
+			var sender *string
+			if p != nil {
+				sender = &p.UserID
+			}
+			if e := db.Changed(tx.Exec(ctx, `INSERT INTO share_submissions(id,owner_id,share_id,parent_id,object_id,display_name,file_type,media_kind,etag,created_at,submitted_by)
+    SELECT id,owner_id,?,parent_id,object_id,?,file_type,media_kind,etag,created_at,? FROM nodes WHERE id=?`, sc.Share.ID, name, sender, nodeID)); e != nil {
 				return e
 			}
 			if _, e := tx.Exec(ctx, "DELETE FROM nodes WHERE id=?", nodeID); e != nil {
+				return e
+			}
+			// A batch of files for one link needs only one unread alert.
+			if _, e := tx.Exec(ctx, `INSERT INTO notify_events(user_id,event_key,event_type,resource_id,detail,occurred_at)
+				SELECT ?,?,'share.submitted',?,?,? WHERE NOT EXISTS (
+					SELECT 1 FROM notify_events WHERE user_id=? AND resource_id=? AND event_type='share.submitted' AND read_at IS NULL
+				)`, in.User, "submission:"+nodeID, sc.Share.ID, n.DisplayName, nowString(), in.User, sc.Share.ID); e != nil {
 				return e
 			}
 		} else {
@@ -184,6 +238,10 @@ func (s *Service) putContent(w http.ResponseWriter, r *http.Request) {
 	}
 	_, err := files.NewService(s.database, s.cfg, s.authSvc, s.storageReg, nil).StoreStream(ctx, in, r.Body)
 	if err != nil {
+		// A concurrent attempt may have committed while we were streaming.
+		if replay() {
+			return
+		}
 		httpwrap.WriteError(w, r, asError(err))
 		return
 	}

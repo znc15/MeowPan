@@ -84,7 +84,7 @@ func (s *Service) CountVisible(ctx context.Context, uid string) (int, error) {
 
 const shareColumns = `SELECT s.id, s.node_id, s.token_enc, s.has_password, s.allow_preview, s.allow_download, s.expires_at, s.revoked_at,
 	s.views, s.downloads, s.created_at, n.display_name, n.kind, n.file_type, n.size_bytes,
-	COALESCE(p.label, ''),s.source_share_id IS NOT NULL,s.collection_name,
+	COALESCE(p.label, ''),s.source_share_id IS NOT NULL,s.upload_only,s.collection_name,
  CASE WHEN s.collection_name<>'' THEN (SELECT COUNT(*) FROM share_items i WHERE i.share_id=s.id) ELSE 0 END
 	FROM shares s JOIN nodes n ON n.id = s.node_id
 	LEFT JOIN storage_policies p ON p.id = n.policy_id WHERE `
@@ -213,7 +213,7 @@ func (s *Service) readShareRows(rows *sql.Rows, err error) ([]domain.ShareDTO, e
 		var count int
 		if err := rows.Scan(&dto.ID, &dto.NodeID, &tokenEnc, &hasPw, &allowPrev, &allowDl, &expires, &revoked,
 			&dto.Views, &dto.Downloads, &dto.CreatedAt,
-			&dto.NodeName, &dto.NodeKind, &dto.FileType, &size, &dto.PolicyName, &fromSource, &collection, &count); err != nil {
+			&dto.NodeName, &dto.NodeKind, &dto.FileType, &size, &dto.PolicyName, &fromSource, &dto.UploadOnly, &collection, &count); err != nil {
 			return nil, err
 		}
 		dto.SizeBytes = domain.FormatBytesString(size)

@@ -57,6 +57,7 @@ func invalid(message string) *domain.APIError {
 }
 
 type event struct {
+	ShareID  string  `json:"share_id,omitempty"`
 	Seq      int     `json:"id,string"`
 	Type     string  `json:"type"`
 	Title    string  `json:"title"`
@@ -67,6 +68,7 @@ type event struct {
 }
 
 var titles = map[string]string{
+	"share.submitted":      "收到新投稿",
 	"report.reviewed":      "分享处理结果",
 	"appeal.reviewed":      "申诉处理结果",
 	"file.uploaded":        "文件上传完成",
@@ -105,7 +107,8 @@ func (s *Service) list(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	stmt := `SELECT seq,event_type,detail,occurred_at,read_at,
-		CASE WHEN event_type IN ('report.reviewed','appeal.reviewed') THEN resource_id ELSE '' END
+		CASE WHEN event_type IN ('report.reviewed','appeal.reviewed') THEN resource_id ELSE '' END,
+		CASE WHEN event_type='share.submitted' THEN resource_id ELSE '' END
 		FROM notify_events WHERE user_id=?`
 	args := []any{uid}
 	if before > 0 {
@@ -127,7 +130,7 @@ func (s *Service) list(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		var e event
-		if err = rows.Scan(&e.Seq, &e.Type, &e.Detail, &e.Occurred, &e.Read, &e.ReportID); err != nil {
+		if err = rows.Scan(&e.Seq, &e.Type, &e.Detail, &e.Occurred, &e.Read, &e.ReportID, &e.ShareID); err != nil {
 			httpwrap.WriteError(w, r, nil)
 			return
 		}
