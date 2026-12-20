@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
+	"time"
+	"unicode"
 
 	"github.com/meowpan/server/internal/db"
 	"github.com/meowpan/server/internal/domain"
@@ -77,17 +80,82 @@ func (s *Service) browseValues() (tags, meta string) {
 	return "json_each(n.tags_json) AS t", "json_each(n.custom_meta_json) AS m"
 }
 
+var validExtension = regexp.MustCompile(`^[\pL\pN_+-]+(\.[\pL\pN_+-]+)*$`)
+
+func searchBounds(q url.Values) (ext, from, before string, ae *domain.APIError) {
+	if q.Has("extension") {
+		_, ext = normalizeName(strings.TrimPrefix(strings.TrimSpace(q.Get("extension")), "."))
+		if len([]rune(ext)) > 32 || !validExtension.MatchString(ext) {
+			return "", "", "", errInvalid("扩展名无效")
+		}
+		ext = strings.ToLower(ext)
+	}
+	for _, key := range []string{"updated_from", "updated_before"} {
+		if !q.Has(key) {
+			continue
+		}
+		t, err := time.Parse(time.RFC3339Nano, q.Get(key))
+		if err != nil {
+			return "", "", "", errInvalid("修改时间无效")
+		}
+		// Nodes use UTC RFC3339Nano. Dropping Z places an exact second
+		// before its fractional timestamps in both databases.
+		bound := strings.TrimSuffix(t.UTC().Format(time.RFC3339Nano), "Z")
+		if key == "updated_from" {
+			from = bound
+		} else {
+			before = bound
+		}
+	}
+	if from != "" && before != "" && from >= before {
+		return "", "", "", errInvalid("修改时间区间无效")
+	}
+	return ext, from, before, nil
+}
+
+// SQLite LIKE already ignores ASCII case. Use the registered Unicode fold
+// only for terms with non-ASCII case pairs, avoiding a Go call for every row.
+func (s *Service) browseLower(term string) string {
+	if s.database.Dialect != db.DialectSQLite {
+		return "LOWER"
+	}
+	for _, r := range term {
+		if r > unicode.MaxASCII && unicode.ToUpper(r) != unicode.ToLower(r) {
+			return "meowpan_lower"
+		}
+	}
+	return ""
+}
+
 func (s *Service) browseFilters(q url.Values, search, tag, typ, media string) ([]string, []any, *domain.APIError) {
 	var where []string
 	var args []any
+	ext, from, before, ae := searchBounds(q)
+	if ae != nil {
+		return nil, nil, ae
+	}
+	if ext != "" {
+		lower := s.browseLower(ext)
+		where = append(where, "n.kind = 'file' AND "+lower+"(n.normalized_name) LIKE ? ESCAPE '!'")
+		args = append(args, "%."+strings.ReplaceAll(ext, "_", "!_"))
+	}
+	if from != "" {
+		where = append(where, "RTRIM(n.updated_at, 'Z') >= ?")
+		args = append(args, from)
+	}
+	if before != "" {
+		where = append(where, "RTRIM(n.updated_at, 'Z') < ?")
+		args = append(args, before)
+	}
 	tags, meta := s.browseValues()
 	if search != "" {
 		_, name := normalizeName(search)
 		pattern := db.ContainsPattern(name)
-		where = append(where, `(LOWER(n.normalized_name) LIKE ? ESCAPE '!'
-			OR n.policy_id IN (SELECT id FROM storage_policies WHERE LOWER(label) LIKE ? ESCAPE '!' OR LOWER(name) LIKE ? ESCAPE '!')
-			OR (n.tags_json <> '[]' AND EXISTS (SELECT 1 FROM `+tags+` WHERE LOWER(t.value) LIKE ? ESCAPE '!'))
-			OR (n.custom_meta_json <> '{}' AND EXISTS (SELECT 1 FROM `+meta+` WHERE LOWER(m.value) LIKE ? ESCAPE '!')))`)
+		lower := s.browseLower(name)
+		where = append(where, `(`+lower+`(n.normalized_name) LIKE ? ESCAPE '!'
+			OR n.policy_id IN (SELECT id FROM storage_policies WHERE `+lower+`(label) LIKE ? ESCAPE '!' OR `+lower+`(name) LIKE ? ESCAPE '!')
+			OR (n.tags_json <> '[]' AND EXISTS (SELECT 1 FROM `+tags+` WHERE `+lower+`(t.value) LIKE ? ESCAPE '!'))
+			OR (n.custom_meta_json <> '{}' AND EXISTS (SELECT 1 FROM `+meta+` WHERE `+lower+`(m.value) LIKE ? ESCAPE '!')))`)
 		args = append(args, pattern, pattern, pattern, pattern, pattern)
 	}
 	if name := q.Get("name"); name != "" {
@@ -154,7 +222,7 @@ func (s *Service) writeBrowsePage(w http.ResponseWriter, r *http.Request, uid, p
 		page.Cursor, page.Previous = &current, &previous
 	}
 	parents := map[string]bool{}
-	if scope == "folder" {
+	if scope != "all" {
 		parents[parent] = true
 	}
 	for _, n := range nodes {
@@ -170,7 +238,7 @@ func (s *Service) writeBrowsePage(w http.ResponseWriter, r *http.Request, uid, p
 			httpwrap.WriteError(w, r, browseError("读取目录路径失败"))
 			return
 		}
-		if _, ok := page.Parents[parent]; scope == "folder" && !ok && parent != "root" {
+		if _, ok := page.Parents[parent]; scope != "all" && !ok && parent != "root" {
 			httpwrap.WriteError(w, r, errNotFound())
 			return
 		}
@@ -257,9 +325,11 @@ func (s *Service) browseCounts(ctx context.Context, uid string, counts map[strin
 
 func (s *Service) browseTags(ctx context.Context, uid, parent string, page *browsePage) error {
 	tags, _ := s.browseValues()
-	rows, err := s.database.Query(ctx, `SELECT DISTINCT t.value FROM nodes n CROSS JOIN `+tags+`
-		WHERE n.owner_id = ? AND n.parent_id = ? AND n.deleted_at IS NULL AND n.tags_json <> '[]'
-		AND t.value <> '' ORDER BY t.value LIMIT 32`, uid, parent)
+	// Decode each distinct tag set once, even when a whole folder was tagged together.
+	rows, err := s.database.Query(ctx, `SELECT DISTINCT t.value FROM (
+			SELECT DISTINCT tags_json FROM nodes WHERE owner_id = ? AND parent_id = ?
+			AND deleted_at IS NULL AND tags_json <> '[]'
+		) n CROSS JOIN `+tags+` WHERE t.value <> '' ORDER BY t.value LIMIT 32`, uid, parent)
 	if err != nil {
 		return err
 	}

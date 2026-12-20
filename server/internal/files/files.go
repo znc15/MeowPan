@@ -40,7 +40,7 @@ func (s *Service) handleListFiles(w http.ResponseWriter, r *http.Request) {
 	if scope == "" {
 		scope = "folder"
 	}
-	if scope != "folder" && scope != "all" {
+	if scope != "folder" && scope != "all" && !(browse && scope == "tree") {
 		httpwrap.WriteError(w, r, errInvalid("scope 参数无效"))
 		return
 	}
@@ -93,6 +93,16 @@ func (s *Service) handleListFiles(w http.ResponseWriter, r *http.Request) {
 	if scope == "folder" {
 		where = append(where, "n.parent_id = ?")
 		args = append(args, parentID)
+	} else if scope == "tree" && parentID != "root" {
+		// Traverse folders only. A nonmatching folder can have matching files.
+		where = append(where, `n.parent_id IN (
+			WITH RECURSIVE folders(id) AS (
+				SELECT id FROM nodes WHERE id=? AND owner_id=? AND kind='folder' AND deleted_at IS NULL
+				UNION ALL
+				SELECT c.id FROM nodes c JOIN folders f ON c.parent_id=f.id
+				WHERE c.owner_id=? AND c.kind='folder' AND c.deleted_at IS NULL
+			) SELECT id FROM folders)`)
+		args = append(args, parentID, p.UserID, p.UserID)
 	}
 	if browse {
 		extra, values, apiErr := s.browseFilters(q, searchQ, tag, fileType, mediaKind)
@@ -165,6 +175,11 @@ func (s *Service) handleListFiles(w http.ResponseWriter, r *http.Request) {
 		binding = append(binding, "browse", q.Get("category"), q.Get("name"), q.Get("doc_type"))
 		if categoryID != "" {
 			binding = append(binding, categoryID)
+		}
+		for _, key := range []string{"extension", "updated_from", "updated_before"} {
+			if q.Has(key) {
+				binding = append(binding, key, q.Get(key))
+			}
 		}
 	}
 	scopeHash := httpwrap.HashScope(binding...)
