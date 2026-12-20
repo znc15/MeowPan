@@ -1,0 +1,62 @@
+.mp-drop-zone {
+  display: flex;
+  width: 100%;
+  min-height: 180px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 16px;
+  border: 0.5px dashed var(--md-outline);
+  border-radius: var(--md-radius-ctrl);
+  background: var(--md-surface-container-low);
+  color: var(--md-primary);
+}
+.mp-drop-zone[data-compact='true'] {
+  flex-direction: row;
+  min-height: 56px;
+}
+.mp-drop-zone:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+.mp-drop-zone:enabled:hover,
+.mp-drop-zone[data-dragging='true'] {
+  border-color: var(--md-primary);
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+}
+@media (pointer: coarse) {
+  .mp-drop-hint {
+    display: none;
+  }
+}
+#share-drop-progress {
+  display: block;
+  appearance: none;
+  width: 100%;
+  height: 4px;
+  margin-top: 8px;
+  border: 0;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--md-surface-container-high);
+}
+#share-drop-progress::-webkit-progress-bar {
+  background: var(--md-surface-container-high);
+}
+#share-drop-progress::-webkit-progress-value {
+  background: var(--md-primary);
+}
+#share-drop-progress::-moz-progress-bar {
+  background: var(--md-primary);
+}
+#share-drop-queue [data-status='submitted'] .mp-drop-status {
+  color: var(--rx-green-11);
+}
+#share-drop-queue [data-status='uploading'] .mp-drop-status {
+  color: var(--md-primary);
+}
+#share-drop-queue :is([data-status='failed'], [data-status='oversize']) .mp-drop-status {
+  color: var(--rx-red-11);
+}

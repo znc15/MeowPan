@@ -32,6 +32,7 @@ import { useApp } from '../lib/store';
 import ShareDocument from './ShareDocument';
 
 const SaveShare = lazy(() => import('../features/SaveShare'));
+const DropUpload = lazy(() => import('../features/DropUpload'));
 
 type PublicShareDTO = BasePublicShare & {
   payment_required?: boolean;
@@ -407,9 +408,11 @@ function UnlockCard({
                   : '验证中…'
                 : en
                   ? 'Unlock'
-                  : data.is_collection
-                    ? '查看合集'
-                    : '提取文件'}
+                  : data.upload_only
+                    ? '进入收集页'
+                    : data.is_collection
+                      ? '查看合集'
+                      : '提取文件'}
             </span>
           </button>
         </form>
@@ -1227,7 +1230,9 @@ function ShareBody({ token }: { token: string }) {
   return (
     <>
       <div className="mb-2 flex flex-wrap justify-end gap-2">
-        {!loading && !data.locked && !data.payment_required && <CopyShareLink token={token} />}
+        {!loading && !data.locked && !data.payment_required && !data.upload_only && (
+          <CopyShareLink token={token} />
+        )}
         <ReportButton shareId={data.share_id} />
       </div>
       {loading ? (
@@ -1248,6 +1253,24 @@ function ShareBody({ token }: { token: string }) {
           </p>
           <ShareCheckout token={token} priceCents={data.price_cents} onPaid={reload} />
         </div>
+      ) : data.upload_only ? (
+        data.node?.kind === 'folder' && can(data.node, 'create') && data.auth_version ? (
+          <Suspense fallback={<Spinner className="my-auto" />}>
+            <DropUpload
+              token={token}
+              folder={data.node}
+              authVersion={data.auth_version}
+              owner={data.owner_name}
+              expiresAt={data.expires_at}
+              maxBytes={Number(data.max_upload_bytes)}
+            />
+          </Suspense>
+        ) : (
+          <ShareErrorCard
+            message={en ? 'This link is not accepting files.' : '此链接已停止收集文件'}
+            onRetry={reload}
+          />
+        )
       ) : (
         <UnlockedView token={token} data={data} reload={reload} />
       )}
