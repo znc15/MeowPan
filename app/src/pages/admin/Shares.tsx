@@ -1,10 +1,10 @@
-import { useCallback, useState } from 'react';
-import ShareAccess from '../../features/ShareAccess';
+import { lazy, Suspense, useCallback, useState } from 'react';
+import Spinner from '../../components/ui/Spinner';
 import { money } from '../../lib/resources';
 import type { AdminShare } from '../../lib/api';
-import { formatDateTime } from '../../lib/i18n';
+import type { Locale } from '../../lib/i18n';
 import { useApp } from '../../lib/store';
-import { admin, changed, useQuery, useResource, value } from './data';
+import { admin, changed, useQuery, useResource, value, when } from './data';
 import { Check, Editor, Input } from './forms';
 import { collectionLabel } from './shareTarget';
 import {
@@ -20,6 +20,9 @@ import {
   Table,
 } from './ui';
 import './shares.css';
+import './file-list.css';
+
+const ShareAccess = lazy(() => import('../../features/ShareAccess'));
 
 type ManagedShare = AdminShare & {
   price_cents: number;
@@ -27,7 +30,8 @@ type ManagedShare = AdminShare & {
   derived: boolean;
   rule_count: number;
 };
-function summary(s: ManagedShare, en: boolean) {
+function summary(s: ManagedShare, locale: Locale) {
+  const en = locale === 'en-US';
   const code = s.has_password ? (en ? 'Code required' : '提取码') : '';
   if (s.upload_only) return [en ? 'File request' : '收集文件', code].filter(Boolean).join(' / ');
   if (s.is_collection) return [collectionLabel(s, en), code].filter(Boolean).join(' / ');
@@ -37,7 +41,7 @@ function summary(s: ManagedShare, en: boolean) {
   return [
     s.derived ? access.derived : s.public_read ? access.public : access.private,
     code,
-    s.price_cents ? money(s.price_cents) : '',
+    s.price_cents ? money(s.price_cents, locale) : '',
     s.rule_count ? (en ? `Rules: ${s.rule_count}` : s.rule_count + ' 条授权') : '',
   ]
     .filter(Boolean)
@@ -98,7 +102,7 @@ export default function Shares() {
               <tr key={s.id} data-admin-request={s.upload_only ? s.id : undefined}>
                 <td>
                   <strong>{s.node_name}</strong>
-                  <small>{summary(s as ManagedShare, en)}</small>
+                  <small>{summary(s as ManagedShare, locale)}</small>
                 </td>
                 <td>
                   {s.owner_name}
@@ -112,7 +116,7 @@ export default function Shares() {
                 </td>
                 <td>
                   <span className="share-stat-label">{en ? 'Expires' : '有效期'} </span>
-                  {s.expires_at ? formatDateTime(locale, s.expires_at) : en ? 'Never' : '永久'}
+                  {s.expires_at ? when(s.expires_at, locale) : en ? 'Never' : '永久'}
                 </td>
                 <td>
                   <Badge
@@ -126,7 +130,7 @@ export default function Shares() {
                 <td>
                   <div className="adm-row">
                     <button className="adm-link" onClick={() => edit(s.id)}>
-                      {en ? 'Details and settings' : '详情与编辑'}
+                      {en ? 'Edit details' : '详情与编辑'}
                     </button>
                     {s.status === 'active' &&
                       !s.upload_only &&
@@ -177,14 +181,16 @@ export default function Shares() {
       </Results>
       {access && (
         <Modal title={pricing} close={() => configure(null)}>
-          <ShareAccess
-            id={access.id}
-            root={{ id: access.node_id, display_name: access.node_name, kind: access.node_kind }}
-            done={() => {
-              configure(null);
-              done();
-            }}
-          />
+          <Suspense fallback={<Spinner />}>
+            <ShareAccess
+              id={access.id}
+              root={{ id: access.node_id, display_name: access.node_name, kind: access.node_kind }}
+              done={() => {
+                configure(null);
+                done();
+              }}
+            />
+          </Suspense>
         </Modal>
       )}
       {id && <ShareEditor id={id} close={() => edit('')} done={done} />}
@@ -220,7 +226,7 @@ function ShareEditor({ id, close, done }: { id: string; close: () => void; done:
               <dt>{en ? 'Owner' : '分享者'}</dt>
               <dd>{s.owner_email}</dd>
               <dt>{en ? 'Created' : '创建时间'}</dt>
-              <dd>{formatDateTime(locale, s.created_at)}</dd>
+              <dd>{when(s.created_at, locale)}</dd>
               <dt>{en ? 'Access code' : '提取码'}</dt>
               <dd>{s.has_password ? (en ? 'Required' : '已设置') : en ? 'None' : '未设置'}</dd>
               <dt>{en ? 'Views / Downloads' : '访问 / 下载'}</dt>
@@ -229,8 +235,6 @@ function ShareEditor({ id, close, done }: { id: string; close: () => void; done:
               </dd>
             </dl>
             <Editor
-              submit={en ? 'Save' : '保存'}
-              message={en ? 'Saved' : '已保存'}
               done={done}
               close={close}
               save={async (data) => {

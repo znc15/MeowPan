@@ -1,14 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, RefreshCw, Search } from 'lucide-react';
 import { ApiError, requestData, requestRaw, type AdminGroup, type AdminJob } from '../../lib/api';
+import type { Locale } from '../../lib/i18n';
 import { formatError } from '../../lib/i18n/errors';
 import { useApp } from '../../lib/store';
 import { taskNames } from '../../lib/resources';
-import { isTransferJob, transferInfo, transferNamesEn } from '../../lib/transferJob';
+import { transferInfo, transferNamesEn } from '../../lib/transferJob';
 import { useJobAction } from '../../lib/useJobAction';
 import Picker from '../../components/ui/Select';
 import { Check, Editor, Input, Field, PagedFields } from './forms';
-import { admin, bytes, useQuery, useResource, value, type Filters } from './data';
+import { admin, bytes, useQuery, useResource, value, when, type Filters } from './data';
 import { jobLabels } from './adminTheme';
 import {
   Badge,
@@ -48,22 +49,67 @@ const nodeUrl = (id: string) => base + '/' + encodeURIComponent(id);
 const loadNodes = () => requestData<TaskNode[]>(base);
 const parallelChecks = 3;
 
-const dateOptions: Intl.DateTimeFormatOptions = {
-  year: 'numeric',
-  month: '2-digit',
-  day: '2-digit',
-  hour: '2-digit',
-  minute: '2-digit',
-  second: '2-digit',
-  hour12: false,
-};
-const dates = {
-  en: new Intl.DateTimeFormat('en-US', dateOptions),
-  zh: new Intl.DateTimeFormat('zh-CN', dateOptions),
+// Probes and remote download jobs share the downloader's diagnostic messages.
+const diagnostics: Record<string, string> = {
+  'Aria2 调用失败，请检查 RPC 地址与密钥': 'Check the Aria2 RPC URL and secret.',
+  'qBittorrent 调用失败，请检查 Web API 与授权': 'Check the qBittorrent Web API and credentials.',
+  'qBittorrent 登录失败，请检查账号和密码': 'Check the qBittorrent username and password.',
+  'qBittorrent 接口版本不匹配': 'Incompatible qBittorrent API version.',
+  '无法连接 qBittorrent 节点': 'Could not connect to qBittorrent.',
+  '无法连接 Aria2 节点': 'Could not connect to Aria2.',
+  下载节点凭据不可用: 'Node credentials are unavailable.',
+  下载服务未配置: 'The download service is not configured.',
+  节点配置读取失败: 'Could not read the node configuration.',
+  下载节点状态读取失败: 'Could not read the node status.',
+  '下载节点配置已变更，请重试': 'Node settings changed. Check again.',
+  '请检查节点名称、地区和限速': 'Check the node name, region and speed limit.',
+  请填写有效的节点接口地址: 'Enter a valid node URL.',
+  下载目录需使用绝对路径: 'Enter an absolute download path.',
+  请填写下载目录和对应的绝对挂载路径: 'Enter the download directory and its absolute mount path.',
+  '更换接口或引擎后，请重新输入凭据': 'Re-enter the credentials for the new URL or engine.',
+  '用户组已变更，请刷新后重试': 'Groups changed. Refresh and try again.',
+  'worker 无法访问下载目录，请检查挂载路径':
+    'The worker cannot access the download folder. Check the mount path.',
+  '节点下载失败，请检查种子、磁盘或任务状态':
+    'Download failed. Check the torrent, disk or task status.',
+  '节点未找到该下载，请检查重复种子或节点记录':
+    'Download not found. Check for duplicate torrents or missing node records.',
+  '所选节点已停用、保存位置或用户组权限已变更':
+    'The selected node was disabled or its destination or group access changed.',
+  原节点已停用或用户组权限已变更: 'The original node was disabled or group access changed.',
+  节点未启用或用户组无使用权限: 'No enabled node is available to this group.',
+  用户组下载权限已变更: 'Group download permissions changed.',
+  离线下载未启用: 'Remote downloads are disabled.',
+  下载链接已失效: 'The download link expired.',
+  下载地址无效: 'Invalid download URL.',
+  无法读取种子文件: 'Could not read the torrent file.',
+  '连接失败，请检查公网地址、重定向或网络限制':
+    'Connection failed. Check the public URL, redirects or network restrictions.',
+  超过离线下载大小上限: 'The remote download exceeds the size limit.',
+  目标目录或存储策略不可用: 'The destination folder or storage policy is unavailable.',
+  可用空间不足: 'Not enough storage space.',
+  离线文件保存失败: 'Could not save the download.',
+  节点文件转存失败: 'Could not save files from the node to the drive.',
+  '分享已失效或权限已更改，请重新打开分享':
+    'The share expired or permissions changed. Open the share again.',
+  任务执行租约已过期: 'The task lease expired.',
+  '部分文件处理失败，请检查迁移清单': 'Some files failed. Check the migration list.',
+  '归档处理失败，请检查存储状态': 'Archive operation failed. Check storage availability.',
 };
 
-function timestamp(iso: string, en: boolean) {
-  return (en ? dates.en : dates.zh).format(new Date(iso));
+function diagnostic(message: string, locale: Locale, fallback?: string) {
+  if (locale === 'zh-CN') return message;
+  return (
+    diagnostics[message] ||
+    fallback ||
+    message.replace(/^源站返回 HTTP (\d+)$/, 'Source returned HTTP $1')
+  );
+}
+
+function probeError(error: unknown, locale: Locale) {
+  return error instanceof ApiError && error.code === 'STORAGE_UNAVAILABLE'
+    ? diagnostic(error.message, locale)
+    : formatError(locale, error);
 }
 
 function useVisibleRefresh(reload: () => void, enabled: boolean, interval: number) {
@@ -139,10 +185,21 @@ function NodeEditor({
           remote_dir: value(data, 'remote_dir'),
           mount_path: mode === 'drive' ? value(data, 'mount_path') : '',
         };
-        await requestData(node ? nodeUrl(node.id) : base, {
-          method: node ? 'PUT' : 'POST',
-          body,
-        });
+        try {
+          await requestData(node ? nodeUrl(node.id) : base, {
+            method: node ? 'PUT' : 'POST',
+            body,
+          });
+        } catch (error) {
+          if (
+            en &&
+            error instanceof ApiError &&
+            error.code === 'INVALID_ARGUMENT' &&
+            diagnostics[error.message]
+          )
+            throw new Error(diagnostics[error.message], { cause: error });
+          throw error;
+        }
       }}
     >
       <Input name="name" label={en ? 'Node name' : '节点名称'} required defaultValue={node?.name} />
@@ -291,9 +348,8 @@ function NodeEditor({
 type ProbeProgress = { total: number; done: number; active: string[] };
 
 function useNodeChecks(reload: () => void) {
-  const { locale } = useApp().state;
   const [progress, setProgress] = useState<ProbeProgress>();
-  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [errors, setErrors] = useState(() => new Map<string, unknown>());
   const [passed, setPassed] = useState(0);
   const controller = useRef<AbortController>(null);
   useEffect(() => () => controller.current?.abort(), []);
@@ -302,9 +358,9 @@ function useNodeChecks(reload: () => void) {
     setPassed(0);
     if (!id) return;
     setErrors((prev) => {
-      if (!prev[id]) return prev;
-      const next = { ...prev };
-      delete next[id];
+      if (!prev.has(id)) return prev;
+      const next = new Map(prev);
+      next.delete(id);
       return next;
     });
   }
@@ -315,22 +371,19 @@ function useNodeChecks(reload: () => void) {
     const { signal } = controller.current;
     const queue = nodes.values();
     const total = nodes.length;
-    const nextErrors = { ...errors };
+    const nextErrors = new Map(errors);
     setPassed(0);
     setProgress({ total, done: 0, active: [] });
     async function worker() {
       for (const { id } of queue) {
         if (signal.aborted) return;
-        delete nextErrors[id];
+        nextErrors.delete(id);
         setProgress((p) => p && { ...p, active: [...p.active, id] });
         try {
           await requestData(nodeUrl(id) + '/probe', { method: 'POST', signal });
         } catch (e) {
           if (signal.aborted) return;
-          nextErrors[id] =
-            e instanceof ApiError && e.code === 'STORAGE_UNAVAILABLE'
-              ? e.message
-              : formatError(locale, e);
+          nextErrors.set(id, e);
         }
         setProgress(
           (p) => p && { ...p, done: p.done + 1, active: p.active.filter((key) => key !== id) },
@@ -341,7 +394,7 @@ function useNodeChecks(reload: () => void) {
     if (signal.aborted) return;
     controller.current = null;
     setErrors(nextErrors);
-    if (nodes.every((n) => !nextErrors[n.id])) setPassed(total);
+    if (nodes.every((n) => !nextErrors.has(n.id))) setPassed(total);
     setProgress(undefined);
     // Failed probes may also update health and checked_at.
     reload();
@@ -358,7 +411,8 @@ function Health({ node, en }: { node: TaskNode; en: boolean }) {
 }
 
 function Nodes({ visible }: { visible: boolean }) {
-  const en = useApp().state.locale === 'en-US';
+  const { locale } = useApp().state;
+  const en = locale === 'en-US';
   const source = useResource(loadNodes);
   const groups = useResource(admin.listGroups);
   const { reload } = source;
@@ -381,7 +435,7 @@ function Nodes({ visible }: { visible: boolean }) {
       <Resource source={source} keepPrevious>
         {(nodes) => {
           const enabled = nodes.filter((n) => n.enabled);
-          const failed = enabled.filter((n) => errors[n.id]);
+          const failed = enabled.filter((n) => errors.has(n.id));
           const filtered = failedOnly && failed.length > 0;
           return (
             <>
@@ -460,10 +514,10 @@ function Nodes({ visible }: { visible: boolean }) {
                   head={
                     en
                       ? [
-                          'Node / Region',
-                          'Engine / Destination',
-                          'Access / Limit',
-                          'Status / Last check',
+                          'Node / region',
+                          'Engine / destination',
+                          'Groups / speed limit',
+                          'Status / last check',
                           'Actions',
                         ]
                       : [
@@ -519,17 +573,17 @@ function Nodes({ visible }: { visible: boolean }) {
                           <Health node={n} en={en} />
                           <small>
                             {n.checked_at ? (
-                              <time dateTime={n.checked_at}>{timestamp(n.checked_at, en)}</time>
+                              <time dateTime={n.checked_at}>{when(n.checked_at, locale)}</time>
                             ) : en ? (
                               'Never checked'
                             ) : (
                               '尚未检查'
                             )}
                           </small>
-                          {errors[n.id] && !checking && (
+                          {errors.has(n.id) && !checking && (
                             <small className="task-error">
                               {en ? 'Last manual check failed: ' : '上次手动检测失败：'}
-                              {errors[n.id]}
+                              {probeError(errors.get(n.id), locale)}
                             </small>
                           )}
                         </td>
@@ -661,8 +715,8 @@ const kinds: Record<string, string> = {
 const englishKinds: Record<string, string> = {
   ...transferNamesEn,
   offline_download: 'Remote download',
-  compress: 'Compress',
-  extract: 'Extract',
+  compress: 'Compress files',
+  extract: 'Extract files',
   policy_batch: 'Storage migration and import',
   cleanup_expired_uploads: 'Clean up expired uploads',
   purge_objects: 'Purge objects',
@@ -670,24 +724,41 @@ const englishKinds: Record<string, string> = {
 };
 
 const stages: Record<string, [string, string]> = {
-  parse: ['解析来源', 'Parsing'],
-  fetch: ['下载', 'Downloading'],
-  verify: ['校验', 'Verifying'],
-  store: ['转存', 'Saving'],
-  queued: ['排队', 'Queued'],
-  running: ['执行', 'Running'],
+  parse: ['解析来源', 'Source check'],
+  fetch: ['下载', 'Download'],
+  verify: ['校验', 'Verification'],
+  store: ['转存', 'Save'],
+  compress: ['压缩', 'Compression'],
+  extract: ['解压', 'Extraction'],
+  queued: ['排队阶段', 'Queue'],
+  running: ['执行阶段', 'Execution'],
   completed: ['完成', 'Completed'],
   failed: ['失败', 'Failed'],
   canceled: ['已取消', 'Canceled'],
 };
 
-function JobProgress({ job, en }: { job: AdminJob; en: boolean }) {
+type JobView = {
+  job: AdminJob;
+  locale: Locale;
+  transfer: ReturnType<typeof transferInfo>;
+};
+
+function JobProgress({ job, locale, transfer }: JobView) {
+  const en = locale === 'en-US';
   const { status, stage, result } = job;
-  const transfer = transferInfo(job, en);
   const progress = transfer?.progress ?? job.progress;
   const downloaded = typeof result?.downloaded_bytes === 'string' ? result.downloaded_bytes : '';
-  const total = typeof result?.total_bytes === 'string' ? result.total_bytes : '';
-  const showStage = stage && stage !== status && !(stage === 'completed' && status === 'succeeded');
+  const total = !transfer && typeof result?.total_bytes === 'string' ? result.total_bytes : '';
+  const unknownTotal = stage === 'fetch' && !!downloaded && !total;
+  const retrying = status === 'queued' && stage === 'failed';
+  const showStage = stage && stage !== status && !retrying && status !== 'succeeded';
+  const statusLabel = retrying
+    ? en
+      ? 'Retry queued'
+      : '等待重试'
+    : transfer && status === 'succeeded'
+      ? transfer.stage
+      : (en ? englishStatuses : jobLabels)[status];
   return (
     <div className="adm-meter" data-job={status}>
       <div className="task-progress">
@@ -702,31 +773,42 @@ function JobProgress({ job, en }: { job: AdminJob; en: boolean }) {
                   : 'info'
           }
         >
-          {transfer && status === 'succeeded'
-            ? transfer.stage
-            : (en ? englishStatuses : jobLabels)[status]}
+          {statusLabel}
         </Badge>
-        {showStage && <span>{transfer?.stage ?? stages[stage]?.[en ? 1 : 0] ?? stage}</span>}
-        <strong>{progress}%</strong>
+        {!unknownTotal && <strong>{progress}%</strong>}
       </div>
-      <progress value={progress} max={100} aria-label={en ? 'Task progress' : '任务进度'} />
-      {!transfer && (downloaded || total) && (
-        <span title={[downloaded, total].filter(Boolean).join(' / ') + ' B'}>
-          {downloaded && total
-            ? bytes(downloaded) + ' / ' + bytes(total)
-            : downloaded
-              ? (en ? 'Downloaded: ' : '已下载 ') + bytes(downloaded)
-              : (en ? 'Total: ' : '总计 ') + bytes(total)}
-        </span>
+      {!unknownTotal && (
+        <progress value={progress} max={100} aria-label={en ? 'Task progress' : '任务进度'} />
+      )}
+      {(showStage || downloaded || total) && (
+        <div className="task-stage">
+          {showStage && !unknownTotal && (
+            <span>{transfer?.stage ?? stages[stage]?.[en ? 1 : 0] ?? stage}</span>
+          )}
+          {(downloaded || total) && (
+            <span title={[downloaded, total].filter(Boolean).join(' / ') + ' B'}>
+              {downloaded && total && downloaded !== total
+                ? bytes(downloaded, locale) + ' / ' + bytes(total, locale)
+                : downloaded
+                  ? (en ? 'Downloaded: ' : '已下载 ') + bytes(downloaded, locale)
+                  : (en ? 'Total: ' : '总计 ') + bytes(total, locale)}
+            </span>
+          )}
+        </div>
       )}
     </div>
   );
 }
 
-function JobDetails({ job, en }: { job: AdminJob; en: boolean }) {
+function JobDetails({ job, locale, transfer }: JobView) {
+  const en = locale === 'en-US';
   const { result, kind, error_code, error_message } = job;
-  const transfer = transferInfo(job, en);
-  const executor = typeof result?.executor_name === 'string' ? result.executor_name : '';
+  const executor =
+    result?.executor_id === 'local' && en
+      ? 'This server'
+      : typeof result?.executor_name === 'string'
+        ? result.executor_name
+        : '';
   const preferred = typeof result?.preferred_name === 'string' ? result.preferred_name : '';
   const region = typeof result?.region === 'string' ? result.region : '';
   const engine = typeof result?.engine === 'string' ? result.engine : '';
@@ -734,8 +816,15 @@ function JobDetails({ job, en }: { job: AdminJob; en: boolean }) {
     Boolean,
   );
   const saved = result?.saved_count;
+  const reason = diagnostic(error_message ?? '', locale, transfer?.failure);
   return (
     <>
+      {(error_code || reason) && (
+        <div className="task-error">
+          {reason && reason !== error_code && <span>{reason}</span>}
+          {error_code && <small>{error_code}</small>}
+        </div>
+      )}
       {transfer?.files && <strong className="tabular-nums">{transfer.files}</strong>}
       {transfer?.size && (
         <small className="tabular-nums" title={transfer.exact}>
@@ -753,7 +842,7 @@ function JobDetails({ job, en }: { job: AdminJob; en: boolean }) {
       {typeof saved === 'number' && (
         <small>{en ? `Files saved: ${saved}` : `已转存 ${saved} 个文件`}</small>
       )}
-      {kind === 'offline_download' || isTransferJob(job) ? (
+      {kind === 'offline_download' || transfer ? (
         job.attempt > 1 && (
           <small>
             {en ? 'Attempts: ' : '执行次数：'}
@@ -764,11 +853,6 @@ function JobDetails({ job, en }: { job: AdminJob; en: boolean }) {
         <small>
           {en ? 'Retries: ' : '重试：'}
           {Math.max(0, job.attempt - 1)} / {Math.max(0, job.max_attempts - 1)}
-        </small>
-      )}
-      {(error_code || error_message) && (
-        <small className="task-error">
-          {[error_code, transfer?.failure || error_message].filter(Boolean).join(' / ')}
         </small>
       )}
     </>
@@ -797,7 +881,60 @@ function JobIds({ job, en }: { job: AdminJob; en: boolean }) {
           {en ? 'File ID' : '文件 ID'}: {result.node_id}
         </small>
       )}
+      {en && job.error_message && <small>Original message: {job.error_message}</small>}
     </details>
+  );
+}
+
+function KindFilter({
+  filters,
+  types,
+  en,
+}: {
+  filters: Filters;
+  types: Record<string, string>;
+  en: boolean;
+}) {
+  const [draft, setDraft] = useState<string>();
+  const label = en ? 'Task type' : '任务类型';
+  const selected = filters.params.kind;
+  function apply(text: string, submit = false) {
+    const key = Object.keys(types).find((kind) => kind === text || types[kind] === text);
+    if (text && !key && !submit) {
+      setDraft(text);
+      return;
+    }
+    setDraft(undefined);
+    filters.change('kind', key ?? text);
+  }
+  return (
+    <form
+      className="adm-search"
+      onSubmit={(e) => {
+        e.preventDefault();
+        apply(value(new FormData(e.currentTarget), 'kind'), true);
+      }}
+    >
+      <input
+        type="search"
+        name="kind"
+        value={draft ?? types[selected] ?? selected ?? ''}
+        aria-label={label}
+        placeholder={label}
+        list="task-kinds"
+        onChange={(e) => apply(e.target.value)}
+      />
+      <datalist id="task-kinds">
+        {Object.entries(types).map(([kind, name]) => (
+          <option key={kind} value={name}>
+            {kind}
+          </option>
+        ))}
+      </datalist>
+      <button type="submit" aria-label={en ? 'Filter by task type' : '按任务类型筛选'}>
+        <Search size={16} />
+      </button>
+    </form>
   );
 }
 
@@ -861,48 +998,20 @@ function JobList({ filters }: { filters: Filters }) {
     }
   }
 
-  const kindLabel = en ? 'Task type' : '任务类型';
   return (
     <div className="adm-panel task-jobs">
       <div className="adm-tools">
-        <SearchBox filters={filters} label={en ? 'Search tasks or users' : '任务、用户或错误码'} />
+        <SearchBox
+          filters={filters}
+          label={en ? 'Task, user or error code' : '任务、用户或错误码'}
+        />
         <Select
           name="status"
           label={en ? 'All statuses' : '全部状态'}
           filters={filters}
           items={en ? englishStatuses : jobLabels}
         />
-        <form
-          className="adm-search"
-          onSubmit={(e) => {
-            e.preventDefault();
-            filters.change('kind', value(new FormData(e.currentTarget), 'kind'));
-          }}
-        >
-          <input
-            type="search"
-            name="kind"
-            key={filters.params.kind}
-            defaultValue={filters.params.kind}
-            aria-label={kindLabel}
-            placeholder={kindLabel}
-            list="task-kinds"
-            onChange={(e) => {
-              const kind = e.target.value;
-              if (!kind || Object.hasOwn(types, kind)) filters.change('kind', kind);
-            }}
-          />
-          <datalist id="task-kinds">
-            {Object.entries(types).map(([key, label]) => (
-              <option key={key} value={key}>
-                {label}
-              </option>
-            ))}
-          </datalist>
-          <button type="submit" aria-label={en ? 'Filter by task type' : '按任务类型筛选'}>
-            <Search size={16} />
-          </button>
-        </form>
+        <KindFilter filters={filters} types={types} en={en} />
         <button
           type="button"
           className="adm-icon"
@@ -919,36 +1028,49 @@ function JobList({ filters }: { filters: Filters }) {
             page={page}
             head={
               en
-                ? ['Task / Owner', 'Status / Progress', 'Execution details', 'Updated / Actions']
+                ? ['Task / owner', 'Status / progress', 'Execution details', 'Updated / actions']
                 : ['任务 / 所属用户', '状态 / 进度', '执行详情', '更新时间 / 操作']
             }
           >
             {items.map((j) => {
               const running = j.status === 'queued' || j.status === 'running';
               const paused = j.status === 'paused';
+              const transfer = transferInfo(j, en);
+              // An offline retry keeps the previous result until the new executor reports in.
+              const waiting =
+                j.kind === 'offline_download' &&
+                (['queued', 'running', 'parse'].includes(j.stage) ||
+                  (j.status === 'canceled' && !j.progress));
+              const job =
+                waiting && j.result
+                  ? {
+                      ...j,
+                      result: { saved_count: j.result.saved_count, node_id: j.result.node_id },
+                    }
+                  : j;
               return (
                 <tr key={j.id} data-job-id={j.id} data-job-kind={j.kind} data-job-stage={j.stage}>
                   <td>
                     <strong title={j.kind}>{types[j.kind] ?? j.kind}</strong>
-                    <small>
-                      {j.user_name || j.user_id || (en ? 'System' : '系统')}
-                      {j.user_email && ' / ' + j.user_email}
+                    <small className="task-owner">
+                      <span>{j.user_name || j.user_id || (en ? 'System' : '系统')}</span>
+                      {j.user_email && <span>{j.user_email}</span>}
                     </small>
-                    <JobIds job={j} en={en} />
+                    <JobIds job={job} en={en} />
                   </td>
                   <td>
-                    <JobProgress job={j} en={en} />
+                    <JobProgress job={job} locale={locale} transfer={transfer} />
                   </td>
                   <td>
-                    <JobDetails job={j} en={en} />
+                    <JobDetails job={job} locale={locale} transfer={transfer} />
                   </td>
                   <td>
                     <small>
-                      <time dateTime={j.updated_at}>{timestamp(j.updated_at, en)}</time>
+                      <time dateTime={j.updated_at}>{when(j.updated_at, locale)}</time>
                     </small>
                     <div className="adm-row">
                       {busy === j.id ? (
-                        <small>{en ? 'Processing…' : '处理中…'}</small>
+                        <small role="status">{en ? 'Processing…' : '处理中…'}</small>
                       ) : (
                         <>
                           {(paused || j.status === 'failed' || j.status === 'canceled') && (
@@ -962,23 +1084,21 @@ function JobList({ filters }: { filters: Filters }) {
                               {paused ? (en ? 'Resume' : '继续') : en ? 'Retry' : '重试'}
                             </button>
                           )}
-                          {isTransferJob(j) &&
-                            j.status === 'succeeded' &&
-                            j.user_id === user.id && (
-                              <button
-                                type="button"
-                                className="adm-link"
-                                disabled={!!busy}
-                                data-locate-job={j.id}
-                                onClick={() => {
-                                  setBusy(j.id);
-                                  void jobAction(j, 'locate').finally(() => setBusy(''));
-                                }}
-                              >
-                                {en ? 'Show in folder' : '打开所在位置'}
-                              </button>
-                            )}
-                          {(j.kind === 'offline_download' || isTransferJob(j)) && running && (
+                          {transfer && j.status === 'succeeded' && j.user_id === user.id && (
+                            <button
+                              type="button"
+                              className="adm-link"
+                              disabled={!!busy}
+                              data-locate-job={j.id}
+                              onClick={() => {
+                                setBusy(j.id);
+                                void jobAction(j, 'locate').finally(() => setBusy(''));
+                              }}
+                            >
+                              {en ? 'Show in folder' : '打开所在位置'}
+                            </button>
+                          )}
+                          {(j.kind === 'offline_download' || transfer) && running && (
                             <button
                               type="button"
                               className="adm-link"
@@ -1034,7 +1154,13 @@ function JobList({ filters }: { filters: Filters }) {
               disabled={!!busy}
               onClick={() => void act(cancel, 'cancel')}
             >
-              {en ? 'Confirm cancellation' : '确认取消任务'}
+              {busy
+                ? en
+                  ? 'Canceling…'
+                  : '正在取消…'
+                : en
+                  ? 'Confirm cancellation'
+                  : '确认取消任务'}
             </button>
           </footer>
         </Modal>
