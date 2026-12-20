@@ -1,6 +1,6 @@
 import { cancelArchive, downloadArchive } from '../../features/download';
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { Pause, Play, RotateCcw, Trash2, X, type LucideIcon } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { Folder, Pause, Play, RotateCcw, Search, Trash2, X, type LucideIcon } from 'lucide-react';
 import { Icon } from '../ui/Icon';
 import Pagination, { usePagination } from '../ui/Pagination';
 import { useApp } from '../../lib/store';
@@ -14,6 +14,7 @@ import {
   cancelOrphanUploads,
   cancelUpload,
   dismissTransfer,
+  dismissUploads,
   pauseUploads,
   resumeUploads,
   retryUpload,
@@ -57,6 +58,33 @@ const zh = {
   resume: '继续上传',
   remove: '移除传输项',
   usage: '查看用量',
+  filterLabel: '筛选传输任务',
+  search: '搜索文件名或路径',
+  clearSearch: '清除搜索',
+  noMatch: '没有匹配的传输任务',
+  clearFilters: '清除筛选条件',
+  mixed: {
+    pauseAll: '暂停全部上传',
+    resumeAll: '继续全部上传',
+    retryFailed: '重试失败上传',
+    pauseResults: '暂停匹配的上传',
+    resumeResults: '继续匹配的上传',
+    retryResults: '重试匹配的失败上传',
+    cancelAll: '取消全部上传和下载',
+    cancelResults: '取消匹配的上传和下载',
+  },
+  pauseResults: '暂停匹配项',
+  resumeResults: '继续匹配项',
+  retryResults: '重试失败匹配项',
+  clearDoneResults: '清除已完成匹配项',
+  cancelResults: '取消匹配项',
+  filters: {
+    all: '全部',
+    active: '进行中',
+    paused: '暂停/等待',
+    failed: '失败',
+    ended: '已结束',
+  },
 };
 const en: typeof zh = {
   status: {
@@ -92,6 +120,33 @@ const en: typeof zh = {
   resume: 'Resume upload',
   remove: 'Remove transfer',
   usage: 'View usage',
+  filterLabel: 'Filter transfers',
+  search: 'Search name or path',
+  clearSearch: 'Clear search',
+  noMatch: 'No matching transfers',
+  clearFilters: 'Clear filters',
+  mixed: {
+    pauseAll: 'Pause uploads',
+    resumeAll: 'Resume uploads',
+    retryFailed: 'Retry failed uploads',
+    pauseResults: 'Pause matching uploads',
+    resumeResults: 'Resume matching uploads',
+    retryResults: 'Retry matching uploads',
+    cancelAll: 'Cancel uploads and downloads',
+    cancelResults: 'Cancel matching uploads and downloads',
+  },
+  pauseResults: 'Pause matches',
+  resumeResults: 'Resume matches',
+  retryResults: 'Retry failed matches',
+  clearDoneResults: 'Clear completed matches',
+  cancelResults: 'Cancel matches',
+  filters: {
+    all: 'All',
+    active: 'Active',
+    paused: 'On hold',
+    failed: 'Failed',
+    ended: 'Finished',
+  },
 };
 
 function formatSize(bytes: number): string {
@@ -118,6 +173,34 @@ function canPause(t: Transfer) {
     !t.cancelPending &&
     (t.status === 'queued' || t.status === 'uploading' || t.status === 'waiting')
   );
+}
+
+type QueueFilter = 'all' | 'active' | 'paused' | 'failed' | 'ended';
+
+const queueFilters: QueueFilter[] = ['all', 'active', 'paused', 'failed', 'ended'];
+
+function isJobItem(item: Transfer | JobDTO): item is JobDTO {
+  return 'kind' in item;
+}
+
+function queueBucket(item: Transfer | JobDTO): Exclude<QueueFilter, 'all'> {
+  if (item.status === 'failed') return 'failed';
+  if (item.status === 'paused' || item.status === 'waiting') return 'paused';
+  if (item.status === 'done' || item.status === 'succeeded' || item.status === 'canceled')
+    return 'ended';
+  return 'active';
+}
+
+function itemName(item: Transfer | JobDTO): string {
+  if (!isJobItem(item)) return item.name;
+  const raw = (item.status === 'succeeded' && item.result?.display_name) || item.payload?.name;
+  return typeof raw === 'string' ? raw : '';
+}
+
+// Keep the full relative path as DOM text (directory before file name) while showing the file name first.
+function splitTransferName(name: string) {
+  const split = name.lastIndexOf('/') + 1;
+  return { base: name.slice(split), dir: name.slice(0, split) };
 }
 
 function queueSummary(transfers: Transfer[], jobs: JobDTO[], labels: typeof zh, queue: string) {
@@ -225,22 +308,24 @@ function Action({
   );
 }
 
-// Preserve page order through progress updates while putting new arrivals from either queue first.
-function useQueuePage(transfers: Transfer[], jobs: JobDTO[]) {
-  const all = new Map<string, Transfer | JobDTO>();
-  for (const t of transfers) all.set(t.id, t);
-  for (const job of jobs) all.set(job.id, job);
+// Preserve queue order through progress updates while putting new arrivals from either queue first.
+function useQueueOrder(transfers: Transfer[], jobs: JobDTO[]) {
   const [ids, setIds] = useState<string[]>([]);
-  const known = new Set(ids);
-  const added = [...all.keys()].filter((id) => !known.has(id));
-  const order =
-    added.length || ids.length !== all.size ? [...added, ...ids.filter((id) => all.has(id))] : ids;
+  const all = useMemo(() => {
+    const items = new Map<string, Transfer | JobDTO>();
+    for (const t of transfers) items.set(t.id, t);
+    for (const job of jobs) items.set(job.id, job);
+    return items;
+  }, [transfers, jobs]);
+  const order = useMemo(() => {
+    const known = new Set(ids);
+    const added = [...all.keys()].filter((id) => !known.has(id));
+    return added.length || ids.length !== all.size
+      ? [...added, ...ids.filter((id) => all.has(id))]
+      : ids;
+  }, [all, ids]);
   if (order !== ids) setIds(order);
-  return usePagination(
-    order.map((id) => all.get(id)!),
-    5,
-    order[0],
-  );
+  return useMemo(() => order.map((id) => all.get(id)!), [all, order]);
 }
 
 export default function TransferWidget() {
@@ -248,11 +333,53 @@ export default function TransferWidget() {
   const jobs = useSyncExternalStore(jobFeed.subscribe, jobFeed.queue);
   const jobAction = useJobAction();
   const hasJobs = jobs.length > 0;
-  const queuePage = useQueuePage(state.transfers, jobs);
+  const ordered = useQueueOrder(state.transfers, jobs);
+  const [filter, setFilter] = useState<QueueFilter>('all');
+  const [query, setQuery] = useState('');
+  if (!ordered.length && (filter !== 'all' || query)) {
+    setFilter('all');
+    setQuery('');
+  }
+  const normalizedQuery = query.trim().toLowerCase();
+  const scoped = filter !== 'all' || normalizedQuery.length > 0;
   const prevIdsRef = useRef<Set<string>>(new Set());
   useEffect(watchUploadConnection, []);
   const dismiss = (t: Transfer) =>
     t.archiveIds ? cancelArchive(t.id, set, true) : dismissTransfer(t.id);
+
+  const { counts, matched, visibleTransfers, visibleJobs } = useMemo(() => {
+    const counts: Record<QueueFilter, number> = {
+      all: 0,
+      active: 0,
+      paused: 0,
+      failed: 0,
+      ended: 0,
+    };
+    const matches: (Transfer | JobDTO)[] = [];
+    const uploads: Transfer[] = [];
+    const serverJobs: JobDTO[] = [];
+    for (const item of ordered) {
+      if (normalizedQuery && !itemName(item).toLowerCase().includes(normalizedQuery)) continue;
+      const bucket = queueBucket(item);
+      counts.all++;
+      counts[bucket]++;
+      if (!scoped || (filter !== 'all' && filter !== bucket)) continue;
+      matches.push(item);
+      if (isJobItem(item)) serverJobs.push(item);
+      else uploads.push(item);
+    }
+    return {
+      counts,
+      matched: scoped ? matches : ordered,
+      visibleTransfers: scoped ? uploads : state.transfers,
+      visibleJobs: scoped ? serverJobs : jobs,
+    };
+  }, [ordered, filter, normalizedQuery, scoped, state.transfers, jobs]);
+  const queuePage = usePagination(
+    matched,
+    5,
+    `${filter}|${normalizedQuery}|${ordered[0]?.id ?? ''}`,
+  );
 
   useEffect(() => {
     const prev = prevIdsRef.current;
@@ -266,23 +393,60 @@ export default function TransferWidget() {
 
   if (!state.transferForceVisible) return null;
 
-  const isEmpty = queuePage.total === 0;
-  const multiple = queuePage.total > 1;
+  const queueEmpty = ordered.length === 0;
+  const multiple = ordered.length > 1;
   const mixed = hasJobs || state.transfers.some((t) => t.archiveIds);
   const english = state.locale === 'en-US';
   const labels = english ? en : zh;
+  const actions = mixed ? labels.mixed : labels;
   const queue = messages[state.locale].topbar.transfers;
   const tasks = messages[state.locale].nav.tasks;
-  const { pausable, paused, failed, hasDone, pending, title, count } = queueSummary(
-    state.transfers,
-    jobs,
-    labels,
-    queue,
-  );
+  const summary = queueSummary(state.transfers, jobs, labels, queue);
+  const { pending, title, count } = summary;
+  const visibleSummary = scoped
+    ? queueSummary(visibleTransfers, visibleJobs, labels, queue)
+    : summary;
   const toggleLabel = state.transferMinimized ? labels.expand : labels.collapse;
-  const closeLabel = pending && !hasJobs ? labels.clear : labels.close;
+  const closeLabel = pending && !hasJobs && !scoped ? labels.clear : labels.close;
   const selectionBarVisible =
     ['files', 'images', 'docs', 'media'].includes(state.nav) && state.selectedIds.size > 0;
+  const doneTransfers = visibleTransfers.filter((t) => t.status === 'done');
+  const doneJobs = visibleJobs.filter((job) => job.status === 'succeeded');
+  const pendingTransfers = visibleTransfers.filter(
+    (t) => t.status !== 'done' && t.status !== 'canceled',
+  );
+  const showCancelBatch = scoped
+    ? pendingTransfers.length > 0
+    : hasJobs &&
+      state.transfers.length > 1 &&
+      state.transfers.some((t) => t.status !== 'done' && t.status !== 'canceled');
+  const showTools =
+    !state.transferMinimized &&
+    (multiple || (hasJobs && summary.hasDone)) &&
+    (visibleSummary.pausable.length > 0 ||
+      visibleSummary.paused.length > 0 ||
+      visibleSummary.failed.length > 0 ||
+      showCancelBatch ||
+      doneTransfers.length > 0 ||
+      doneJobs.length > 0);
+
+  function removeTransfers(transfers: Transfer[]) {
+    const archives: Transfer[] = [];
+    const uploads: string[] = [];
+    for (const t of transfers) {
+      if (t.archiveIds) archives.push(t);
+      else uploads.push(t.id);
+    }
+    for (const t of archives) cancelArchive(t.id, set, true);
+    if (uploads.length) dismissUploads(uploads);
+  }
+
+  function clearDone(transfers: Transfer[], doneJobList: JobDTO[]) {
+    if (doneJobList.length) jobFeed.dismiss(doneJobList.map((job) => job.id));
+    if (!transfers.length) return;
+    const doneIds = new Set(transfers.map((t) => t.id));
+    set('transfers', (prev) => prev.filter((t) => !doneIds.has(t.id)));
+  }
 
   return (
     <div
@@ -297,8 +461,9 @@ export default function TransferWidget() {
         <div className="flex min-w-0 items-center gap-2 text-[14px] font-semibold">
           <Icon name="arrow-up-down" className="h-[18px] w-[18px]" />
           <span id="transfer-title" className="truncate">
-            {title}
-            {!isEmpty && ' (' + count + ')'}
+            {scoped ? (english ? 'Matches' : '匹配项') : title}
+            {!queueEmpty &&
+              (scoped ? ' (' + matched.length + ' / ' + ordered.length + ')' : ' (' + count + ')')}
           </span>
         </div>
         <div className="flex shrink-0 items-center gap-1">
@@ -331,18 +496,26 @@ export default function TransferWidget() {
               className={`md-chevron h-4 w-4${state.transferMinimized ? ' rotated' : ''}`}
             />
           </button>
-          {(hasJobs || !pending || multiple) && (
+          {(hasJobs || !pending || multiple || scoped) && (
             <button
               id="transfer-close-btn"
               type="button"
               aria-label={closeLabel}
               title={closeLabel}
               onClick={() => {
-                if (!hasJobs) state.transfers.forEach(dismiss);
+                if (scoped) {
+                  set('transferForceVisible', false);
+                  return;
+                }
+                if (!hasJobs) removeTransfers(state.transfers);
                 if (hasJobs || !pending) set('transferForceVisible', false);
               }}
             >
-              {pending && !hasJobs ? labels.cancelAll : <Icon name="x" className="h-4 w-4" />}
+              {pending && !hasJobs && !scoped ? (
+                labels.cancelAll
+              ) : (
+                <Icon name="x" className="h-4 w-4" />
+              )}
             </button>
           )}
         </div>
@@ -352,40 +525,86 @@ export default function TransferWidget() {
           {english ? 'Reconnecting' : '正在重新连接'}
         </div>
       )}
-      {!state.transferMinimized && (multiple || (hasJobs && hasDone)) && (
-        <div className="mp-transfer-tools">
-          {pausable.length > 0 && (
-            <button type="button" onClick={() => pauseUploads(pausable)}>
-              {mixed ? (english ? 'Pause uploads' : '暂停全部上传') : labels.pauseAll}
-            </button>
-          )}
-          {paused.length > 0 && (
-            <button type="button" onClick={() => resumeUploads(paused)}>
-              {mixed ? (english ? 'Resume uploads' : '继续全部上传') : labels.resumeAll}
-            </button>
-          )}
-          {failed.length > 0 && (
-            <button type="button" onClick={() => retryUploads(failed)}>
-              {mixed ? (english ? 'Retry failed uploads' : '重试失败上传') : labels.retryFailed}
-            </button>
-          )}
-          {hasJobs &&
-            state.transfers.length > 1 &&
-            state.transfers.some((t) => t.status !== 'done' && t.status !== 'canceled') && (
-              <button type="button" onClick={() => state.transfers.forEach(dismiss)}>
-                {english ? 'Cancel uploads and downloads' : '取消全部上传和下载'}
+      {!state.transferMinimized && (multiple || scoped) && (
+        <div className="mp-transfer-filterbar" data-transfer-filter-bar>
+          <div className="mp-transfer-search">
+            <Search size={15} aria-hidden="true" />
+            <input
+              id="transfer-search"
+              type="search"
+              value={query}
+              aria-label={labels.search}
+              placeholder={labels.search}
+              onChange={(event) => setQuery(event.target.value)}
+            />
+            {query && (
+              <button
+                type="button"
+                aria-label={labels.clearSearch}
+                title={labels.clearSearch}
+                onClick={() => setQuery('')}
+              >
+                <X size={14} aria-hidden="true" />
               </button>
             )}
-          {hasDone && (
+          </div>
+          <div
+            className="mp-chip-strip mp-transfer-filters"
+            role="group"
+            aria-label={labels.filterLabel}
+          >
+            {queueFilters.map((id) => (
+              <button
+                key={id}
+                type="button"
+                className={`md-chip${filter === id ? ' active' : ''}`}
+                data-transfer-filter={id}
+                aria-pressed={filter === id}
+                onClick={() => setFilter(id)}
+              >
+                <span>{labels.filters[id]}</span>
+                <span className="mp-transfer-filter-count tabular-nums">{counts[id]}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      {showTools && (
+        <div className="mp-transfer-tools">
+          {visibleSummary.pausable.length > 0 && (
+            <button type="button" onClick={() => pauseUploads(visibleSummary.pausable)}>
+              {scoped ? actions.pauseResults : actions.pauseAll}
+            </button>
+          )}
+          {visibleSummary.paused.length > 0 && (
+            <button type="button" onClick={() => resumeUploads(visibleSummary.paused)}>
+              {scoped ? actions.resumeResults : actions.resumeAll}
+            </button>
+          )}
+          {visibleSummary.failed.length > 0 && (
+            <button type="button" onClick={() => retryUploads(visibleSummary.failed)}>
+              {scoped ? actions.retryResults : actions.retryFailed}
+            </button>
+          )}
+          {showCancelBatch && (
+            <button
+              type="button"
+              onClick={() => removeTransfers(scoped ? pendingTransfers : state.transfers)}
+            >
+              {scoped
+                ? visibleJobs.length
+                  ? labels.mixed.cancelResults
+                  : labels.cancelResults
+                : labels.mixed.cancelAll}
+            </button>
+          )}
+          {(doneTransfers.length > 0 || doneJobs.length > 0) && (
             <button
               type="button"
               data-clear-completed
-              onClick={() => {
-                jobFeed.dismiss(jobs.filter((j) => j.status === 'succeeded').map((j) => j.id));
-                set('transfers', (prev) => prev.filter((t) => t.status !== 'done'));
-              }}
+              onClick={() => clearDone(doneTransfers, doneJobs)}
             >
-              {labels.clearDone}
+              {scoped ? labels.clearDoneResults : labels.clearDone}
             </button>
           )}
         </div>
@@ -396,14 +615,29 @@ export default function TransferWidget() {
         hidden={state.transferMinimized}
         className="mp-transfer-list"
       >
-        {isEmpty ? (
+        {queueEmpty ? (
           <div className="mp-transfer-empty">
             <Icon name="upload-cloud" className="h-8 w-8" strokeWidth={1.6} />
             <span>{labels.empty}</span>
           </div>
+        ) : matched.length === 0 ? (
+          <div className="mp-transfer-empty mp-transfer-empty-filter">
+            <Search size={24} aria-hidden="true" />
+            <span>{labels.noMatch}</span>
+            <button
+              type="button"
+              className="md-btn-tonal rounded-[8px] px-3 text-[12px] font-semibold"
+              onClick={() => {
+                setFilter('all');
+                setQuery('');
+              }}
+            >
+              {labels.clearFilters}
+            </button>
+          </div>
         ) : (
           queuePage.items.map((t) => {
-            if ('kind' in t)
+            if (isJobItem(t))
               return (
                 <TransferJobRow
                   key={t.id}
@@ -415,6 +649,8 @@ export default function TransferWidget() {
               );
             const isFailed = t.status === 'failed' || t.status === 'canceled';
             const isDone = t.status === 'done';
+            const isDirectory = t.directory === true;
+            const { base, dir } = splitTransferName(t.name);
             const quotaError =
               t.errorCode === 'QUOTA_EXCEEDED' || t.errorMessage?.includes('空间不足');
             const waiting = t.status === 'waiting';
@@ -429,11 +665,20 @@ export default function TransferWidget() {
             return (
               <div key={t.id} className="mp-transfer-item">
                 <div className="flex items-center gap-2">
-                  <span
-                    className="line-clamp-2 min-w-0 flex-1 select-text text-[13px] font-semibold md-text"
-                    title={t.name}
-                  >
-                    {t.name}
+                  <span className="mp-transfer-name min-w-0 flex-1" title={t.name}>
+                    {dir ? (
+                      <span className="mp-transfer-path" title={t.name}>
+                        {dir}
+                      </span>
+                    ) : null}
+                    <span className="mp-transfer-base">
+                      {isDirectory && (
+                        <Folder size={15} aria-hidden="true" className="mp-transfer-folder" />
+                      )}
+                      <span className="select-text" title={t.name}>
+                        {base}
+                      </span>
+                    </span>
                   </span>
                   <span
                     role="status"
@@ -517,7 +762,7 @@ export default function TransferWidget() {
                         )}
                   </div>
                 </div>
-                {t.archiveIds ? (
+                {isDirectory ? null : t.archiveIds ? (
                   <div className="mt-1 flex items-center gap-2 text-[12px] tabular-nums md-text-variant">
                     <Icon name="download-cloud" className="h-4 w-4" />
                     {!t.confirmedBytes && !isFailed

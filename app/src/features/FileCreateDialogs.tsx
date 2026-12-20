@@ -1,7 +1,9 @@
 import { classify } from '../lib/categories';
 import { useRef, useState, type FormEvent } from 'react';
 import { Icon } from '../components/ui/Icon';
-import { api, ApiError, formatApiErrorMessage } from '../lib/api';
+import { api } from '../lib/api';
+import { messages } from '../lib/i18n';
+import { formatError } from '../lib/i18n/errors';
 import { useApp } from '../lib/store';
 import OfflineTaskDialog from './OfflineTaskDialog';
 import { triggerFilePicker } from './upload';
@@ -16,16 +18,24 @@ function makeIdemKey(prefix: string): string {
 
 function usePlaceCreatedNode() {
   const { state, patch, toast, closeModal, refreshFiles, categories } = useApp();
+  const en = state.locale === 'en-US';
   return async (id: string, parentId: string, message: string) => {
     closeModal();
     if (state.category) {
       try {
         await classify(state.category.id, [id]);
         await Promise.all([refreshFiles(), categories.refresh()]);
-        toast('已加入「' + state.category.name + '」', 'success');
+        toast(
+          en ? 'Added to ' + state.category.name : '已加入「' + state.category.name + '」',
+          'success',
+        );
         return;
       } catch (e) {
-        toast('创建成功，加入分类失败：' + formatApiErrorMessage(e), 'error');
+        toast(
+          (en ? 'Created, but could not add to the category: ' : '创建成功，加入分类失败：') +
+            formatError(state.locale, e),
+          'error',
+        );
       }
     } else toast(message, 'success');
     patch({
@@ -40,6 +50,7 @@ function usePlaceCreatedNode() {
 export function NewFolderDialog() {
   const { state, closeModal } = useApp();
   const place = usePlaceCreatedNode();
+  const en = state.locale === 'en-US';
   const [name, setName] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -50,7 +61,7 @@ export function NewFolderDialog() {
     if (submitting) return;
     const trimmed = name.trim();
     if (!trimmed) {
-      setError('请输入文件夹名称');
+      setError(en ? 'Enter a folder name.' : '请输入文件夹名称');
       return;
     }
     setSubmitting(true);
@@ -68,16 +79,13 @@ export function NewFolderDialog() {
         },
         idemRef.current.key,
       );
-      await place(node.id, targetFolderId, `已创建文件夹「${trimmed}」`);
+      await place(
+        node.id,
+        targetFolderId,
+        en ? 'Created folder “' + trimmed + '”' : `已创建文件夹「${trimmed}」`,
+      );
     } catch (err) {
-      if (
-        err instanceof ApiError &&
-        (err.code === 'NAME_CONFLICT' || err.fieldErrors?.display_name)
-      ) {
-        setError(err.fieldErrors?.display_name || formatApiErrorMessage(err));
-      } else {
-        setError(formatApiErrorMessage(err));
-      }
+      setError(formatError(state.locale, err));
     } finally {
       setSubmitting(false);
     }
@@ -86,11 +94,11 @@ export function NewFolderDialog() {
   return (
     <>
       <div className="flex items-center justify-between px-6 pt-5 pb-2">
-        <div className="text-lg font-semibold md-text">新建文件夹</div>
+        <div className="text-lg font-semibold md-text">{messages[state.locale].sidebar.folder}</div>
         <button
           type="button"
           data-close-modal
-          aria-label="关闭"
+          aria-label={en ? 'Close' : '关闭'}
           className="md-btn-text flex h-8 w-8 items-center justify-center rounded-[8px]"
           onClick={closeModal}
         >
@@ -103,14 +111,14 @@ export function NewFolderDialog() {
             htmlFor="folder-name-input"
             className="mb-1.5 block text-[12px] font-medium md-text-variant"
           >
-            文件夹名称
+            {en ? 'Folder name' : '文件夹名称'}
           </label>
           <input
             id="folder-name-input"
             type="text"
             required
             autoFocus
-            placeholder="例如：项目发布包"
+            placeholder={en ? 'For example, Project files' : '例如：项目发布包'}
             value={name}
             aria-invalid={Boolean(error)}
             aria-describedby={error ? 'folder-name-error' : undefined}
@@ -132,9 +140,13 @@ export function NewFolderDialog() {
           ) : null}
         </div>
         <div className="flex items-center justify-between gap-2 text-[12px] md-text-variant">
-          <span>存储策略</span>
+          <span>{en ? 'Storage' : '存储策略'}</span>
           <span className="md-container rounded-[7px] px-2 py-1 font-medium md-text">
-            {state.defaultPolicy}
+            {state.manualPolicyId
+              ? state.policies.find((p) => p.id === state.manualPolicyId)?.label
+              : en
+                ? 'Automatic'
+                : '自动选择'}
           </span>
         </div>
         <div className="flex items-center justify-end gap-2">
@@ -144,7 +156,7 @@ export function NewFolderDialog() {
             className="md-btn-text md-ripple rounded-[10px] px-5 py-2 text-xs font-semibold"
             onClick={closeModal}
           >
-            取消
+            {en ? 'Cancel' : '取消'}
           </button>
           <button
             type="submit"
@@ -152,7 +164,7 @@ export function NewFolderDialog() {
             aria-busy={submitting}
             className="md-btn-filled md-ripple rounded-[10px] px-5 py-2 text-xs font-semibold disabled:opacity-60"
           >
-            {submitting ? '创建中...' : '创建'}
+            {en ? (submitting ? 'Creating…' : 'Create') : submitting ? '创建中…' : '创建'}
           </button>
         </div>
       </form>
@@ -163,15 +175,17 @@ export function NewFolderDialog() {
 export function NewMarkdownDialog() {
   const { state, closeModal, refreshUser } = useApp();
   const place = usePlaceCreatedNode();
-  const [name, setName] = useState('未命名笔记.md');
-  const [content, setContent] = useState('# 项目笔记\n\n');
+  const en = state.locale === 'en-US';
+  const untitled = en ? 'Untitled.md' : '未命名笔记.md';
+  const [name, setName] = useState(untitled);
+  const [content, setContent] = useState(en ? '# Project notes\n\n' : '# 项目笔记\n\n');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (submitting) return;
-    let nextName = name.trim() || '未命名笔记.md';
+    let nextName = name.trim() || untitled;
     if (!nextName.toLowerCase().endsWith('.md')) nextName += '.md';
     setSubmitting(true);
     setError('');
@@ -183,9 +197,12 @@ export function NewMarkdownDialog() {
         content,
         policy_id: state.manualPolicyId || undefined,
       });
-      await Promise.all([place(node.id, targetFolderId, `已创建 ${nextName}`), refreshUser()]);
+      await Promise.all([
+        place(node.id, targetFolderId, en ? 'Created ' + nextName : `已创建 ${nextName}`),
+        refreshUser(),
+      ]);
     } catch (err) {
-      setError(formatApiErrorMessage(err));
+      setError(formatError(state.locale, err));
     } finally {
       setSubmitting(false);
     }
@@ -194,11 +211,13 @@ export function NewMarkdownDialog() {
   return (
     <div className="p-6">
       <div className="mb-4 flex items-center justify-between">
-        <h3 className="text-base font-semibold md-text">新建 Markdown 文档</h3>
+        <h3 className="text-base font-semibold md-text">
+          {messages[state.locale].sidebar.markdown}
+        </h3>
         <button
           type="button"
           data-close-modal
-          aria-label="关闭"
+          aria-label={en ? 'Close' : '关闭'}
           className="md-btn-text flex h-8 w-8 items-center justify-center rounded-[8px]"
           onClick={closeModal}
         >
@@ -211,7 +230,7 @@ export function NewMarkdownDialog() {
             htmlFor="md-filename-input"
             className="mb-1.5 block text-[12px] font-medium md-text-variant"
           >
-            文件名
+            {en ? 'File name' : '文件名'}
           </label>
           <input
             id="md-filename-input"
@@ -227,7 +246,7 @@ export function NewMarkdownDialog() {
             htmlFor="md-content-input"
             className="mb-1.5 block text-[12px] font-medium md-text-variant"
           >
-            正文内容
+            {en ? 'Content' : '正文内容'}
           </label>
           <textarea
             id="md-content-input"
@@ -249,7 +268,7 @@ export function NewMarkdownDialog() {
             className="md-btn-text rounded-[10px] px-4 py-2 text-[13px] font-semibold"
             onClick={closeModal}
           >
-            取消
+            {en ? 'Cancel' : '取消'}
           </button>
           <button
             type="submit"
@@ -257,7 +276,7 @@ export function NewMarkdownDialog() {
             aria-busy={submitting}
             className="md-btn-filled md-ripple rounded-[10px] px-5 py-2 text-[13px] font-semibold disabled:opacity-60"
           >
-            {submitting ? '保存中...' : '保存文档'}
+            {en ? (submitting ? 'Saving…' : 'Save document') : submitting ? '保存中…' : '保存文档'}
           </button>
         </div>
       </form>
@@ -267,15 +286,17 @@ export function NewMarkdownDialog() {
 
 export function MobileCreatePanel() {
   const { state, openModal, closeModal } = useApp();
+  const en = state.locale === 'en-US';
+  const { sidebar, topbar } = messages[state.locale];
 
   return (
     <>
       <div className="flex items-center justify-between px-5 pt-4 pb-2">
-        <div className="text-[16px] font-semibold md-text">新建 / 上传</div>
+        <div className="text-[16px] font-semibold md-text">{topbar.create}</div>
         <button
           type="button"
           data-close-modal
-          aria-label="关闭"
+          aria-label={en ? 'Close' : '关闭'}
           className="md-btn-text flex h-8 w-8 items-center justify-center rounded-[8px]"
           onClick={closeModal}
         >
@@ -295,7 +316,7 @@ export function MobileCreatePanel() {
           <span className="flex h-10 w-10 items-center justify-center rounded-[10px] bg-[var(--rx-blue-3)] text-[var(--rx-blue-11)]">
             <Icon name="upload-cloud" className="h-5 w-5" />
           </span>
-          <span>上传文件</span>
+          <span>{sidebar.upload}</span>
         </button>
         <button
           type="button"
@@ -309,7 +330,7 @@ export function MobileCreatePanel() {
           <span className="flex h-10 w-10 items-center justify-center rounded-[10px] bg-[var(--rx-blue-3)] text-[var(--rx-blue-11)]">
             <Icon name="folder" className="h-5 w-5" />
           </span>
-          <span>上传文件夹</span>
+          <span>{sidebar.directory}</span>
         </button>
         <button
           type="button"
@@ -323,7 +344,7 @@ export function MobileCreatePanel() {
           <span className="flex h-10 w-10 items-center justify-center rounded-[10px] bg-[var(--rx-amber-3)] text-[var(--rx-amber-11)]">
             <Icon name="folder-plus" className="h-5 w-5" />
           </span>
-          <span>新建文件夹</span>
+          <span>{sidebar.folder}</span>
         </button>
         <button
           type="button"
@@ -337,13 +358,13 @@ export function MobileCreatePanel() {
           <span className="flex h-10 w-10 items-center justify-center rounded-[10px] bg-[var(--rx-green-3)] text-[var(--rx-green-11)]">
             <Icon name="file-plus-2" className="h-5 w-5" />
           </span>
-          <span>新建文档</span>
+          <span>{en ? 'New document' : '新建文档'}</span>
         </button>
         {state.features.offline_enabled ? (
           <button
             type="button"
             id="mob-act-offline"
-            className="md-container md-ripple flex flex-col items-center gap-2 rounded-[14px] p-4 font-semibold md-text"
+            className="md-container md-ripple col-span-2 flex items-center justify-center gap-2 rounded-[14px] py-2 font-semibold md-text"
             onClick={() => {
               closeModal();
               openModal(<OfflineTaskDialog />);
@@ -352,7 +373,7 @@ export function MobileCreatePanel() {
             <span className="flex h-10 w-10 items-center justify-center rounded-[10px] md-container-high md-text-variant">
               <Icon name="magnet" className="h-5 w-5" />
             </span>
-            <span>离线下载</span>
+            <span>{sidebar.offline}</span>
           </button>
         ) : null}
       </div>

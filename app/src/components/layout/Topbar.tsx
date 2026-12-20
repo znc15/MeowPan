@@ -98,13 +98,13 @@ export default function Topbar() {
     error || [suggested?.label || suggested?.value, source].filter(Boolean).join(' / ');
   const policyButton = useRef<HTMLButtonElement>(null);
   const policyOpen = state.activePopover === 'policy';
-  const activeTransferCount = state.transfers.filter(
+  const hasActiveTransfers = state.transfers.some(
     (t) =>
       t.status === 'queued' ||
       t.status === 'uploading' ||
       t.status === 'downloading' ||
       t.status === 'completing',
-  ).length;
+  );
   const isAdmin = state.user.role === 'admin';
 
   const role = state.user.role ?? 'user';
@@ -546,11 +546,12 @@ export default function Topbar() {
         <button
           id="header-transfer-btn"
           type="button"
-          className="md-btn-organic-sq md-container-high md-text md-ripple md-ctrl relative hidden h-10 w-10 items-center justify-center sm:flex"
+          className={`md-btn-organic-sq md-container-high md-text md-ripple md-ctrl relative h-9 w-9 items-center justify-center sm:flex sm:h-10 sm:w-10 ${state.features.offline_enabled ? 'flex' : 'hidden'}`}
+          aria-expanded={state.transferForceVisible && !state.transferMinimized}
           aria-label={bar.transfers}
           title={bar.transfers}
           onClick={() => {
-            if (state.transferForceVisible) {
+            if (state.transferForceVisible && !state.transferMinimized) {
               set('transferForceVisible', false);
             } else {
               set('transferForceVisible', true);
@@ -562,7 +563,7 @@ export default function Topbar() {
           <span
             id="header-transfer-dot"
             className={`${
-              activeTransferCount > 0 ? '' : 'hidden '
+              hasActiveTransfers ? '' : 'hidden '
             }absolute right-2 top-2 h-2 w-2 rounded-full`}
             style={{ backgroundColor: 'var(--rx-green-9)' }}
           />

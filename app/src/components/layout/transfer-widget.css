@@ -4,10 +4,12 @@
   bottom: var(--queue-bottom);
   right: 12px;
   width: min(calc(100vw - 24px), clamp(404px, 32vw, 520px));
-  max-height: min(54dvh, 680px, calc(100dvh - var(--queue-bottom) - 76px));
+  max-height: min(max(60dvh, 410px), 680px, calc(100dvh - var(--queue-bottom) - 98px));
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   border: 0.5px solid var(--md-outline-variant);
   border-radius: var(--md-radius-card);
   color: var(--md-on-surface);
@@ -44,6 +46,7 @@
 .mp-transfer-heading button,
 .mp-transfer-tools button {
   padding-inline: 8px;
+  white-space: nowrap;
 }
 .mp-transfer-heading button:hover,
 .mp-transfer-tools button:hover {
@@ -60,6 +63,135 @@
 }
 .mp-transfer-tools button:last-child:not(:first-child) {
   margin-left: auto;
+}
+.mp-transfer-filterbar {
+  display: grid;
+  flex: none;
+  gap: 7px;
+  padding: 8px var(--queue-gap);
+  background: var(--md-surface-sheet);
+  border-bottom: 0.5px solid var(--md-outline-variant);
+}
+.mp-transfer-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding-inline: 10px;
+  border: 0.5px solid var(--md-outline-variant);
+  border-radius: var(--md-radius-inner);
+  background: var(--md-surface-container-low);
+  color: var(--md-on-surface-variant);
+}
+.mp-transfer-search:focus-within {
+  border-color: var(--md-primary);
+}
+.mp-transfer-search > svg {
+  flex: none;
+}
+.mp-transfer-search input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--md-on-surface);
+  font-size: 13px;
+}
+.mp-transfer-search input::placeholder {
+  color: var(--md-on-surface-variant);
+  opacity: 0.85;
+}
+.mp-transfer-search input::-webkit-search-cancel-button {
+  display: none;
+}
+.mp-transfer-search button {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  color: var(--md-on-surface-variant);
+}
+.mp-transfer-search button:hover {
+  background: var(--md-ripple);
+  color: var(--md-on-surface);
+}
+.mp-chip-strip.mp-transfer-filters {
+  flex-wrap: wrap;
+  overflow: visible;
+  gap: 4px;
+}
+.mp-transfer-filters .md-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 30px;
+  padding-inline: 6px;
+  border-width: 0.5px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1;
+}
+.mp-transfer-filters .md-chip.active {
+  border-color: transparent;
+  border-radius: 8px;
+}
+.mp-transfer-filter-count {
+  min-width: 15px;
+  padding: 1px 3px;
+  border-radius: 5px;
+  background: var(--md-surface-container-high);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.25;
+  text-align: center;
+}
+.mp-transfer-filters .md-chip.active .mp-transfer-filter-count {
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+}
+.mp-transfer-name {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.mp-transfer-base {
+  display: flex;
+  order: 1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--md-on-surface);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.mp-transfer-base > span {
+  display: -webkit-box;
+  min-width: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.mp-transfer-path {
+  order: 2;
+  overflow: hidden;
+  color: var(--md-on-surface-variant);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mp-transfer-folder {
+  flex: none;
+  color: var(--md-primary);
 }
 .mp-transfer-list {
   min-height: 0;
@@ -80,6 +212,15 @@
 .mp-transfer-empty svg {
   color: var(--md-primary);
 }
+.mp-transfer-empty-filter {
+  gap: 10px;
+  min-height: 132px;
+  padding: 16px;
+  text-align: center;
+}
+.mp-transfer-empty-filter button {
+  min-height: 36px;
+}
 .mp-transfer-item {
   margin-inline: var(--queue-gap);
   padding: 7px 0 13px;
@@ -93,12 +234,46 @@
   min-height: 34px;
   margin-right: -8px;
 }
+@media (max-width: 480px) {
+  .mp-transfer-filterbar {
+    gap: 5px;
+    padding-block: 6px;
+  }
+  .mp-transfer-search {
+    min-height: 34px;
+  }
+  .mp-transfer-search input {
+    height: 30px;
+  }
+  .mp-transfer-filters .md-chip {
+    padding-inline: clamp(4px, calc(5vw - 12px), 8px);
+  }
+  .mp-transfer-filters .mp-transfer-filter-count {
+    display: none;
+  }
+}
 @media (pointer: coarse) {
   .mp-transfer-action,
   .mp-transfer-tools button,
   .mp-transfer-heading button {
     min-width: 40px;
     height: 40px;
+  }
+  .mp-transfer-search {
+    min-height: 44px;
+  }
+  .mp-transfer-search input {
+    height: 40px;
+  }
+  .mp-transfer-search button {
+    width: 36px;
+    height: 36px;
+  }
+  .mp-transfer-filters .md-chip {
+    height: 36px;
+  }
+  .mp-transfer-empty-filter button {
+    min-height: 40px;
   }
 }
 @media (min-width: 1024px) {
@@ -115,14 +290,25 @@
     right: calc(clamp(344px, 24vw, 420px) + 36px);
   }
 }
+@media (max-height: 640px) {
+  .mp-transfer-list {
+    min-height: 112px;
+    overscroll-behavior: auto;
+  }
+}
 @media (max-height: 480px) {
   .mp-transfer,
   .mp-transfer[data-selected='true'] {
+    z-index: 45;
     --queue-bottom: calc(8px + env(safe-area-inset-bottom));
     max-height: min(88dvh, calc(100dvh - var(--queue-bottom) - 8px));
   }
   .mp-transfer-heading {
     padding-block: 5px;
+  }
+  .mp-transfer-filterbar {
+    gap: 5px;
+    padding-block: 6px;
   }
   .mp-transfer-empty {
     gap: 8px;
