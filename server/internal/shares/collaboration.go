@@ -385,13 +385,21 @@ func (s *Service) reshare(w http.ResponseWriter, r *http.Request) {
 	}
 	id, now := newID("shr"), nowString()
 	sh := sc.Share
+	passwordEnc := ""
+	if sh.HasPassword {
+		if plain, ok := s.openExtractCode(sh); ok {
+			if sealed, err := s.sealExtractCode(id, p.UserID, sh.PasswordHash, plain); err == nil {
+				passwordEnc = sealed
+			}
+		}
+	}
 	e = s.database.WithTx(ctx, func(tx *db.Tx) error {
 		if e := s.recheck(ctx, tx, sc, n, share, n.Version); e != nil {
 			return e
 		}
-		if _, e := tx.Exec(ctx, `INSERT INTO shares(id,owner_id,node_id,token_hash,token_prefix,token_enc,password_hash,has_password,allow_preview,allow_download,
-   expires_at,source_share_id,source_version,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-			id, p.UserID, n.ID, hashToken(token), token[:8], enc, sh.PasswordHash, flag(sh.HasPassword), flag(sh.AllowPreview), flag(sh.AllowDownload), sh.ExpiresAt, sh.ID, sh.AuthVersion, now, now); e != nil {
+		if _, e := tx.Exec(ctx, `INSERT INTO shares(id,owner_id,node_id,token_hash,token_prefix,token_enc,password_hash,password_enc,has_password,allow_preview,allow_download,
+   expires_at,source_share_id,source_version,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			id, p.UserID, n.ID, hashToken(token), token[:8], enc, sh.PasswordHash, passwordEnc, flag(sh.HasPassword), flag(sh.AllowPreview), flag(sh.AllowDownload), sh.ExpiresAt, sh.ID, sh.AuthVersion, now, now); e != nil {
 			return e
 		}
 		return auditChange(ctx, tx, sh.ID, n.ID, "reshare")

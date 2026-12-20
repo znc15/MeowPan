@@ -52,6 +52,7 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("PUT /api/v1/shares/{id}/collection", auth(csrf(httpwrap.Endpoint(200, s.collection))))
 	mux.Handle("DELETE /api/v1/shares/{id}", auth(csrf(http.HandlerFunc(s.handleRevokeShare))))
 	mux.Handle("PATCH /api/v1/shares/{id}/expiry", auth(csrf(httpwrap.Endpoint(200, s.updateExpiry))))
+	mux.Handle("GET /api/v1/shares/{id}/code", noStore(auth(http.HandlerFunc(s.handleGetShareCode))))
 	mux.Handle("POST /api/v1/shares/{id}/reset-code", auth(csrf(http.HandlerFunc(s.handleResetCode))))
 
 	var origins []string
@@ -227,6 +228,7 @@ type shareRow struct {
 	TokenPrefix   string
 	TokenEnc      string
 	PasswordHash  string
+	PasswordEnc   string
 	HasPassword   bool
 	AllowPreview  bool
 	AllowDownload bool
@@ -247,7 +249,7 @@ func scanShare(sc rowScanner) (*shareRow, error) {
 	var sh shareRow
 	var hasPw, allowPrev, allowDl int
 	var expires, revoked sql.NullString
-	err := sc.Scan(&sh.ID, &sh.OwnerID, &sh.NodeID, &sh.TokenHash, &sh.TokenPrefix, &sh.TokenEnc, &sh.PasswordHash,
+	err := sc.Scan(&sh.ID, &sh.OwnerID, &sh.NodeID, &sh.TokenHash, &sh.TokenPrefix, &sh.TokenEnc, &sh.PasswordHash, &sh.PasswordEnc,
 		&hasPw, &allowPrev, &allowDl, &expires, &revoked, &sh.Views, &sh.Downloads, &sh.AuthVersion,
 		&sh.CreatedAt, &sh.UpdatedAt, &sh.PublicRead, &sh.SourceID, &sh.SourceVersion, &sh.Price, &sh.Collection, &sh.UploadOnly)
 	if err != nil {
@@ -267,7 +269,7 @@ func scanShare(sc rowScanner) (*shareRow, error) {
 	return &sh, nil
 }
 
-const shareSelectColumns = `id, owner_id, node_id, token_hash, token_prefix, token_enc, password_hash, has_password,
+const shareSelectColumns = `id, owner_id, node_id, token_hash, token_prefix, token_enc, password_hash, password_enc, has_password,
 	allow_preview, allow_download, expires_at, revoked_at, views, downloads, auth_version, created_at, updated_at,
 	public_read, COALESCE(source_share_id,''), COALESCE(source_version,0),
 	COALESCE((SELECT price_cents FROM share_prices WHERE share_id=shares.id),0), collection_name, upload_only`
@@ -509,13 +511,15 @@ func (s *Service) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "加密分享令牌失败", true))
 		return
 	}
+	shareID := newID("shr")
 	plainCode := ""
 	passwordHash := ""
+	passwordEnc := ""
 	hasPassword := false
 	if req.AutoPassword || strings.TrimSpace(req.Password) != "" {
 		hasPassword = true
-		plainCode = req.Password
-		if strings.TrimSpace(plainCode) == "" {
+		plainCode = strings.TrimSpace(req.Password)
+		if plainCode == "" {
 			plainCode, err = generateExtractCode()
 			if err != nil {
 				httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "生成提取码失败", true))
@@ -525,6 +529,11 @@ func (s *Service) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		passwordHash, err = db.HashPasswordArgon2id(plainCode)
 		if err != nil {
 			httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "生成提取码失败", true))
+			return
+		}
+		passwordEnc, err = s.sealExtractCode(shareID, p.UserID, passwordHash, plainCode)
+		if err != nil {
+			httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "加密提取码失败", true))
 			return
 		}
 	}
@@ -548,7 +557,6 @@ func (s *Service) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 	if req.UploadOnly {
 		allowPreview, allowDownload = false, false
 	}
-	shareID := newID("shr")
 	now := nowTime.Format(time.RFC3339Nano)
 	prefix := token
 	if len(prefix) > 8 {
@@ -566,10 +574,10 @@ func (s *Service) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 			node = &members[0]
 		}
 		_, err := tx.Exec(ctx, `
-   INSERT INTO shares (id, owner_id, node_id, token_hash, token_prefix, token_enc, password_hash, has_password,
+   INSERT INTO shares (id, owner_id, node_id, token_hash, token_prefix, token_enc, password_hash, password_enc, has_password,
     allow_preview, allow_download, expires_at, revoked_at, views, downloads, auth_version, created_at, updated_at, collection_name, upload_only, public_read)
-   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, 0, 1, ?, ?, ?, ?, ?)
-  `, shareID, p.UserID, node.ID, hashToken(token), prefix, tokenEnc, passwordHash, flag(hasPassword),
+   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, 0, 1, ?, ?, ?, ?, ?)
+  `, shareID, p.UserID, node.ID, hashToken(token), prefix, tokenEnc, passwordHash, passwordEnc, flag(hasPassword),
 			flag(allowPreview), flag(allowDownload), expiresAt, now, now, req.Collection, flag(req.UploadOnly), flag(!req.UploadOnly))
 		if err != nil {
 			return err
@@ -609,6 +617,7 @@ func (s *Service) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 	if len(members) > 0 {
 		markCollection(&dto, req.Collection, len(members))
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	httpwrap.WriteJSON(w, r, http.StatusCreated, dto)
 }
 
@@ -677,16 +686,21 @@ func (s *Service) handleResetCode(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "生成提取码失败", true))
 		return
 	}
+	passwordEnc, err := s.sealExtractCode(id, p.UserID, hash, code)
+	if err != nil {
+		httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "加密提取码失败", true))
+		return
+	}
 	ctx := r.Context()
 	err = s.database.WithTx(ctx, func(tx *db.Tx) error {
 		if err := s.checkLinkEdit(ctx, tx, sh, sh.ExpiresAt); err != nil {
 			return err
 		}
 		return db.Changed(tx.Exec(ctx, `
-			UPDATE shares SET password_hash = ?, has_password = 1, auth_version = auth_version + 1, updated_at = ?
+			UPDATE shares SET password_hash = ?, password_enc = ?, has_password = 1, auth_version = auth_version + 1, updated_at = ?
 			WHERE id = ? AND owner_id = ? AND revoked_at IS NULL AND auth_version = ?
 			AND expires_at IS NOT DISTINCT FROM ?
-		`, hash, nowString(), id, p.UserID, sh.AuthVersion, sh.ExpiresAt))
+		`, hash, passwordEnc, nowString(), id, p.UserID, sh.AuthVersion, sh.ExpiresAt))
 	})
 	if err != nil {
 		httpwrap.WriteError(w, r, asError(err))
@@ -694,6 +708,7 @@ func (s *Service) handleResetCode(w http.ResponseWriter, r *http.Request) {
 	}
 	s.recordAudit(r, p, "share.reset_code", id, map[string]any{"has_password": true})
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
 	httpwrap.WriteJSON(w, r, http.StatusOK, map[string]any{
 		"id":           id,
 		"extract_code": code,

@@ -41,7 +41,16 @@ func (a *fakeAuth) RequireAuth(next http.Handler) http.Handler {
 			httpwrapWriteError(w, r, http.StatusUnauthorized, domain.CodeSessionExpired)
 			return
 		}
-		p := &domain.Principal{UserID: userID, Email: userID + "@example.test", Name: userID, Role: domain.RoleUser, GroupID: "grp-user"}
+		role := strings.TrimSpace(r.Header.Get("X-Test-Role"))
+		if role == "" {
+			role = domain.RoleUser
+		}
+		scope := strings.TrimSpace(r.Header.Get("X-Test-Token-Scope"))
+		sessionID := ""
+		if scope == "" {
+			sessionID = "ses-" + userID
+		}
+		p := &domain.Principal{UserID: userID, Email: userID + "@example.test", Name: userID, Role: role, GroupID: "grp-user", SessionID: sessionID, TokenScope: scope}
 		next.ServeHTTP(w, r.WithContext(domain.ContextWithPrincipal(r.Context(), p)))
 	})
 }
@@ -211,12 +220,15 @@ func newSharesHarness(t *testing.T) *sharesHarness {
 		t.Fatalf("migrate: %v", err)
 	}
 	tempDir := t.TempDir()
+	masterKey := sha256.Sum256([]byte("test-shares-master-key"))
 	cfg := &config.Config{
 		BaseURL:        "http://localhost:5183",
 		AllowedOrigins: []string{"http://localhost:5183"},
 		DataDir:        tempDir,
 		CursorSecret:   []byte("test-cursor-secret"),
 		SessionSecret:  []byte("test-session-secret"),
+		MasterKeys:     map[string][]byte{"v1": masterKey[:]},
+		ActiveKeyVer:   "v1",
 		AdminEmail:     "admin@meowpan.local",
 		AdminPassword:  "MeowPan#2026!",
 		MaxUploadBytes: 1 << 30,
@@ -442,9 +454,9 @@ func TestShareCreateListResetAndOneTimeCode(t *testing.T) {
 	if share.URL == "" || !strings.Contains(share.URL, share.Token) {
 		t.Fatalf("unexpected share URL: %q", share.URL)
 	}
-	// DB must only store token hash/encrypted token + Argon2id hash, never plaintext.
-	var tokenHash, tokenPrefix, tokenEnc, passwordHash string
-	if err := h.db.QueryRow(context.Background(), `SELECT token_hash, token_prefix, token_enc, password_hash FROM shares WHERE id = ?`, share.ID).Scan(&tokenHash, &tokenPrefix, &tokenEnc, &passwordHash); err != nil {
+	// DB must only store token hash/encrypted token + Argon2id hash + encrypted code, never plaintext.
+	var tokenHash, tokenPrefix, tokenEnc, passwordHash, passwordEnc string
+	if err := h.db.QueryRow(context.Background(), `SELECT token_hash, token_prefix, token_enc, password_hash, password_enc FROM shares WHERE id = ?`, share.ID).Scan(&tokenHash, &tokenPrefix, &tokenEnc, &passwordHash, &passwordEnc); err != nil {
 		t.Fatalf("query share: %v", err)
 	}
 	if tokenHash == share.Token || tokenHash != hashToken(share.Token) {
@@ -458,6 +470,9 @@ func TestShareCreateListResetAndOneTimeCode(t *testing.T) {
 	}
 	if !strings.HasPrefix(passwordHash, "$argon2id$") || strings.Contains(passwordHash, share.ExtractCode) {
 		t.Fatalf("password hash invalid or plaintext leaked")
+	}
+	if passwordEnc == "" || passwordEnc == share.ExtractCode || strings.Contains(passwordEnc, share.ExtractCode) {
+		t.Fatalf("password_enc must be encrypted at rest")
 	}
 
 	// List must never expose password hash or plaintext extract code, but must decrypt token for owner links.
