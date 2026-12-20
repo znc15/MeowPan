@@ -50,6 +50,8 @@ export default function Reports() {
   const source = useResource(load, filters.params);
   const [current, select] = useState<Report>();
   const showAppealTime = filters.params.status.startsWith('appeal:');
+  const timeLabel = showAppealTime ? (en ? 'Appealed' : '申诉时间') : en ? 'Reported' : '举报时间';
+  const filtered = Boolean(filters.params.status || filters.params.target || filters.params.q);
   return (
     <div className="adm-panel adm-reports">
       <div className="adm-tools">
@@ -77,6 +79,18 @@ export default function Reports() {
           label={en ? 'All targets' : '全部对象'}
           items={targets}
         />
+        {filtered && (
+          <button
+            className="adm-link"
+            onClick={() => {
+              filters.change('q', '');
+              filters.change('status', '');
+              filters.change('target', '');
+            }}
+          >
+            {en ? 'Reset' : '重置'}
+          </button>
+        )}
         <Reload reload={source.reload} />
       </div>
       <Results filters={filters} source={source}>
@@ -84,7 +98,7 @@ export default function Reports() {
           <Table
             page={page}
             head={[
-              showAppealTime ? (en ? 'Appealed' : '申诉时间') : en ? 'Reported' : '举报时间',
+              timeLabel,
               ...(en
                 ? ['Target', 'Content / Owner', 'Reason', 'Status', 'Action']
                 : ['举报对象', '分享内容 / 分享者', '原因', '状态', '操作']),
@@ -92,7 +106,7 @@ export default function Reports() {
           >
             {items.map((item) => (
               <tr key={item.id}>
-                <td>
+                <td data-label={timeLabel}>
                   {formatDateTime(
                     locale,
                     showAppealTime ? item.appeal?.created_at : item.created_at,
@@ -150,6 +164,33 @@ export default function Reports() {
       </Results>
       {current && <Review item={current} close={() => select(undefined)} reload={source.reload} />}
     </div>
+  );
+}
+
+function DecisionText({
+  name,
+  label,
+  requiredMessage,
+}: {
+  name: string;
+  label: string;
+  requiredMessage: string;
+}) {
+  return (
+    <Field name={name} wide label={label}>
+      <textarea
+        required
+        rows={3}
+        maxLength={1000}
+        name={name}
+        onChange={({ currentTarget }) =>
+          currentTarget.setCustomValidity(currentTarget.value.trim() ? '' : requiredMessage)
+        }
+        onInvalid={({ currentTarget }) => {
+          if (!currentTarget.value.trim()) currentTarget.setCustomValidity(requiredMessage);
+        }}
+      />
+    </Field>
   );
 }
 
@@ -254,13 +295,11 @@ function Review({ item, close, reload }: { item: Report; close: () => void; relo
             {en ? 'Reject appeal' : '驳回申诉'}
           </label>
         </fieldset>
-        <Field
-          wide
+        <DecisionText
           label={en ? 'Reason shown to the owner' : '处理理由（分享者可见）'}
           name="result"
-        >
-          <textarea required rows={3} maxLength={1000} name="result" />
-        </Field>
+          requiredMessage={en ? 'Enter a reason for the decision.' : '请填写处理理由'}
+        />
       </Editor>
     );
   if (item.status !== 'pending')
@@ -314,36 +353,18 @@ function Review({ item, close, reload }: { item: Report; close: () => void; relo
           }
         />
       </Field>
-      <Field
-        wide
+      <DecisionText
         name="resolution"
         label={en ? 'Internal notes (admins only)' : '处理意见（仅管理员可见）'}
-      >
-        <textarea required rows={3} maxLength={1000} name="resolution" />
-      </Field>
-      {status !== 'dismissed' && (
-        <Field
-          wide
+        requiredMessage={en ? 'Enter internal notes.' : '请填写处理意见'}
+      />
+      <fieldset className="wide" hidden={status === 'dismissed'} disabled={status === 'dismissed'}>
+        <DecisionText
           name="owner_message"
           label={en ? 'Decision shown to the owner' : '给分享者的结论'}
-        >
-          <textarea
-            required
-            rows={3}
-            maxLength={1000}
-            name="owner_message"
-            onChange={({ currentTarget }) =>
-              currentTarget.setCustomValidity(
-                currentTarget.value.trim()
-                  ? ''
-                  : en
-                    ? 'Enter a decision for the owner.'
-                    : '请填写给分享者的结论',
-              )
-            }
-          />
-        </Field>
-      )}
+          requiredMessage={en ? 'Enter a decision for the owner.' : '请填写给分享者的结论'}
+        />
+      </fieldset>
     </Editor>
   );
 }

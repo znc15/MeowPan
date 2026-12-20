@@ -1,0 +1,99 @@
+.audit-events .adm-table td:is(:nth-child(3), :nth-child(4)) {
+  min-width: 124px;
+}
+.audit-archives .adm-table table {
+  min-width: 0;
+}
+.audit-archives .adm-table .adm-link {
+  font-size: 14px;
+}
+@media (max-width: 820px) {
+  .adm .audit-actions {
+    gap: 6px;
+  }
+  .audit-actions :is(.adm-secondary, .adm-primary) {
+    padding-inline: 12px;
+  }
+  :is(.audit-events, .audit-archives) .adm-table thead {
+    display: none;
+  }
+  :is(.audit-events, .audit-archives) .adm-table :is(table, tbody, tr) {
+    display: block;
+    min-width: 0;
+  }
+  .audit-events .adm-table tr.audit-event,
+  .audit-archives .adm-table tbody tr {
+    display: grid;
+    align-items: center;
+    padding: 12px 16px;
+    gap: 6px 10px;
+  }
+  .adm :is(.audit-events, .audit-archives) .adm-table tr td {
+    display: block;
+    min-width: 0;
+    max-width: none;
+    padding: 0;
+  }
+  .audit-events .adm-table .audit-event {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-areas:
+      'action level detail'
+      'service time time'
+      'id id id'
+      'date date date';
+  }
+  .audit-event td:first-child {
+    grid-area: date;
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .audit-event td:nth-child(2) {
+    grid-area: level;
+  }
+  .audit-event td:nth-child(3) {
+    grid-area: service;
+  }
+  .audit-event td:nth-child(4) {
+    grid-area: action;
+    font-weight: 600;
+  }
+  .audit-event td:nth-child(5) {
+    grid-area: time;
+    text-align: right;
+  }
+  .audit-event td:nth-child(6) {
+    grid-area: id;
+    font-size: 12px;
+  }
+  .audit-event td:last-child {
+    grid-area: detail;
+  }
+  .audit-events .adm-detail {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+  :is(.audit-events, .audit-archives) td[data-label]::before {
+    content: attr(data-label) ' ';
+    margin-right: 8px;
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .audit-archives td:first-child {
+    font-weight: 600;
+  }
+}
+@media (max-width: 600px) {
+  .audit-events .adm-tools {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .audit-events .adm-tools :is(.mp-select, .adm-search) {
+    grid-column: span 2;
+  }
+  .audit-events .adm-search {
+    min-width: 0;
+  }
+  .audit-events .adm-tools .adm-search:last-of-type {
+    grid-column: span 3;
+  }
+}

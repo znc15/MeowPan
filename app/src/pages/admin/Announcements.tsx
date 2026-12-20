@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Bell, Pin, Plus, RefreshCw } from 'lucide-react';
+import { Bell, Pin, Plus } from 'lucide-react';
 import Pagination from '../../components/ui/Pagination';
 import Picker from '../../components/ui/Select';
 import {
@@ -15,7 +15,7 @@ import { formatError } from '../../lib/i18n/errors';
 import { useApp } from '../../lib/store';
 import { admin, useAction, useQuery, useResource, value } from './data';
 import { Check, Field, Input } from './forms';
-import { Badge, Empty, ErrorBar, Modal, Resource, SearchBox, Select, Table } from './ui';
+import { Badge, Empty, ErrorBar, Modal, Reload, Resource, SearchBox, Select, Table } from './ui';
 import './announcements.css';
 
 interface Announcement {
@@ -54,6 +54,7 @@ export default function Announcements() {
   } = useApp();
   const en = locale === 'en-US';
   const filters = useQuery({ limit: '10' });
+  const filtered = Boolean(filters.params.q || filters.params.status);
   const source = useResource(load, filters.params);
   const groupSource = useResource(admin.listGroups);
   const [dialog, open] = useState<Dialog>();
@@ -119,17 +120,17 @@ export default function Announcements() {
             label={en ? 'All statuses' : '全部状态'}
             items={states}
           />
-          <button
-            className="adm-icon"
-            aria-label={en ? 'Refresh' : '刷新'}
-            title={en ? 'Refresh' : '刷新'}
-            onClick={() => {
+          {filtered && (
+            <button className="adm-link" onClick={filters.reset}>
+              {en ? 'Reset' : '重置'}
+            </button>
+          )}
+          <Reload
+            reload={() => {
               reload();
               groupSource.reload();
             }}
-          >
-            <RefreshCw size={16} />
-          </button>
+          />
         </div>
         <Resource source={groupSource} keepPrevious>
           {() => (
@@ -199,8 +200,8 @@ export default function Announcements() {
                           </td>
                           <td className="ann-reads">
                             <span>
-                              {item.read_count}
-                              {en ? ' read' : ' 人已读'}
+                              {item.read_count.toLocaleString(locale)}
+                              {en ? (item.read_count === 1 ? ' reader' : ' readers') : ' 人已读'}
                             </span>
                             <span>v{item.revision}</span>
                           </td>
@@ -239,7 +240,13 @@ export default function Announcements() {
                       ))}
                     </Table>
                     <div className="adm-pager mp-hairline-t">
-                      <span>{en ? `${total} announcements` : `共 ${total} 条`}</span>
+                      <span>
+                        {en
+                          ? total === 1
+                            ? '1 announcement'
+                            : `${total.toLocaleString(locale)} announcements`
+                          : `共 ${total} 条`}
+                      </span>
                       <Pagination
                         page={page}
                         pages={total_pages}
@@ -251,7 +258,17 @@ export default function Announcements() {
                     </div>
                   </>
                 ) : (
-                  <Empty label={en ? 'No announcements' : '暂无公告'} />
+                  <Empty
+                    label={
+                      filtered
+                        ? en
+                          ? 'No matching announcements'
+                          : '未找到符合条件的公告'
+                        : en
+                          ? 'No announcements'
+                          : '暂无公告'
+                    }
+                  />
                 )
               }
             </Resource>
@@ -339,6 +356,23 @@ function AnnouncementDialog({
           edit: published ? '更新公告' : '发布',
         }
   )[mode];
+  const saved = en
+    ? {
+        delete: 'Announcement deleted',
+        withdraw: 'Announcement withdrawn',
+        publish: 'Announcement published',
+        update: 'Announcement updated',
+        draft: 'Draft saved',
+        keep: 'Saved',
+      }
+    : {
+        delete: '已删除',
+        withdraw: '公告已下架',
+        publish: '公告已发布',
+        update: '公告已更新',
+        draft: '草稿已保存',
+        keep: '已保存',
+      };
   const path = item ? base + '/' + encodeURIComponent(item.id) : base;
   async function save(data: FormData, keep: boolean) {
     const revision = item?.revision;
@@ -350,13 +384,17 @@ function AnnouncementDialog({
     const group_ids = targeted ? data.getAll('group_ids').map(String) : [];
     const starts_at = editing ? dateValue(data, 'starts_at', item?.starts_at) : item?.starts_at;
     const ends_at = editing ? dateValue(data, 'ends_at', item?.ends_at) : item?.ends_at;
+    if (editing && !value(data, 'title')) throw Error(en ? 'Enter a title.' : '请填写标题');
+    if (editing && !value(data, 'content')) throw Error(en ? 'Enter a message.' : '请填写正文');
     if (editing && targeted && !group_ids.length)
       throw Error(en ? 'Select at least one group.' : '请选择至少一个用户组');
     if (starts_at && ends_at && Date.parse(ends_at) <= Date.parse(starts_at))
       throw Error(en ? 'End must be after start.' : '结束时间须晚于开始时间');
     if (status === 'published' && mode !== 'delete' && ends_at && Date.parse(ends_at) <= Date.now())
       throw Error(
-        en ? 'Choose a future end date before publishing.' : '发布前请将结束时间改到未来或清空',
+        en
+          ? 'Edit the announcement to clear the end date or set a future date.'
+          : '发布前请将结束时间改到未来或清空',
       );
     try {
       if (mode === 'delete')
@@ -403,9 +441,19 @@ function AnnouncementDialog({
         onSubmit={(e) => {
           e.preventDefault();
           const data = new FormData(e.currentTarget, (e.nativeEvent as SubmitEvent).submitter);
+          const keep = data.has('keep');
+          const message = !editing
+            ? saved[mode]
+            : keep
+              ? item?.status === 'withdrawn'
+                ? saved.keep
+                : saved.draft
+              : published
+                ? saved.update
+                : saved.publish;
           void run(
-            () => save(data, data.has('keep')),
-            mode === 'delete' ? (en ? 'Deleted' : '已删除') : en ? 'Saved' : '已保存',
+            () => save(data, keep),
+            message,
             () => done(mode === 'create'),
           );
         }}
@@ -441,29 +489,27 @@ function AnnouncementDialog({
                 onChange={(v) => target(v === 'groups')}
               />
             </Field>
-            {targeted && (
-              <div className="wide ann-groups mp-scroll">
-                {Object.entries(groups).map(([id, name]) => (
-                  <label key={id} className="adm-check">
-                    <input
-                      className="md-checkbox"
-                      type="checkbox"
-                      name="group_ids"
-                      value={id}
-                      defaultChecked={item?.group_ids.includes(id)}
-                    />
-                    {name}
-                  </label>
-                ))}
-                {item?.group_ids.some((id) => !groups[id]) && (
-                  <small>
-                    {en
-                      ? 'A selected group was deleted. Review the audience.'
-                      : '原用户组已删除，请核对接收范围'}
-                  </small>
-                )}
-              </div>
-            )}
+            <fieldset className="wide ann-groups mp-scroll" hidden={!targeted} disabled={!targeted}>
+              {Object.entries(groups).map(([id, name]) => (
+                <label key={id} className="adm-check">
+                  <input
+                    className="md-checkbox"
+                    type="checkbox"
+                    name="group_ids"
+                    value={id}
+                    defaultChecked={item?.group_ids.includes(id)}
+                  />
+                  {name}
+                </label>
+              ))}
+              {item?.group_ids.some((id) => !groups[id]) && (
+                <small>
+                  {en
+                    ? 'A selected group was deleted. Review the audience.'
+                    : '原用户组已删除，请核对接收范围'}
+                </small>
+              )}
+            </fieldset>
             <Input
               label={en ? 'Start (optional)' : '开始时间（可选）'}
               name="starts_at"
