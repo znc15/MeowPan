@@ -29,6 +29,7 @@ type ManagedShare = AdminShare & {
 };
 function summary(s: ManagedShare, en: boolean) {
   const code = s.has_password ? (en ? 'Code required' : '提取码') : '';
+  if (s.upload_only) return [en ? 'File request' : '收集文件', code].filter(Boolean).join(' / ');
   if (s.is_collection) return [collectionLabel(s, en), code].filter(Boolean).join(' / ');
   const access = en
     ? { derived: 'Reshared', public: 'Anyone with the link', private: 'Restricted' }
@@ -94,7 +95,7 @@ export default function Shares() {
             }
           >
             {items.map((s) => (
-              <tr key={s.id}>
+              <tr key={s.id} data-admin-request={s.upload_only ? s.id : undefined}>
                 <td>
                   <strong>{s.node_name}</strong>
                   <small>{summary(s as ManagedShare, en)}</small>
@@ -127,11 +128,14 @@ export default function Shares() {
                     <button className="adm-link" onClick={() => edit(s.id)}>
                       {en ? 'Details and settings' : '详情与编辑'}
                     </button>
-                    {s.status === 'active' && !s.is_collection && !(s as ManagedShare).derived && (
-                      <button className="adm-link" onClick={() => configure(s as ManagedShare)}>
-                        {pricing}
-                      </button>
-                    )}
+                    {s.status === 'active' &&
+                      !s.upload_only &&
+                      !s.is_collection &&
+                      !(s as ManagedShare).derived && (
+                        <button className="adm-link" onClick={() => configure(s as ManagedShare)}>
+                          {pricing}
+                        </button>
+                      )}
                     {s.status === 'revoked' && !(s.is_collection && s.item_count === 0) && (
                       <Action
                         label={en ? 'Restore link' : '恢复分享'}
@@ -205,7 +209,13 @@ function ShareEditor({ id, close, done }: { id: string; close: () => void; done:
         {(s) => (
           <>
             <dl className="adm-detail">
-              <dt>{collectionLabel(s, en) || (en ? 'Target' : '目标')}</dt>
+              <dt>
+                {s.upload_only
+                  ? en
+                    ? 'File request'
+                    : '收集文件'
+                  : collectionLabel(s, en) || (en ? 'Target' : '目标')}
+              </dt>
               <dd>{s.is_collection ? s.node_name : s.node_path}</dd>
               <dt>{en ? 'Owner' : '分享者'}</dt>
               <dd>{s.owner_email}</dd>
@@ -242,16 +252,20 @@ function ShareEditor({ id, close, done }: { id: string; close: () => void; done:
                 name="expires_at"
                 defaultValue={localDate(s.expires_at)}
               />
-              <Check
-                name="allow_preview"
-                label={en ? 'Allow preview' : '允许预览'}
-                initial={s.allow_preview}
-              />
-              <Check
-                name="allow_download"
-                label={en ? 'Allow download' : '允许下载'}
-                initial={s.allow_download}
-              />
+              {!s.upload_only && (
+                <>
+                  <Check
+                    name="allow_preview"
+                    label={en ? 'Allow preview' : '允许预览'}
+                    initial={s.allow_preview}
+                  />
+                  <Check
+                    name="allow_download"
+                    label={en ? 'Allow download' : '允许下载'}
+                    initial={s.allow_download}
+                  />
+                </>
+              )}
             </Editor>
           </>
         )}

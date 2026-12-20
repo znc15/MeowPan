@@ -387,6 +387,7 @@ export interface ShareCollectionDTO {
 }
 
 export interface ShareDTO {
+  upload_only?: boolean;
   is_collection?: boolean;
   item_count?: number;
   id: string;
@@ -410,6 +411,8 @@ export interface ShareDTO {
 }
 
 export interface PublicShareDTO {
+  upload_only?: boolean;
+  max_upload_bytes?: string;
   is_collection?: boolean;
   item_count?: number;
   share_id: string;
@@ -615,6 +618,7 @@ export interface AdminShare
       ShareDTO,
       | 'id'
       | 'node_id'
+      | 'upload_only'
       | 'is_collection'
       | 'item_count'
       | 'node_name'
@@ -1343,6 +1347,7 @@ export const api = {
     },
     create(body: {
       node_id?: string;
+      upload_only?: boolean;
       node_ids?: string[];
       collection_name?: string;
       password?: string;

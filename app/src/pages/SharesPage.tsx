@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import EditShareExpiry from '../features/EditShareExpiry';
 import ShareAccess from '../features/ShareAccess';
 import ShareAppeals from '../features/ShareAppeals';
-import { EditShareCollection } from '../features/ShareCollection';
+import { EditShareCollection, ViewSubmissions } from '../features/ShareCollection';
 import ShareExpiry from '../features/ShareExpiry';
 import { SharedInbox, SubmissionInbox } from '../features/SharedInbox';
 import { CollectionError, Popup, Tabs } from '../components/ui/Common';
@@ -264,9 +264,13 @@ function RevokeDialog({ share }: { share: Share }) {
         <div className="md-container rounded-[12px] px-3.5 py-3">
           <div className="truncate font-semibold md-text">{share.fileName}</div>
           <div className="mt-0.5 text-[12px] md-text-variant">
-            {en
-              ? 'Visitors will lose access to the link and downloads.'
-              : '撤销后新访客访问与下载立即失效'}
+            {share.uploadOnly
+              ? en
+                ? 'Visitors will no longer be able to submit files with this link.'
+                : '撤销后，访客将无法通过此链接投稿。'
+              : en
+                ? 'Visitors will lose access to the link and downloads.'
+                : '撤销后新访客访问与下载立即失效'}
           </div>
         </div>
         {error ? (
@@ -331,7 +335,8 @@ export default function SharesPage() {
     if (list?.next_expiry && Date.parse(list.next_expiry) <= now) void refreshShares();
   }, [list?.next_expiry, now, refreshShares]);
   useEffect(() => {
-    if (tab === 'mine') document.getElementById('content-scroll')?.scrollTo(0, 0);
+    if (tab === 'mine' || tab === 'pending')
+      document.getElementById('content-scroll')?.scrollTo(0, 0);
   }, [tab, list?.page, state.shareFilter, state.shareStatus]);
 
   const openManualCopyModal = (url: string) => {
@@ -390,7 +395,7 @@ export default function SharesPage() {
 
   const manage = (trigger: HTMLButtonElement, share: Share, expired: boolean) => {
     const items: MenuItem[] = [];
-    if (!expired) {
+    if (!expired && !share.uploadOnly) {
       if (share.isCollection) {
         items.push({
           label: en ? 'Manage contents' : '管理内容',
@@ -466,13 +471,15 @@ export default function SharesPage() {
               : { mine: '我创建的', incoming: '与我共享', pending: '投稿审核', appeals: '处理记录' }
           }
           current={tab}
-          onChange={(next) => patch({ shareTab: next, appealReportId: undefined })}
+          onChange={(next) =>
+            patch({ shareTab: next, submissionShare: undefined, appealReportId: undefined })
+          }
         />
       </div>
       {tab === 'incoming' ? (
         <SharedInbox key={state.user.id} />
       ) : tab === 'pending' ? (
-        <SubmissionInbox key={state.user.id} />
+        <SubmissionInbox key={state.user.id + ':' + (state.submissionShare?.id ?? '')} />
       ) : tab === 'appeals' ? (
         <ShareAppeals
           key={state.user.id + ':' + (state.appealReportId ?? '')}
@@ -572,10 +579,12 @@ export default function SharesPage() {
                     const meta = getFileMeta(share.fileType);
                     const revoked = Boolean(share.revokedAt);
                     const expired = !!share.expiresAt && Date.parse(share.expiresAt) <= now;
+                    const canCopy = !revoked && !expired && !!share.url;
                     return (
                       <div
                         key={share.id}
                         data-share-id={share.id}
+                        data-share-upload-only={share.uploadOnly || undefined}
                         data-share-collection={share.isCollection || undefined}
                         className="md-container flex min-w-0 flex-col gap-3 rounded-[16px] p-4"
                       >
@@ -584,7 +593,13 @@ export default function SharesPage() {
                             className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-[12px] ${meta.bg} ${meta.text}`}
                           >
                             <Icon
-                              name={share.isCollection ? 'layers' : meta.icon}
+                              name={
+                                share.uploadOnly
+                                  ? 'upload-cloud'
+                                  : share.isCollection
+                                    ? 'layers'
+                                    : meta.icon
+                              }
                               className="h-5 w-5"
                             />
                           </div>
@@ -593,6 +608,11 @@ export default function SharesPage() {
                               {share.fileName}
                             </div>
                             <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                              {share.uploadOnly && (
+                                <span className="text-[12px] font-semibold md-text">
+                                  {en ? 'File request' : '收集文件'}
+                                </span>
+                              )}
                               {share.isCollection && (
                                 <span className="text-[12px] font-medium tabular-nums md-text-variant">
                                   {en ? 'Collection' : '合集'}
@@ -632,7 +652,15 @@ export default function SharesPage() {
                             <button
                               type="button"
                               data-share-actions={share.id}
-                              aria-label={(en ? 'Manage link for ' : '管理分享 ') + share.fileName}
+                              aria-label={
+                                (share.uploadOnly
+                                  ? en
+                                    ? 'Manage file request for '
+                                    : '管理收集链接 '
+                                  : en
+                                    ? 'Manage link for '
+                                    : '管理分享 ') + share.fileName
+                              }
                               aria-haspopup="menu"
                               className="md-btn-text grid h-10 w-10 shrink-0 place-items-center rounded-full"
                               onClick={(event) => manage(event.currentTarget, share, expired)}
@@ -650,37 +678,45 @@ export default function SharesPage() {
                           <span className="tabular-nums">
                             {en ? 'Views' : '浏览'} {share.views}
                           </span>
-                          <span className="tabular-nums">
-                            {en ? 'Downloads' : '下载'} {share.downloads}
-                          </span>
-                          {share.sizeBytes && share.sizeBytes > 0 ? (
+                          {!share.uploadOnly && (
+                            <span className="tabular-nums">
+                              {en ? 'Downloads' : '下载'} {share.downloads}
+                            </span>
+                          )}
+                          {!share.uploadOnly && share.sizeBytes && share.sizeBytes > 0 ? (
                             <span className="tabular-nums">{formatBytes(share.sizeBytes)}</span>
                           ) : null}
                         </div>
 
-                        {!revoked && !expired && share.url ? (
+                        {canCopy || share.uploadOnly ? (
                           <div className="mt-auto flex flex-wrap items-center justify-end gap-2">
-                            <button
-                              type="button"
-                              data-preview-share-page={share.id}
-                              onClick={() => openPreview(share)}
-                              className="md-btn-text md-ripple flex items-center gap-1 rounded-[10px] mp-hairline px-3 py-1.5 text-[12px] font-semibold"
-                            >
-                              <Icon name="external-link" className="h-3.5 w-3.5" />
-                              {en ? 'Preview' : '预览分享页'}
-                            </button>
-                            <button
-                              type="button"
-                              data-copy-share={share.id}
-                              onClick={() =>
-                                copyText(share.url, en ? 'Link copied' : '已复制分享链接', () =>
-                                  openManualCopyModal(share.url),
-                                )
-                              }
-                              className="md-btn-tonal md-ripple rounded-[10px] px-3.5 py-1.5 text-[12px] font-semibold"
-                            >
-                              {en ? 'Copy link' : '复制链接'}
-                            </button>
+                            {share.uploadOnly ? (
+                              <ViewSubmissions share={share} />
+                            ) : (
+                              <button
+                                type="button"
+                                data-preview-share-page={share.id}
+                                onClick={() => openPreview(share)}
+                                className="md-btn-text md-ripple flex items-center gap-1 rounded-[10px] mp-hairline px-3 py-1.5 text-[12px] font-semibold"
+                              >
+                                <Icon name="external-link" className="h-3.5 w-3.5" />
+                                {en ? 'Preview' : '预览分享页'}
+                              </button>
+                            )}
+                            {canCopy && (
+                              <button
+                                type="button"
+                                data-copy-share={share.id}
+                                onClick={() =>
+                                  copyText(share.url, en ? 'Link copied' : '已复制分享链接', () =>
+                                    openManualCopyModal(share.url),
+                                  )
+                                }
+                                className="md-btn-tonal md-ripple rounded-[10px] px-3.5 py-1.5 text-[12px] font-semibold"
+                              >
+                                {en ? 'Copy link' : '复制链接'}
+                              </button>
+                            )}
                           </div>
                         ) : null}
                       </div>

@@ -29,6 +29,15 @@
 .mp-share-fields #share-expire-select {
   flex-basis: 46%;
 }
+.mp-tabs.mp-share-mode {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px;
+  border-radius: calc(var(--md-radius-ctrl) + 2px);
+}
+.mp-share-mode button {
+  padding-inline: 4px;
+}
 #share-collection-items {
   max-height: clamp(84px, 21dvh, 168px);
   padding-block: 4px;

@@ -20,8 +20,31 @@ import ShareCollectionPicker, {
 } from './ShareCollectionPicker';
 import './ShareCollection.css';
 
-export type ShareTarget = Pick<ShareCollectionDTO, 'allow_preview' | 'allow_download'> &
-  ({ node_id: string } | { node_ids: string[]; collection_name: string });
+export type ShareTarget =
+  | { node_id: string; upload_only: true }
+  | (Pick<ShareCollectionDTO, 'allow_preview' | 'allow_download'> &
+      ({ node_id: string } | { node_ids: string[]; collection_name: string }));
+
+export function ViewSubmissions({ share }: { share: Share }) {
+  const { state, patch, goNav, closeModal } = useApp();
+  return (
+    <button
+      type="button"
+      data-share-submissions={share.id}
+      onClick={() => {
+        if (state.nav !== 'shares') {
+          closeModal();
+          goNav('shares');
+        }
+        patch({ shareTab: 'pending', submissionShare: { id: share.id, name: share.fileName } });
+      }}
+      className="md-btn-text mp-hairline flex shrink-0 items-center gap-1 rounded-[10px] px-3 py-1.5 text-[12px] font-semibold"
+    >
+      <Icon name="folder-input" className="h-3.5 w-3.5" />
+      {state.locale === 'en-US' ? 'View submissions' : '查看投稿'}
+    </button>
+  );
+}
 
 type FormProps =
   | {
@@ -46,6 +69,9 @@ export function ShareForm(props: FormProps) {
     return files.map((file) => member(file, parents, en));
   });
   const [collection, setCollection] = useState(!!props.edit || items.length > 1);
+  const folder =
+    !props.edit && !collection && props.files[0]?.type === 'folder' ? props.files[0] : null;
+  const [uploadOnly, setUploadOnly] = useState(false);
   const [name, setName] = useState(props.edit?.collection_name ?? '');
   const [preview, setPreview] = useState(props.edit?.allow_preview ?? prefs.share_preview);
   const [download, setDownload] = useState(props.edit?.allow_download ?? prefs.share_download);
@@ -72,16 +98,24 @@ export function ShareForm(props: FormProps) {
       ? en
         ? 'Share collection'
         : '分享合集'
-      : en
-        ? 'Create share link'
-        : '创建分享链接';
+      : uploadOnly
+        ? en
+          ? 'Create file request'
+          : '创建收集链接'
+        : en
+          ? 'Create share link'
+          : '创建分享链接';
   const action = props.edit
     ? en
       ? 'Save changes'
       : '保存修改'
-    : en
-      ? 'Create link'
-      : '生成分享链接';
+    : uploadOnly
+      ? en
+        ? 'Create request'
+        : '生成收集链接'
+      : en
+        ? 'Create link'
+        : '生成分享链接';
   const progress = props.edit ? (en ? 'Saving…' : '保存中…') : en ? 'Creating…' : '生成中…';
   const finishPicking = (next?: Member[]) => {
     if (next) {
@@ -127,6 +161,8 @@ export function ShareForm(props: FormProps) {
         void refreshShares();
         if (form.isConnected) closeModal();
         toast(en ? 'Collection updated' : '合集已更新', 'success');
+      } else if (uploadOnly) {
+        await props.onCreate({ node_id: items[0].id, upload_only: true });
       } else {
         await props.onCreate(collection ? fields : { node_id: items[0].id, ...flags });
       }
@@ -177,6 +213,43 @@ export function ShareForm(props: FormProps) {
           </button>
         </header>
         <fieldset className="mp-share-fields" disabled={busy || conflict}>
+          {folder && (
+            <div
+              className="mp-tabs mp-share-mode mp-hairline"
+              role="group"
+              aria-label={en ? 'Link type' : '链接类型'}
+            >
+              <button
+                type="button"
+                id="share-mode-standard"
+                aria-pressed={!uploadOnly}
+                onClick={() => {
+                  setUploadOnly(false);
+                  setError('');
+                }}
+              >
+                <Icon name="share-2" className="h-4 w-4" />
+                {en ? 'Share folder' : '普通分享'}
+              </button>
+              <button
+                type="button"
+                id="share-mode-upload-only"
+                disabled={folder.locked}
+                title={
+                  folder.locked ? (en ? 'Unlock this folder first' : '请先解锁文件夹') : undefined
+                }
+                className="disabled:opacity-50"
+                aria-pressed={uploadOnly}
+                onClick={() => {
+                  setUploadOnly(true);
+                  setError('');
+                }}
+              >
+                <Icon name="upload-cloud" className="h-4 w-4" />
+                {en ? 'Collect files' : '收集文件'}
+              </button>
+            </div>
+          )}
           {collection ? (
             <>
               <div className="mp-field">
@@ -242,34 +315,43 @@ export function ShareForm(props: FormProps) {
               </div>
             </>
           ) : (
-            <div className="md-container flex items-center gap-2 rounded-[var(--md-radius-inner)] py-1.5 pl-3 pr-1">
+            <div className="md-container flex min-h-12 items-center gap-2 rounded-[var(--md-radius-inner)] py-1.5 pl-3 pr-1">
               <MemberLabel item={items[0]} />
-              {addButton}
+              {!uploadOnly && addButton}
             </div>
           )}
+          {uploadOnly && (
+            <p className="text-[12px] md-text-variant">
+              {en
+                ? 'Visitors can only upload. Files appear in this folder once you accept them.'
+                : '访客只能上传，文件经你接收后存入此文件夹。'}
+            </p>
+          )}
           {!props.edit && props.children}
-          <div className="mp-share-flags">
-            <label>
-              {en ? 'Allow previews' : '允许预览'}
-              <input
-                id="share-allow-preview"
-                type="checkbox"
-                checked={preview}
-                onChange={(e) => setPreview(e.target.checked)}
-                className="md-switch"
-              />
-            </label>
-            <label>
-              {en ? 'Allow downloads' : '允许下载'}
-              <input
-                id="share-allow-download"
-                type="checkbox"
-                checked={download}
-                onChange={(e) => setDownload(e.target.checked)}
-                className="md-switch"
-              />
-            </label>
-          </div>
+          {!uploadOnly && (
+            <div className="mp-share-flags">
+              <label>
+                {en ? 'Allow previews' : '允许预览'}
+                <input
+                  id="share-allow-preview"
+                  type="checkbox"
+                  checked={preview}
+                  onChange={(e) => setPreview(e.target.checked)}
+                  className="md-switch"
+                />
+              </label>
+              <label>
+                {en ? 'Allow downloads' : '允许下载'}
+                <input
+                  id="share-allow-download"
+                  type="checkbox"
+                  checked={download}
+                  onChange={(e) => setDownload(e.target.checked)}
+                  className="md-switch"
+                />
+              </label>
+            </div>
+          )}
         </fieldset>
         {conflict && (
           <p role="alert" className="mp-status-warn rounded-[10px] px-3 py-2 text-[12px]">

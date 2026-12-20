@@ -93,6 +93,7 @@ export interface AppState extends Appearance {
   shareCount: number | null;
   trashCount: number | null;
   shareTab: 'mine' | 'incoming' | 'pending' | 'appeals';
+  submissionShare?: { id: string; name: string };
   appealReportId?: string;
   shareSearch: string;
   shareStatus: 'all' | 'active' | 'expired' | 'revoked';
@@ -287,6 +288,7 @@ export function mapShareDTO(s: ShareDTO): Share {
   return {
     id: s.id,
     fileId: s.node_id,
+    uploadOnly: s.upload_only,
     isCollection: s.is_collection,
     itemCount: s.item_count,
     fileName: s.node_name,
@@ -363,6 +365,7 @@ const accountFiles = {
   shareCount: null,
   trashCount: null,
   shareTab: 'mine',
+  submissionShare: undefined,
   appealReportId: undefined,
   shareFilter: 'all',
   shareSearch: '',

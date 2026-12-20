@@ -79,6 +79,7 @@ export interface FileItem {
 }
 
 export interface Share {
+  uploadOnly?: boolean;
   isCollection?: boolean;
   itemCount?: number;
   id: string;

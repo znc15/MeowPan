@@ -6,9 +6,9 @@ import FilePreview from './FilePreview';
 import Select from '../ui/Select';
 import { useCallback, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { api, apiUrl, ApiError, formatApiErrorMessage } from '../../lib/api';
-import { useApp } from '../../lib/store';
-import { ShareForm, type ShareTarget } from '../../features/ShareCollection';
-import type { FileItem, MenuItem } from '../../lib/types';
+import { mapShareDTO, useApp } from '../../lib/store';
+import { ShareForm, ViewSubmissions, type ShareTarget } from '../../features/ShareCollection';
+import type { FileItem, MenuItem, Share } from '../../lib/types';
 import { Icon } from '../ui/Icon';
 import { triggerDownload, useFileActions } from './fileUtils';
 
@@ -97,12 +97,6 @@ function localMinute(date: Date) {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 }
 
-interface ShareResult {
-  url: string;
-  extractCode: string;
-  expiresAt: string | null;
-}
-
 export function ShareDialog(props: { file: FileItem } | { files: FileItem[] }) {
   const {
     state: { workspacePrefs: defaults, locale },
@@ -117,10 +111,11 @@ export function ShareDialog(props: { file: FileItem } | { files: FileItem[] }) {
   const [minimum, setMinimum] = useState('');
   const [expiryError, setExpiryError] = useState('');
   const dateInput = useRef<HTMLInputElement>(null);
-  const [result, setResult] = useState<ShareResult | null>(null);
+  const [result, setResult] = useState<Share | null>(null);
   const [copyFailed, setCopyFailed] = useState(false);
   const linkInputRef = useRef<HTMLInputElement>(null);
   const files = 'file' in props ? [props.file] : props.files;
+  const requestCreated = en ? 'File request created' : '收集链接已创建';
 
   const handleSubmit = async (target: ShareTarget) => {
     let expiresAt: string | undefined;
@@ -147,16 +142,9 @@ export function ShareDialog(props: { file: FileItem } | { files: FileItem[] }) {
       password: usePwd && code ? code : undefined,
       ...(expiresAt ? { expires_at: expiresAt } : { expires_in_days: Number(expiry) }),
     });
-    const fullUrl = created.url.startsWith('http')
-      ? created.url
-      : `${window.location.origin}${created.url}`;
-    setResult({
-      url: fullUrl,
-      extractCode: created.extract_code || '',
-      expiresAt: created.expires_at,
-    });
+    setResult(mapShareDTO(created));
     await refreshCounts();
-    toast(en ? 'Link created' : '分享链接已创建', 'success');
+    toast(created.upload_only ? requestCreated : en ? 'Link created' : '分享链接已创建', 'success');
   };
 
   const copyValue = async (value: string, okMessage: string) => {
@@ -175,16 +163,20 @@ export function ShareDialog(props: { file: FileItem } | { files: FileItem[] }) {
   };
 
   if (result) {
-    const combined = result.extractCode
-      ? `${result.url}\n${en ? 'Access code: ' : '提取码：'}${result.extractCode}`
+    const combined = result.password
+      ? `${result.url}\n${en ? 'Access code: ' : '提取码：'}${result.password}`
       : result.url;
     return (
       <>
         <div className="flex items-center justify-between px-6 pt-5 pb-2">
           <div>
-            <div className="text-lg font-semibold md-text">
-              {en ? 'Link created' : '分享已创建'}
-            </div>
+            <h2
+              id="share-result-title"
+              data-upload-only={result.uploadOnly || undefined}
+              className="text-lg font-semibold md-text"
+            >
+              {result.uploadOnly ? requestCreated : en ? 'Link created' : '分享已创建'}
+            </h2>
             <div className="mt-1 text-[12px] md-text-variant">
               <ShareExpiry at={result.expiresAt} />
             </div>
@@ -201,12 +193,25 @@ export function ShareDialog(props: { file: FileItem } | { files: FileItem[] }) {
         </div>
         <div className="space-y-4 px-6 pb-6 pt-2 text-[13px]">
           <div>
-            <label
-              htmlFor="share-result-url"
-              className="mb-1.5 block text-[12px] font-medium md-text-variant"
-            >
-              {en ? 'Share link' : '分享链接'}
-            </label>
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <label
+                htmlFor="share-result-url"
+                title={result.uploadOnly ? result.fileName : undefined}
+                className="truncate text-[12px] font-medium md-text-variant"
+              >
+                {result.uploadOnly ? (
+                  <>
+                    <span className="sr-only">{en ? 'Request link for ' : '收集链接：'}</span>
+                    {result.fileName}
+                  </>
+                ) : en ? (
+                  'Share link'
+                ) : (
+                  '分享链接'
+                )}
+              </label>
+              {result.uploadOnly && <ViewSubmissions share={result} />}
+            </div>
             <div className="flex items-center gap-2">
               <input
                 id="share-result-url"
@@ -226,7 +231,7 @@ export function ShareDialog(props: { file: FileItem } | { files: FileItem[] }) {
               </button>
             </div>
           </div>
-          {result.extractCode ? (
+          {result.password ? (
             <div>
               <div className="mb-1.5 flex items-center justify-between gap-2">
                 <label
@@ -244,14 +249,14 @@ export function ShareDialog(props: { file: FileItem } | { files: FileItem[] }) {
                   id="share-result-code"
                   type="text"
                   readOnly
-                  value={result.extractCode}
+                  value={result.password}
                   onFocus={(e) => e.currentTarget.select()}
                   className="md-sheet md-text h-10 min-w-0 flex-1 rounded-[10px] px-3 text-[15px] font-semibold"
                 />
                 <button
                   type="button"
                   onClick={() =>
-                    void copyValue(result.extractCode, en ? 'Code copied' : '提取码已复制')
+                    void copyValue(result.password, en ? 'Code copied' : '提取码已复制')
                   }
                   className="md-btn-tonal md-ripple h-10 shrink-0 rounded-[10px] px-3 text-[12px] font-semibold"
                 >
@@ -268,7 +273,7 @@ export function ShareDialog(props: { file: FileItem } | { files: FileItem[] }) {
             </div>
           ) : null}
           <div className="flex items-center justify-end gap-2 pt-1">
-            {result.extractCode && (
+            {result.password && (
               <button
                 type="button"
                 onClick={() =>
