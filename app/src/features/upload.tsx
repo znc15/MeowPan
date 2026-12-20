@@ -29,6 +29,7 @@ interface UploadRecord {
   resolveParent?: (signal: AbortSignal) => Promise<string>;
   source: string;
   uploadId?: string;
+  batchId?: string;
   idemKey?: string;
   status: Transfer['status'];
   controller?: AbortController;
@@ -42,11 +43,11 @@ let owner = '';
 const running = new Set<UploadRecord>();
 const uploadRecords = new Map<string, UploadRecord>();
 
-// Only keep the session reference in this tab. A reload still requires the user
+// Keep session and batch references in this tab. A reload still requires the user
 // to reselect the source file before sending any bytes.
 function readSession(
   source: string,
-): Pick<UploadRecord, 'uploadId' | 'idemKey' | 'parentId'> | null {
+): Pick<UploadRecord, 'uploadId' | 'batchId' | 'idemKey' | 'parentId'> | null {
   try {
     return JSON.parse(sessionStorage.getItem(source) || 'null');
   } catch {
@@ -55,10 +56,10 @@ function readSession(
 }
 
 function saveSession(record: UploadRecord) {
-  const { source, parentId, uploadId, idemKey } = record;
+  const { source, parentId, uploadId, batchId, idemKey } = record;
   try {
     if (uploadId || idemKey) {
-      sessionStorage.setItem(source, JSON.stringify({ parentId, uploadId, idemKey }));
+      sessionStorage.setItem(source, JSON.stringify({ parentId, uploadId, batchId, idemKey }));
     } else {
       sessionStorage.removeItem(source);
     }
@@ -196,6 +197,7 @@ async function runUpload(id: string, record: UploadRecord) {
           policyId: record.policyId,
           uploadId: record.uploadId,
           idemKey: record.idemKey,
+          batchId: record.batchId,
           signal,
           onCreateAttempt(key) {
             record.uploadId = undefined;
@@ -461,6 +463,8 @@ export function useUploadQueue() {
       const targetFolderId = state.nav === 'files' ? state.currentFolderId : 'root';
       const policyId = state.manualPolicyId || undefined;
       const startedAt = Date.now();
+      const batchId =
+        files.length > 1 ? crypto.getRandomValues(new Uint32Array(4)).join('-') : undefined;
       const items: Transfer[] = [];
 
       // A directory is created once, including when siblings start concurrently.
@@ -551,6 +555,7 @@ export function useUploadQueue() {
           parentId: saved?.parentId || targetFolderId,
           uploadId: saved?.uploadId,
           idemKey: saved?.idemKey,
+          batchId: saved ? saved.batchId : batchId,
           policyId,
           resolveParent: !saved && parts.length ? (signal) => resolve(parts, signal) : undefined,
         });

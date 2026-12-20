@@ -1187,9 +1187,10 @@ export const api = {
         signal,
       });
     },
-    complete(uploadId: string) {
+    complete(uploadId: string, batchId?: string) {
       return requestData<NodeDTO>(`/api/v1/uploads/${encodeURIComponent(uploadId)}/complete`, {
         method: 'POST',
+        headers: batchId ? { 'X-Upload-Batch': batchId } : undefined,
       });
     },
     cancel(uploadId: string) {
@@ -1230,6 +1231,7 @@ export const api = {
         parentId: string;
         policyId?: string;
         uploadId?: string;
+        batchId?: string;
         idemKey?: string;
         signal?: AbortSignal;
         onProgress?: (confirmedBytes: number, totalBytes: number, speedBps: number) => void;
@@ -1284,7 +1286,7 @@ export const api = {
       }
       signal?.throwIfAborted();
       const { upload_id: id } = session;
-      if (session.status === 'completed') return api.uploads.complete(id);
+      if (session.status === 'completed') return api.uploads.complete(id, opts.batchId);
       const chunkSize = Number(session.chunk_size_bytes);
       if (!Number.isSafeInteger(chunkSize) || chunkSize <= 0) throw new Error('上传分片大小无效');
       const totalParts = Math.ceil(file.size / chunkSize);
@@ -1343,7 +1345,7 @@ export const api = {
       signal?.throwIfAborted();
       for (const result of results) if (result.status === 'rejected') throw result.reason;
       opts.onCompleting?.();
-      return api.uploads.complete(id);
+      return api.uploads.complete(id, opts.batchId);
     },
   },
 
