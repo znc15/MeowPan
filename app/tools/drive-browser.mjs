@@ -14,7 +14,7 @@ export async function withTestDrive(run, { worker = false } = {}) {
   const tmp = mkdtempSync(join(tmpdir(), 'meowpan-drive-'));
   const dbFile = join(tmp, 'test.db');
   const exe = join(tmp, process.platform === 'win32' ? 'browse.exe' : 'browse');
-  let server, browser, db;
+  let server, background, browser, db;
   try {
     execFileSync('go', ['build', '-o', exe, './cmd/meowpan'], {
       cwd: '../server',
@@ -25,10 +25,8 @@ export async function withTestDrive(run, { worker = false } = {}) {
     const addr = '127.0.0.1:' + socket.address().port;
     socket.close();
     await once(socket, 'close');
-    server = spawn(
-      exe,
-      [worker ? '--role=all' : '--role=api', '--web-mode=api-only', '--addr=' + addr],
-      {
+    const launch = (role) =>
+      spawn(exe, ['--role=' + role, '--web-mode=api-only', '--addr=' + addr], {
         cwd: '../server',
         windowsHide: true,
         env: {
@@ -40,8 +38,12 @@ export async function withTestDrive(run, { worker = false } = {}) {
           MEOWPAN_BASE_URL: vite,
         },
         stdio: ['ignore', 'ignore', 'inherit'],
-      },
-    );
+      });
+    server = launch(worker ? 'all' : 'api');
+    function startWorker() {
+      assert(!worker && !background);
+      background = launch('worker');
+    }
     const api = 'http://localhost:' + addr.split(':')[1];
     for (let i = 0; i < 100; ++i) {
       if (server.exitCode !== null) throw Error('API exited before startup');
@@ -77,13 +79,15 @@ export async function withTestDrive(run, { worker = false } = {}) {
     });
     page.setDefaultTimeout(9000);
     await page.goto(vite, { waitUntil: 'networkidle2' });
-    await run({ page, browser, db, vite, queries, errors, tmp, apiOrigin: api });
+    await run({ page, browser, db, vite, queries, errors, tmp, apiOrigin: api, startWorker });
   } finally {
     await browser?.close();
     db?.close();
-    if (server && server.exitCode === null) {
-      server.kill();
-      await once(server, 'exit');
+    for (const proc of [background, server]) {
+      if (proc && proc.exitCode === null && !proc.signalCode) {
+        proc.kill();
+        await once(proc, 'exit');
+      }
     }
     rmSync(tmp, { recursive: true, force: true, maxRetries: 3 });
   }
