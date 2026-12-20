@@ -402,11 +402,7 @@ func (s *Service) visibleChildren(ctx context.Context, sc *publicShareContext, p
 	out := make([]guestNodeDTO, 0, len(children))
 	for i := range children {
 		child := sc.child(parent, &children[i])
-		if child.grant.deny.has(list) || (child.derived && !(child.grant.allow &^ child.grant.deny).has(share)) {
-			continue
-		}
-		listOnly := child.node.Kind == "file" && child.grant.deny&(read|download) == 0
-		if child.visible() || listOnly || sc.Share.Collection != "" {
+		if sc.listed(child) {
 			out = append(out, sc.guestNode(child.node, child.rights()))
 		}
 	}
@@ -416,7 +412,9 @@ func (s *Service) visibleChildren(ctx context.Context, sc *publicShareContext, p
 func (s *Service) showShare(w http.ResponseWriter, r *http.Request, sc *publicShareContext, unlocked bool) {
 	ctx := r.Context()
 	focus := r.URL.Query().Get("node_id")
-	if !unlocked && sc.Share.Collection != "" {
+	// An inherited deep link opens on the root's lock screen. Explicit
+	// grants may instead be the only entry point to a private subtree.
+	if !unlocked && sc.Root.rights().has(list) && sc.Rules[focus].allow == 0 {
 		focus = ""
 	}
 	v, ae := sc.resolve(ctx, s.database, focus)
@@ -429,6 +427,9 @@ func (s *Service) showShare(w http.ResponseWriter, r *http.Request, sc *publicSh
 	if !v.visible() && !metadataOnly {
 		httpwrap.WriteError(w, r, errForbidden("无权访问该资源"))
 		return
+	}
+	if sc.PaymentRequired && sc.Root.rights().has(list) && sc.Rules[v.node.ID].allow == 0 {
+		v = sc.Root
 	}
 	n := v.node
 	if (!unlocked || sc.PaymentRequired) && n.ID != sc.Root.node.ID && sc.Rules[n.ID].allow == 0 {
@@ -467,14 +468,23 @@ func (s *Service) showShare(w http.ResponseWriter, r *http.Request, sc *publicSh
 			data["allow_download"] = actions.has(download)
 			data["auth_version"] = sc.Share.AuthVersion
 			if n.Kind == "folder" && actions.has(list) {
-				children, ae := s.visibleChildren(ctx, sc, v)
-				if ae != nil {
-					httpwrap.WriteError(w, r, ae)
-					return
-				}
-				data["children"] = children
-				if sc.Share.Collection != "" && n.ID == sc.Share.ID {
-					data["item_count"] = len(children)
+				if pagedDirectory(r) && !(sc.Share.Collection != "" && n.ID == sc.Share.ID) {
+					page, err := s.directoryPage(r, sc, v)
+					if err != nil {
+						httpwrap.WriteError(w, r, asError(err))
+						return
+					}
+					data["children_page"] = page
+				} else {
+					children, ae := s.visibleChildren(ctx, sc, v)
+					if ae != nil {
+						httpwrap.WriteError(w, r, ae)
+						return
+					}
+					data["children"] = children
+					if sc.Share.Collection != "" && n.ID == sc.Share.ID {
+						data["item_count"] = len(children)
+					}
 				}
 			}
 			_, _ = s.database.Exec(ctx, "UPDATE shares SET views=views+1 WHERE id=?", sc.Share.ID)

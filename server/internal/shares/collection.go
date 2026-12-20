@@ -278,66 +278,6 @@ func collectionDownloadName(ctx context.Context, q db.Reader, sh *shareRow, n *d
 	return n.DisplayName, nil
 }
 
-type guestPage struct {
-	httpwrap.ListPage
-	Items []guestNodeDTO `json:"items"`
-}
-
-func (s *Service) collectionPage(r *http.Request, sc *publicShareContext, parent resource) (any, error) {
-	if parent.node.Kind != "folder" || !parent.rights().has(list) {
-		return nil, errForbidden("无权列出该目录")
-	}
-	page, ae := httpwrap.ParseListPage(r)
-	if ae != nil {
-		return nil, ae
-	}
-	ctx := r.Context()
-	if parent.node.ID == sc.Share.ID {
-		// Name disambiguation depends on all top-level members, limited to 100.
-		roots, ae := s.visibleChildren(ctx, sc, parent)
-		if ae != nil {
-			return nil, ae
-		}
-		term := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
-		matches := roots[:0]
-		for _, root := range roots {
-			if strings.Contains(strings.ToLower(root.DisplayName), term) {
-				matches = append(matches, root)
-			}
-		}
-		page.SetTotal(len(matches))
-		return guestPage{page, matches[page.Offset():min(page.Offset()+page.Limit, page.Total)]}, nil
-	}
-	var total int
-	args := []any{sc.Share.OwnerID, parent.node.ID}
-	from := " FROM nodes n"
-	where := " WHERE n.owner_id=? AND n.parent_id=? AND n.deleted_at IS NULL"
-	order := " ORDER BY n.kind DESC,LOWER(n.display_name),n.id"
-	if term := strings.TrimSpace(r.URL.Query().Get("q")); term != "" {
-		where += " AND " + s.database.NameMatch()
-		args = append(args, db.ContainsPattern(term))
-	}
-	if err := s.database.QueryRow(ctx, "SELECT COUNT(*)"+from+where, args...).Scan(&total); err != nil {
-		return nil, err
-	}
-	page.SetTotal(total)
-	rows, err := s.database.Query(ctx, "SELECT "+nodeSelectColumns+from+where+order+" LIMIT ? OFFSET ?", append(args, page.Limit, page.Offset())...)
-	if err != nil {
-		return nil, err
-	}
-	nodes, err := readNodes(rows)
-	if err != nil {
-		return nil, err
-	}
-	items := make([]guestNodeDTO, 0, len(nodes))
-	for i := range nodes {
-		nodes[i].ParentID = parent.node.ID
-		child := sc.child(parent, &nodes[i])
-		items = append(items, sc.guestNode(child.node, child.rights()))
-	}
-	return guestPage{page, items}, nil
-}
-
 func (s *Service) downloadCollection(w http.ResponseWriter, r *http.Request) {
 	sc, ae := s.loadPublicShare(r)
 	if ae != nil {

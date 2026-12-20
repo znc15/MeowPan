@@ -722,9 +722,7 @@ func (s *Service) recordAudit(r *http.Request, p *domain.Principal, action, targ
 func (s *Service) listChildren(ctx context.Context, ownerID, parentID string) ([]domain.NodeDTO, error) {
 	rows, err := s.database.Query(ctx, `
 		SELECT `+nodeSelectColumns+` FROM nodes n
-		WHERE n.owner_id = ? AND n.parent_id = ? AND n.deleted_at IS NULL
-		ORDER BY CASE WHEN n.kind = 'folder' THEN 0 ELSE 1 END ASC, LOWER(n.display_name) ASC, n.id ASC
-	`, ownerID, parentID)
+		WHERE n.owner_id = ? AND n.parent_id = ? AND n.deleted_at IS NULL`+directoryOrder, ownerID, parentID)
 	if err != nil {
 		return nil, err
 	}
@@ -908,8 +906,8 @@ func (s *Service) handlePublicChildren(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, ae)
 		return
 	}
-	if sc.Share.Collection != "" && r.URL.Query().Has("page") {
-		page, err := s.collectionPage(r, sc, parent)
+	if pagedDirectory(r) {
+		page, err := s.directoryPage(r, sc, parent)
 		if err != nil {
 			httpwrap.WriteError(w, r, asError(err))
 			return

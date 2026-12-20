@@ -93,31 +93,6 @@ func (s *Service) getAccess(w http.ResponseWriter, r *http.Request) {
 		"price_cents": sh.Price, "rules": rules, "groups": groups, "can_pin": domain.PrincipalFromContext(ctx).Role == domain.RoleAdmin})
 }
 
-func (s *Service) targets(w http.ResponseWriter, r *http.Request) {
-	sh, ae := s.managed(r)
-	if ae != nil {
-		httpwrap.WriteError(w, r, ae)
-		return
-	}
-	if sh.SourceID != "" {
-		httpwrap.WriteError(w, r, errForbidden("再分享仅可访问原授权内容"))
-		return
-	}
-	ctx := r.Context()
-	parent := r.URL.Query().Get("parent_id")
-	if _, err := inherit(ctx, s.database, sh.OwnerID, sh.NodeID, parent, nil, grant{}); err != nil {
-		httpwrap.WriteError(w, r, asError(err))
-		return
-	}
-	items, err := db.Project(ctx, s.database, `SELECT id,display_name,kind FROM nodes WHERE owner_id=? AND parent_id=? AND deleted_at IS NULL
- ORDER BY kind DESC,LOWER(display_name),id`, sh.OwnerID, parent)
-	if err != nil {
-		httpwrap.WriteError(w, r, asError(err))
-		return
-	}
-	httpwrap.WriteJSON(w, r, 200, items)
-}
-
 func parseActions(names []string) (mask, error) {
 	var m mask
 	for _, name := range names {
@@ -259,87 +234,4 @@ func (s *Service) setAccess(w http.ResponseWriter, r *http.Request) {
 	}
 	s.recordAudit(r, domain.PrincipalFromContext(ctx), "share.access", sh.ID, map[string]any{"rules": len(req.Rules), "price_cents": *req.Price, "public_read": *req.Public})
 	httpwrap.WriteNoContent(w, r)
-}
-
-// Group shortcuts are projected on first read so new members see existing
-// defaults immediately, and group changes never leave stale personal links.
-func (s *Service) incoming(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	p := domain.PrincipalFromContext(ctx)
-	st, err := db.Settings(ctx, s.database, s.cfg)
-	if err != nil {
-		httpwrap.WriteError(w, r, asError(err))
-		return
-	}
-	_, group, _, err := sharingUser(ctx, s.database, p.UserID)
-	if err != nil {
-		httpwrap.WriteError(w, r, asError(err))
-		return
-	}
-	rows, err := s.database.Query(ctx, `SELECT a.share_id,a.node_id,MAX(a.pinned) AS pinned
- FROM share_acl a JOIN shares s ON s.id=a.share_id
- WHERE s.owner_id<>? AND s.revoked_at IS NULL AND a.allow_mask<>0 AND a.pinned>=? AND
- ((a.subject_type='group' AND a.subject_id=?) OR (a.subject_type='user' AND a.subject_id=?))
- GROUP BY a.share_id,a.node_id ORDER BY pinned DESC,a.share_id,a.node_id`, p.UserID, flag(r.URL.Query().Get("defaults") == "true"), group, p.UserID)
-	if err != nil {
-		httpwrap.WriteError(w, r, asError(err))
-		return
-	}
-	defer rows.Close()
-	type shortcut struct {
-		id, node string
-		pinned   bool
-	}
-	var refs []shortcut
-	for rows.Next() {
-		var v shortcut
-		if err = rows.Scan(&v.id, &v.node, &v.pinned); err != nil {
-			httpwrap.WriteError(w, r, asError(err))
-			return
-		}
-		refs = append(refs, v)
-	}
-	if err = rows.Err(); err != nil {
-		httpwrap.WriteError(w, r, asError(err))
-		return
-	}
-	out := []map[string]any{}
-	opened := map[string]*publicShareContext{}
-	for _, v := range refs {
-		sc, exists := opened[v.id]
-		var ae *domain.APIError
-		if !exists {
-			sh, e := scanShare(s.database.QueryRow(ctx, "SELECT "+shareSelectColumns+" FROM shares WHERE id=?", v.id))
-			if e != nil {
-				httpwrap.WriteError(w, r, asError(e))
-				return
-			}
-			sc, ae = openShare(ctx, s.database, sh, st)
-			if ae != nil && ae.HTTPStatus >= 500 {
-				httpwrap.WriteError(w, r, ae)
-				return
-			}
-			opened[v.id] = sc
-		}
-		if sc == nil {
-			continue
-		}
-		item, ae := sc.resolve(ctx, s.database, v.node)
-		if ae != nil && ae.HTTPStatus >= 500 {
-			httpwrap.WriteError(w, r, ae)
-			return
-		}
-		if ae != nil || !item.visible() {
-			continue
-		}
-		token, e := s.decryptShareToken(sc.Share.TokenEnc)
-		if e != nil {
-			httpwrap.WriteError(w, r, asError(e))
-			return
-		}
-		out = append(out, map[string]any{"share_id": v.id, "token": token, "node_id": v.node, "node_name": item.node.DisplayName,
-			"node_kind": item.node.Kind, "owner_name": sc.OwnerName, "pinned": v.pinned, "expires_at": sc.Share.ExpiresAt,
-			"has_password": sc.Share.HasPassword, "price_cents": sc.Share.Price, "actions": item.rights().names()})
-	}
-	httpwrap.WriteJSON(w, r, 200, out)
 }
