@@ -6,15 +6,13 @@ import { emptyFileFilters } from '../../lib/browse';
 import { NewFolderDialog, NewMarkdownDialog } from '../../features/FileCreateDialogs';
 import OfflineTaskDialog from '../../features/OfflineTaskDialog';
 import { DefaultShareLinks } from '../../features/SharedInbox';
-import { useUploadQueue } from '../../features/upload';
 import { formatCapacityGB, messages } from '../../lib/i18n';
 
-export default function Sidebar() {
+export default function Sidebar({ startUploads }: { startUploads: (files: File[]) => void }) {
   const { state, set, patch, toast, goNav, openModal } = useApp();
   const { locale } = state;
   const t = messages[locale];
   const side = t.sidebar;
-  const { startUploads } = useUploadQueue();
   const newMenuOpen = state.activePopover === 'new-action';
   const fileInputRef = useRef<HTMLInputElement>(null);
 

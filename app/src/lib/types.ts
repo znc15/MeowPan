@@ -144,6 +144,7 @@ export interface UserProfile {
 
 export interface Transfer {
   id: string;
+  directory?: boolean;
   uploadId?: string;
   archiveIds?: string[];
   browserSave?: boolean;

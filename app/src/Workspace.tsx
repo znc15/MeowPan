@@ -1,4 +1,6 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type DragEvent } from 'react';
+import { readDrop } from './features/dropEntries';
+import type { UploadSource } from './features/upload';
 import { useApp } from './lib/store';
 import Pagination from './components/ui/Pagination';
 import Spinner from './components/ui/Spinner';
@@ -51,8 +53,12 @@ function PageBody() {
   }
 }
 
-export default function Workspace({ startUploads }: { startUploads: (files: File[]) => void }) {
-  const { state, set, openModal, turnFilePage } = useApp();
+export default function Workspace({
+  startUploads,
+}: {
+  startUploads: (files: UploadSource[]) => void;
+}) {
+  const { state, set, openModal, turnFilePage, toast } = useApp();
   const {
     filePage,
     workspacePrefs: { page_size: pageSize },
@@ -64,10 +70,59 @@ export default function Workspace({ startUploads }: { startUploads: (files: File
   );
   const showInspector = state.inspectorOpen && inspectorSupported;
   const [dragging, setDragging] = useState(false);
+  const [scanned, setScanned] = useState<number>();
+  const reader = useRef<AbortController | null>(null);
+  const en = state.locale === 'en-US';
+  const scanning = scanned !== undefined;
+  const stopScan = () => reader.current?.abort();
+  useEffect(() => {
+    return () => {
+      reader.current?.abort();
+      setDragging(false);
+    };
+  }, [state.user.id, state.nav, state.category?.id, state.currentFolderId]);
+
+  async function handleDrop(event: DragEvent<HTMLElement>) {
+    if (!event.dataTransfer.types.includes('Files')) return;
+    event.preventDefault();
+    setDragging(false);
+    if (!filesNav || reader.current) return;
+    const controller = new AbortController();
+    reader.current = controller;
+    let count = 0;
+    // Keep short drops instant; do not rerender the workspace for every scanned file.
+    const timer = window.setInterval(() => setScanned(count), 150);
+    try {
+      const entries = await readDrop(event.dataTransfer, controller.signal, (n) => {
+        count = n;
+      });
+      if (controller.signal.aborted) return;
+      if (entries.length) startUploads(entries);
+      else toast(en ? 'No files or folders to upload.' : '没有可上传的文件或文件夹', 'info');
+    } catch {
+      if (!controller.signal.aborted)
+        toast(
+          en
+            ? 'Could not read the selection. Check access and drop it again.'
+            : '读取失败，请检查文件访问权限后重新拖入',
+          'error',
+        );
+    } finally {
+      window.clearInterval(timer);
+      if (reader.current === controller) {
+        reader.current = null;
+        setScanned(undefined);
+      }
+    }
+  }
 
   useEffect(() => {
     if (state.overlay) return;
     const onKeyDown = (event: KeyboardEvent) => {
+      if (reader.current) {
+        if (event.key === 'Escape') stopScan();
+        return;
+      }
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       const target = event.target as HTMLElement | null;
       const typing =
@@ -96,7 +151,7 @@ export default function Workspace({ startUploads }: { startUploads: (files: File
         id="mobile-backdrop"
         className="fixed inset-0 z-30 hidden bg-black/45 backdrop-blur-[2px] lg:hidden"
       />
-      <Sidebar />
+      <Sidebar startUploads={startUploads} />
       <div className="flex min-w-0 flex-1 flex-col pr-0 lg:pr-3">
         <Topbar />
         <div className="relative flex min-h-0 flex-1 gap-3 pb-0 lg:pb-3">
@@ -104,26 +159,20 @@ export default function Workspace({ startUploads }: { startUploads: (files: File
             id="drop-zone"
             className="md-sheet relative flex min-w-0 flex-1 flex-col overflow-hidden"
             onDragEnter={(event) => {
-              if (state.nav !== 'files' || !event.dataTransfer.types.includes('Files')) return;
+              if (!filesNav || !event.dataTransfer.types.includes('Files')) return;
               event.preventDefault();
-              setDragging(true);
+              if (!reader.current) setDragging(true);
             }}
             onDragOver={(event) => {
-              if (state.nav !== 'files' || !event.dataTransfer.types.includes('Files')) return;
+              if (!event.dataTransfer.types.includes('Files')) return;
               event.preventDefault();
+              event.dataTransfer.dropEffect = filesNav && !reader.current ? 'copy' : 'none';
             }}
             onDragLeave={(event) => {
               if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
               setDragging(false);
             }}
-            onDrop={(event) => {
-              if (state.nav !== 'files' || !event.dataTransfer.types.includes('Files')) return;
-              event.preventDefault();
-              setDragging(false);
-              const dropped = Array.from(event.dataTransfer.files);
-              if (dropped.length === 0) return;
-              startUploads(dropped);
-            }}
+            onDrop={handleDrop}
           >
             <SheetHeader />
             <div id="content-scroll" className="flex-1 overflow-y-auto px-4 pb-28 sm:px-5 lg:pb-24">
@@ -150,32 +199,55 @@ export default function Workspace({ startUploads }: { startUploads: (files: File
               </div>
             )}
 
-            <div
-              id="drag-overlay"
-              className={`pointer-events-none absolute inset-4 z-30 flex-col items-center justify-center rounded-[24px] border-2 border-dashed backdrop-blur-[2px] ${
-                dragging ? 'flex' : 'hidden'
-              }`}
-              style={{
-                borderColor: 'var(--md-primary)',
-                backgroundColor: 'color-mix(in srgb, var(--md-primary-container) 88%, transparent)',
-                color: 'var(--md-on-primary-container)',
-              }}
-            >
+            {(dragging || scanning) && (
               <div
-                className="mb-3 flex h-16 w-16 items-center justify-center rounded-3xl"
-                style={{ backgroundColor: 'var(--md-primary)', color: 'var(--md-on-primary)' }}
+                id="drag-overlay"
+                className={`absolute inset-3 z-30 flex flex-col items-center justify-center gap-2 rounded-[var(--md-radius-inner)] border-[0.5px] border-dashed px-5 text-center ${scanning ? '' : 'pointer-events-none'}`}
+                style={{
+                  borderColor: 'var(--md-primary)',
+                  backgroundColor: 'var(--md-surface-sheet)',
+                  color: 'var(--md-on-surface)',
+                }}
               >
-                <Icon name="upload-cloud" className="h-8 w-8" />
+                {scanning ? (
+                  <Spinner className="!min-h-12" label={en ? 'Reading folders' : '正在读取目录'} />
+                ) : (
+                  <Icon name="upload-cloud" className="h-10 w-10 text-[var(--md-primary)]" />
+                )}
+                <p className="text-[16px] font-semibold" role="status">
+                  {scanning
+                    ? en
+                      ? 'Reading folders…'
+                      : '正在读取目录…'
+                    : en
+                      ? 'Drop files or folders here'
+                      : '松开以上传文件或文件夹'}
+                </p>
+                <p className="text-[13px] md-text-variant tabular-nums">
+                  {scanning
+                    ? en
+                      ? scanned === 1
+                        ? '1 item found'
+                        : `${scanned} items found`
+                      : `已找到 ${scanned} 项`
+                    : state.manualPolicyId
+                      ? state.policies.find((p) => p.id === state.manualPolicyId)?.label
+                      : en
+                        ? 'Automatic storage'
+                        : '自动选择存储策略'}
+                </p>
+                {scanning && (
+                  <button
+                    type="button"
+                    id="cancel-drop-scan"
+                    className="mp-tonal"
+                    onClick={stopScan}
+                  >
+                    {en ? 'Cancel' : '取消'}
+                  </button>
+                )}
               </div>
-              <p className="text-base font-semibold">松开鼠标，上传到当前目录</p>
-              <p className="mt-1 text-xs opacity-80">
-                {state.manualPolicyId
-                  ? state.policies.find((p) => p.id === state.manualPolicyId)?.label
-                  : state.locale === 'en-US'
-                    ? 'Automatic'
-                    : '自动选择'}
-              </p>
-            </div>
+            )}
 
             {selectable ? <SelectionBar /> : null}
           </main>

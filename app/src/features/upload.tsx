@@ -1,3 +1,6 @@
+import type { DroppedEntry } from './dropEntries';
+import { formatError } from '../lib/i18n/errors';
+import type { Locale } from '../lib/i18n';
 import { classify } from '../lib/categories';
 import { useCallback, useEffect, useMemo } from 'react';
 import { api, ApiError, formatApiErrorMessage } from '../lib/api';
@@ -8,6 +11,7 @@ import type { Transfer } from '../lib/types';
 type ToastFn = (message: string, variant?: 'info' | 'error' | 'success') => void;
 
 interface UploadRuntime {
+  locale: Locale;
   slots: number;
   refreshCategories: () => Promise<void>;
   set: SetState;
@@ -18,7 +22,8 @@ interface UploadRuntime {
 
 interface UploadRecord {
   categoryId?: string;
-  file: File;
+  // Empty directories use the same scheduler but have no upload session.
+  file: File | null;
   parentId: string;
   policyId?: string;
   resolveParent?: (signal: AbortSignal) => Promise<string>;
@@ -63,6 +68,7 @@ function saveSession(record: UploadRecord) {
 }
 
 function forgetSession(record: UploadRecord) {
+  if (!record.file) return;
   record.uploadId = undefined;
   record.idemKey = undefined;
   saveSession(record);
@@ -164,7 +170,7 @@ function finishTransfer(id: string, record: UploadRecord) {
     uploadRecords.delete(id);
     transition([id], 'done', {
       progress: 100,
-      confirmedBytes: record.file.size,
+      confirmedBytes: record.file?.size ?? 0,
       uploadId: undefined,
       cancelPending: false,
     });
@@ -184,45 +190,55 @@ async function runUpload(id: string, record: UploadRecord) {
       record.resolveParent = undefined;
     }
     signal.throwIfAborted();
-    const node = await api.uploads.uploadFileResumable(record.file, {
-      parentId: record.parentId,
-      policyId: record.policyId,
-      uploadId: record.uploadId,
-      idemKey: record.idemKey,
-      signal,
-      onCreateAttempt(key) {
-        record.uploadId = undefined;
-        record.idemKey = key;
-        saveSession(record);
-        patchTransfer(id, { uploadId: undefined, confirmedBytes: 0, progress: 0 });
-      },
-      onSessionCreated(uploadId) {
-        if (!uploadRecords.has(id)) return;
-        record.uploadId = uploadId;
-        record.idemKey = undefined;
-        saveSession(record);
-        patchTransfer(id, { uploadId });
-      },
-      onProgress(confirmedBytes, totalBytes, speedBps) {
-        if (signal.aborted) return;
-        // The first receipt describes the parts already present before this attempt.
-        baseline ??= { bytes: confirmedBytes, at: performance.now() };
-        patchTransfer(id, {
-          confirmedBytes,
-          progress: totalBytes ? Math.min(99, Math.round((confirmedBytes / totalBytes) * 100)) : 0,
-          rate: { bytes: confirmedBytes - baseline.bytes, startedAt: baseline.at, speedBps },
-        });
-      },
-      onCompleting() {
-        transition([id], 'completing');
-      },
-    });
+    const node = record.file
+      ? await api.uploads.uploadFileResumable(record.file, {
+          parentId: record.parentId,
+          policyId: record.policyId,
+          uploadId: record.uploadId,
+          idemKey: record.idemKey,
+          signal,
+          onCreateAttempt(key) {
+            record.uploadId = undefined;
+            record.idemKey = key;
+            saveSession(record);
+            patchTransfer(id, { uploadId: undefined, confirmedBytes: 0, progress: 0 });
+          },
+          onSessionCreated(uploadId) {
+            if (!uploadRecords.has(id)) return;
+            record.uploadId = uploadId;
+            record.idemKey = undefined;
+            saveSession(record);
+            patchTransfer(id, { uploadId });
+          },
+          onProgress(confirmedBytes, totalBytes, speedBps) {
+            if (signal.aborted) return;
+            // The first receipt describes the parts already present before this attempt.
+            baseline ??= { bytes: confirmedBytes, at: performance.now() };
+            patchTransfer(id, {
+              confirmedBytes,
+              progress: totalBytes
+                ? Math.min(99, Math.round((confirmedBytes / totalBytes) * 100))
+                : 0,
+              rate: { bytes: confirmedBytes - baseline.bytes, startedAt: baseline.at, speedBps },
+            });
+          },
+          onCompleting() {
+            transition([id], 'completing');
+          },
+        })
+      : { id: record.parentId };
     if (record.categoryId && uploadRecords.has(id)) {
       try {
         await classify(record.categoryId, [node.id]);
       } catch (e) {
-        if (uploadRecords.has(id))
-          runtime?.toast('文件已上传，加入分类失败：' + formatApiErrorMessage(e), 'error');
+        if (uploadRecords.has(id) && runtime) {
+          const message =
+            runtime.locale === 'en-US'
+              ? (record.file ? 'File uploaded' : 'Folder created') +
+                ', but adding it to the category failed: '
+              : (record.file ? '文件已上传' : '已创建文件夹') + '，加入分类失败：';
+          runtime.toast(message + formatError(runtime.locale, e), 'error');
+        }
       }
     }
     finishTransfer(id, record);
@@ -362,7 +378,10 @@ export function retryUploads(ids: string[]) {
 
 export function retryUpload(id: string): boolean {
   if (!uploadRecords.has(id)) {
-    runtime?.toast('请重新选择源文件', 'error');
+    runtime?.toast(
+      runtime.locale === 'en-US' ? 'Choose the source file again.' : '请重新选择源文件',
+      'error',
+    );
     return false;
   }
   if (uploadRecords.get(id)?.status === 'paused') resumeUploads([id]);
@@ -370,14 +389,30 @@ export function retryUpload(id: string): boolean {
   return true;
 }
 
+export function dismissUploads(ids: string[]): void {
+  const removed = new Set<string>();
+  for (const id of ids) {
+    const record = uploadRecords.get(id);
+    if (record && (record.controller || record.uploadId || record.idemKey)) {
+      cancelUpload(id, true);
+    } else {
+      uploadRecords.delete(id);
+      removed.add(id);
+    }
+  }
+  if (removed.size) runtime?.set('transfers', (prev) => prev.filter((t) => !removed.has(t.id)));
+}
+
 export function dismissTransfer(id: string): void {
-  cancelUpload(id, true);
+  dismissUploads([id]);
 }
 
 export function triggerFilePicker(directory = false): void {
   const input = document.getElementById(directory ? 'hidden-directory-input' : 'hidden-file-input');
   if (input instanceof HTMLInputElement) input.click();
 }
+
+export type UploadSource = File | DroppedEntry;
 
 export function useUploadQueue() {
   const {
@@ -400,6 +435,7 @@ export function useUploadQueue() {
     }
     owner = state.user.id ?? '';
     runtime = {
+      locale: state.locale,
       set,
       toast,
       refreshFiles,
@@ -410,6 +446,7 @@ export function useUploadQueue() {
     pump();
   }, [
     state.user.id,
+    state.locale,
     set,
     toast,
     refreshFiles,
@@ -419,8 +456,8 @@ export function useUploadQueue() {
   ]);
 
   const startUploads = useCallback(
-    (files: File[]): void => {
-      if (files.length === 0) return;
+    (files: UploadSource[]): void => {
+      if (!files.length || state.user.id !== owner) return;
       const targetFolderId = state.nav === 'files' ? state.currentFolderId : 'root';
       const policyId = state.manualPolicyId || undefined;
       const startedAt = Date.now();
@@ -431,6 +468,23 @@ export function useUploadQueue() {
       for (const folder of state.files)
         if (folder.type === 'folder')
           directories.set(folder.parentId + '/' + folder.name, Promise.resolve(folder.id));
+      async function createChild(parent: string, name: string) {
+        try {
+          const folder = await api.files.createFolder({
+            parent_id: parent,
+            display_name: name,
+            policy_id: policyId,
+          });
+          return folder.id;
+        } catch (err) {
+          if (!(err instanceof ApiError && err.code === 'NAME_CONFLICT') || state.user.id !== owner)
+            throw err;
+          // Siblings share this lookup if the folder is on a different page.
+          const folder = await findChildFolder(parent, name);
+          if (!folder) throw err;
+          return folder.id;
+        }
+      }
       async function resolve(parts: string[], signal: AbortSignal) {
         let parent = targetFolderId;
         for (const name of parts) {
@@ -439,41 +493,36 @@ export function useUploadQueue() {
           const key = parent + '/' + name;
           let pending = directories.get(key);
           if (!pending) {
-            pending = api.files
-              .createFolder({ parent_id: parent, display_name: name, policy_id: policyId })
-              .then((f) => f.id)
-              .catch((e) => {
-                directories.delete(key);
-                throw e;
-              });
+            pending = createChild(parent, name).catch((err) => {
+              directories.delete(key);
+              throw err;
+            });
             directories.set(key, pending);
           }
-          try {
-            parent = await pending;
-          } catch (err) {
-            if (!(err instanceof ApiError && err.code === 'NAME_CONFLICT')) throw err;
-            // A sibling directory may be on another page or outside the current filter.
-            const folder = await findChildFolder(parent, name, signal);
-            if (!folder) throw err;
-            directories.set(key, Promise.resolve(folder.id));
-            parent = folder.id;
-          }
+          parent = await pending;
         }
         return parent;
       }
       const existing = new Map(Array.from(uploadRecords, ([id, record]) => [record.source, id]));
-      files.forEach((file, idx) => {
-        const name = file.webkitRelativePath || file.name;
-        const source =
-          'meowpan_upload:' +
-          JSON.stringify([
-            state.user.id,
-            targetFolderId,
-            policyId,
-            name,
-            file.size,
-            file.lastModified,
-          ]);
+      files.forEach((entry, idx) => {
+        const file = 'directory' in entry ? null : 'file' in entry ? entry.file : entry;
+        const name =
+          'directory' in entry
+            ? entry.directory
+            : 'file' in entry
+              ? entry.path
+              : entry.webkitRelativePath || entry.name;
+        const source = file
+          ? 'meowpan_upload:' +
+            JSON.stringify([
+              state.user.id,
+              targetFolderId,
+              policyId,
+              name,
+              file.size,
+              file.lastModified,
+            ])
+          : 'folder:' + JSON.stringify([state.user.id, targetFolderId, policyId, name]);
         const previous = existing.get(source);
         if (previous) {
           const record = uploadRecords.get(previous);
@@ -489,8 +538,9 @@ export function useUploadQueue() {
           return;
         }
         const id = `up-${startedAt}-${idx}-${Math.random().toString(16).slice(2, 6)}`;
-        const parts = file.webkitRelativePath?.split('/').slice(0, -1);
-        const saved = readSession(source);
+        const parts = name.split('/');
+        if (file) parts.pop();
+        const saved = file ? readSession(source) : null;
         existing.set(source, id);
         const status = navigator.onLine ? 'queued' : 'waiting';
         uploadRecords.set(id, {
@@ -502,13 +552,14 @@ export function useUploadQueue() {
           uploadId: saved?.uploadId,
           idemKey: saved?.idemKey,
           policyId,
-          resolveParent: !saved && parts?.length ? (signal) => resolve(parts, signal) : undefined,
+          resolveParent: !saved && parts.length ? (signal) => resolve(parts, signal) : undefined,
         });
         items.push({
           id,
           name,
           uploadId: saved?.uploadId,
-          size: file.size,
+          directory: !file,
+          size: file?.size ?? 0,
           confirmedBytes: 0,
           progress: 0,
           status,
