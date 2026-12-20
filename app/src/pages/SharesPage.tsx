@@ -1,5 +1,23 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import EditShareExpiry from '../features/EditShareExpiry';
+import {
+  BULK_CONCURRENCY,
+  bulkFailureMessage,
+  bulkLinkUrl,
+  isShareCopyable,
+  isShareExpired,
+  updateShareExpiry,
+  type BulkExpiryBody,
+  type BulkFailure,
+  type BulkJobView,
+  type BulkKind,
+} from '../features/ShareBulk';
+import {
+  ShareBulkExpiryDialog,
+  ShareBulkPanel,
+  ShareBulkRevokeDialog,
+  ShareBulkToolbar,
+} from '../features/ShareBulkUi';
 import ShareAccess from '../features/ShareAccess';
 import ShareAppeals from '../features/ShareAppeals';
 import { EditShareCollection, ViewSubmissions } from '../features/ShareCollection';
@@ -321,7 +339,61 @@ export default function SharesPage() {
   const en = state.locale === 'en-US';
   const tab = state.shareTab;
   const list = shareList.data;
+  const scopeKey = `${state.user.id}|${tab}|${state.shareFilter}|${state.shareStatus}|${state.shareSearch}`;
   const [now, setNow] = useState(() => Date.now());
+  const [selected, setSelected] = useState<Map<string, Share>>(() => new Map());
+  const [bulkJob, setBulkJob] = useState<BulkJobView | null>(null);
+  const [selectionScope, setSelectionScope] = useState(scopeKey);
+  const [selectionOwner, setSelectionOwner] = useState(state.user.id);
+  const [syncedList, setSyncedList] = useState<typeof list>(null);
+  const bulkActiveRef = useRef(false);
+  const jobEpoch = useRef(0);
+  const pausedRef = useRef(false);
+  const waitersRef = useRef<(() => void)[]>([]);
+  const localeRef = useRef(state.locale);
+  const pageShares = list ? list.items.map(mapShareDTO) : [];
+  const selectableOnPage = pageShares.filter((share) => !share.revokedAt);
+  const selectedOnPage = selectableOnPage.filter((share) => selected.has(share.id)).length;
+  const selectedShares = Array.from(selected.values());
+  const copyableCount = selectedShares.filter((share) => isShareCopyable(share, now)).length;
+  const bulkRunning = !!bulkJob?.running;
+  if (selectionScope !== scopeKey) {
+    setSelectionScope(scopeKey);
+    if (selected.size) setSelected(new Map());
+  }
+  if (selectionOwner !== state.user.id) {
+    setSelectionOwner(state.user.id);
+    if (bulkJob) setBulkJob(null);
+    if (selected.size) setSelected(new Map());
+  }
+  if (list && list !== syncedList && !bulkRunning) {
+    setSyncedList(list);
+    if (selected.size) {
+      let next: Map<string, Share> | null = null;
+      for (const share of pageShares) {
+        const current = (next ?? selected).get(share.id);
+        if (!current) continue;
+        if (share.revokedAt) {
+          if (!next) next = new Map(selected);
+          next.delete(share.id);
+          continue;
+        }
+        if (
+          current.expiresAt !== (share.expiresAt ?? null) ||
+          current.url !== share.url ||
+          current.fileName !== share.fileName ||
+          current.revokedAt !== (share.revokedAt ?? null)
+        ) {
+          if (!next) next = new Map(selected);
+          next.set(share.id, share);
+        }
+      }
+      if (next) setSelected(next);
+    }
+  }
+  useEffect(() => {
+    localeRef.current = state.locale;
+  }, [state.locale]);
   useEffect(() => {
     const expiry = list?.next_expiry ? Date.parse(list.next_expiry) : 0;
     const minute = 60_000 - (Date.now() % 60_000);
@@ -338,13 +410,36 @@ export default function SharesPage() {
     if (tab === 'mine' || tab === 'pending')
       document.getElementById('content-scroll')?.scrollTo(0, 0);
   }, [tab, list?.page, state.shareFilter, state.shareStatus]);
+  useEffect(() => {
+    jobEpoch.current += 1;
+    bulkActiveRef.current = false;
+    pausedRef.current = false;
+    const waiters = waitersRef.current;
+    waitersRef.current = [];
+    waiters.forEach((resolve) => resolve());
+  }, [state.user.id]);
+  useEffect(
+    () => () => {
+      jobEpoch.current += 1;
+      const waiters = waitersRef.current;
+      waitersRef.current = [];
+      waiters.forEach((resolve) => resolve());
+    },
+    [],
+  );
 
-  const openManualCopyModal = (url: string) => {
+  const openManualCopyModal = (text: string, multi = false) => {
     openModal(
       <div>
         <div className="flex items-center justify-between px-6 pt-5 pb-2">
           <h2 className="text-[15px] font-semibold md-text">
-            {en ? 'Copy link manually' : '手动复制链接'}
+            {multi
+              ? en
+                ? 'Copy links manually'
+                : '手动复制链接'
+              : en
+                ? 'Copy link manually'
+                : '手动复制链接'}
           </h2>
           <button
             type="button"
@@ -356,13 +451,24 @@ export default function SharesPage() {
           </button>
         </div>
         <div className="space-y-4 px-6 pb-6 pt-2 text-[15px]">
-          <input
-            readOnly
-            value={url}
-            aria-label={en ? 'Share link' : '分享链接'}
-            onFocus={(e) => e.currentTarget.select()}
-            className="md-sheet mp-hairline md-text w-full rounded-[10px] px-3 py-2.5 font-mono text-[12px]"
-          />
+          {multi ? (
+            <textarea
+              readOnly
+              rows={Math.min(8, Math.max(2, text.split('\n').length))}
+              value={text}
+              aria-label={en ? 'Share links' : '分享链接'}
+              onFocus={(e) => e.currentTarget.select()}
+              className="md-sheet mp-hairline md-text w-full resize-none rounded-[10px] px-3 py-2.5 font-mono text-[12px]"
+            />
+          ) : (
+            <input
+              readOnly
+              value={text}
+              aria-label={en ? 'Share link' : '分享链接'}
+              onFocus={(e) => e.currentTarget.select()}
+              className="md-sheet mp-hairline md-text w-full rounded-[10px] px-3 py-2.5 font-mono text-[12px]"
+            />
+          )}
           <div className="flex justify-end">
             <button
               type="button"
@@ -377,12 +483,17 @@ export default function SharesPage() {
     );
   };
 
-  const copyText = (text: string, okMessage: string, onManual?: () => void) => {
+  const copyText = (
+    text: string,
+    okMessage: string,
+    onManual?: () => void,
+    manualMessage?: string,
+  ) => {
     const fallback = () => {
       if (copyFallback(text)) {
         toast(okMessage);
       } else {
-        toast(en ? 'Copy the link manually' : '请手动复制链接', 'error');
+        toast(manualMessage ?? (en ? 'Copy the link manually' : '请手动复制链接'), 'error');
         onManual?.();
       }
     };
@@ -391,6 +502,284 @@ export default function SharesPage() {
     } else {
       fallback();
     }
+  };
+
+  const toggleShareSelection = (share: Share, checked: boolean) => {
+    if (share.revokedAt || bulkRunning) return;
+    setSelected((prev) => {
+      const next = new Map(prev);
+      if (checked) next.set(share.id, share);
+      else next.delete(share.id);
+      return next;
+    });
+  };
+
+  const togglePageSelection = (checked: boolean) => {
+    if (bulkRunning) return;
+    setSelected((prev) => {
+      const next = new Map(prev);
+      if (checked) {
+        for (const share of selectableOnPage) next.set(share.id, share);
+      } else {
+        for (const share of selectableOnPage) next.delete(share.id);
+      }
+      return next;
+    });
+  };
+
+  const clearSelection = () => {
+    if (!bulkRunning) setSelected(new Map());
+  };
+
+  const resumePausedWorkers = () => {
+    const waiters = waitersRef.current;
+    waitersRef.current = [];
+    waiters.forEach((resolve) => resolve());
+  };
+
+  const runBulkJob = async (
+    kind: BulkKind,
+    targets: Share[],
+    payload: BulkExpiryBody | undefined,
+    retrying: boolean,
+  ) => {
+    if (!targets.length || bulkActiveRef.current) return;
+    bulkActiveRef.current = true;
+    const epoch = ++jobEpoch.current;
+    pausedRef.current = false;
+    resumePausedWorkers();
+    setBulkJob({
+      kind,
+      retrying,
+      payload,
+      total: targets.length,
+      done: 0,
+      succeeded: 0,
+      failures: [],
+      running: true,
+      paused: false,
+    });
+    const isCurrent = () => jobEpoch.current === epoch;
+    try {
+      let tasks = targets;
+      if (kind === 'expiry' && retrying) {
+        try {
+          const all = await api.shares.list();
+          if (!isCurrent()) return;
+          const fresh = new Map<string, Share>();
+          for (const dto of all) {
+            const share = mapShareDTO(dto);
+            fresh.set(share.id, share);
+          }
+          tasks = targets.map((share) => fresh.get(share.id) ?? share);
+          setSelected((prev) => {
+            if (!prev.size) return prev;
+            let next: Map<string, Share> | null = null;
+            for (const share of tasks) {
+              if (!prev.has(share.id)) continue;
+              if (!next) next = new Map(prev);
+              if (share.revokedAt) next.delete(share.id);
+              else next.set(share.id, share);
+            }
+            return next ?? prev;
+          });
+        } catch {
+          // Fall back to the snapshots shown in the failure list.
+        }
+      }
+      if (!isCurrent()) return;
+      const base = { kind, retrying, payload };
+      let cursor = 0;
+      let done = 0;
+      let succeeded = 0;
+      const failures: BulkFailure[] = [];
+      const updatedExpiry = new Map<string, string | null>();
+      const waitIfPaused = async () => {
+        while (pausedRef.current && isCurrent()) {
+          await new Promise<void>((resolve) => {
+            waitersRef.current.push(resolve);
+          });
+        }
+      };
+      const worker = async () => {
+        while (isCurrent()) {
+          if (cursor >= tasks.length) return;
+          if (pausedRef.current) {
+            await waitIfPaused();
+            continue;
+          }
+          const share = tasks[cursor++];
+          let failure: string | null = null;
+          try {
+            if (kind === 'expiry') {
+              updatedExpiry.set(share.id, await updateShareExpiry(share, payload!));
+            } else {
+              await api.shares.revoke(share.id);
+            }
+          } catch (error) {
+            failure = bulkFailureMessage(localeRef.current, error);
+          }
+          if (!isCurrent()) return;
+          done += 1;
+          if (failure) failures.push({ share, error: failure });
+          else succeeded += 1;
+          setBulkJob({
+            ...base,
+            total: tasks.length,
+            done,
+            succeeded,
+            failures: [...failures],
+            running: true,
+            paused: pausedRef.current,
+          });
+        }
+      };
+      await Promise.all(
+        Array.from({ length: Math.min(BULK_CONCURRENCY, tasks.length) }, () => worker()),
+      );
+      if (!isCurrent()) return;
+      pausedRef.current = false;
+      resumePausedWorkers();
+      setBulkJob({
+        ...base,
+        total: tasks.length,
+        done,
+        succeeded,
+        failures: [...failures],
+        running: false,
+        paused: false,
+      });
+      if (kind === 'expiry') {
+        if (updatedExpiry.size) {
+          setSelected((prev) => {
+            if (!prev.size) return prev;
+            let next: Map<string, Share> | null = null;
+            for (const [id, expiresAt] of updatedExpiry) {
+              const current = (next ?? prev).get(id);
+              if (!current) continue;
+              if (!next) next = new Map(prev);
+              next.set(id, { ...current, expiresAt });
+            }
+            return next ?? prev;
+          });
+        }
+      } else {
+        const failedIds = new Set(failures.map(({ share }) => share.id));
+        const succeededIds = new Set(
+          tasks.filter((share) => !failedIds.has(share.id)).map((share) => share.id),
+        );
+        if (succeededIds.size) {
+          setSelected((prev) => {
+            if (!prev.size) return prev;
+            let changed = false;
+            const next = new Map(prev);
+            for (const id of succeededIds) {
+              if (next.delete(id)) changed = true;
+            }
+            return changed ? next : prev;
+          });
+        }
+      }
+      void refreshShares();
+      const zh = localeRef.current !== 'en-US';
+      if (failures.length) {
+        toast(
+          zh
+            ? `成功 ${succeeded} 项，失败 ${failures.length} 项`
+            : `${succeeded} succeeded, ${failures.length} failed`,
+          'error',
+        );
+      } else if (kind === 'expiry') {
+        toast(
+          zh
+            ? `已更新 ${succeeded} 个分享的有效期`
+            : `Updated expiry for ${succeeded} ${succeeded === 1 ? 'link' : 'links'}`,
+        );
+      } else {
+        toast(
+          zh
+            ? `已撤销 ${succeeded} 个分享`
+            : `Revoked ${succeeded} ${succeeded === 1 ? 'link' : 'links'}`,
+        );
+      }
+    } finally {
+      if (isCurrent()) bulkActiveRef.current = false;
+    }
+  };
+
+  const toggleBulkPause = () => {
+    if (!bulkJob?.running) return;
+    const next = !pausedRef.current;
+    pausedRef.current = next;
+    if (!next) resumePausedWorkers();
+    setBulkJob((prev) => (prev && prev.running ? { ...prev, paused: next } : prev));
+  };
+
+  const retryBulkFailures = () => {
+    if (!bulkJob || bulkJob.running || !bulkJob.failures.length) return;
+    void runBulkJob(
+      bulkJob.kind,
+      bulkJob.failures.map(({ share }) => share),
+      bulkJob.payload,
+      true,
+    );
+  };
+
+  const dismissBulkResult = () => {
+    if (!bulkRunning) setBulkJob(null);
+  };
+
+  const bulkCopy = () => {
+    if (!selectedShares.length || bulkRunning) return;
+    const links: string[] = [];
+    for (const share of selectedShares) {
+      if (!isShareCopyable(share, Date.now())) continue;
+      const link = bulkLinkUrl(share);
+      if (link) links.push(link);
+    }
+    if (!links.length) {
+      toast(en ? 'No valid links selected' : '所选分享中没有有效链接', 'error');
+      return;
+    }
+    const text = links.join('\n');
+    const skipped = selectedShares.length - links.length;
+    const okMessage = en
+      ? `Copied ${links.length} valid ${links.length === 1 ? 'link' : 'links'}${skipped ? `, skipped ${skipped} invalid` : ''}`
+      : `已复制 ${links.length} 条有效链接${skipped ? `，跳过 ${skipped} 条失效链接` : ''}`;
+    copyText(
+      text,
+      okMessage,
+      () => openManualCopyModal(text, true),
+      en ? 'Copy the links manually' : '请手动复制链接',
+    );
+  };
+
+  const openBulkExpiry = () => {
+    if (bulkRunning || !selectedShares.length) return;
+    const targets = selectedShares;
+    openModal(
+      <ShareBulkExpiryDialog
+        shares={targets}
+        onConfirm={(body) => {
+          closeModal();
+          void runBulkJob('expiry', targets, body, false);
+        }}
+      />,
+    );
+  };
+
+  const openBulkRevoke = () => {
+    if (bulkRunning || !selectedShares.length) return;
+    const targets = selectedShares;
+    openModal(
+      <ShareBulkRevokeDialog
+        shares={targets}
+        onConfirm={() => {
+          closeModal();
+          void runBulkJob('revoke', targets, undefined, false);
+        }}
+      />,
+    );
   };
 
   const manage = (trigger: HTMLButtonElement, share: Share, expired: boolean) => {
@@ -491,12 +880,14 @@ export default function SharesPage() {
             <CollectionSearch
               label={en ? 'Search shared files' : '搜索分享文件名'}
               value={state.shareSearch}
+              disabled={bulkRunning}
               onChange={(value) => set('shareSearch', value)}
             />
             <div className="mp-share-filters">
               <Select
                 label={en ? 'Access code' : '提取码'}
                 value={state.shareFilter}
+                disabled={bulkRunning}
                 options={
                   en
                     ? { all: 'All links', private: 'With code', public: 'No code' }
@@ -507,6 +898,7 @@ export default function SharesPage() {
               <Select
                 label={en ? 'Link status' : '分享状态'}
                 value={state.shareStatus}
+                disabled={bulkRunning}
                 options={
                   en
                     ? {
@@ -521,6 +913,14 @@ export default function SharesPage() {
               />
             </div>
           </div>
+          {bulkJob && (
+            <ShareBulkPanel
+              job={bulkJob}
+              onPause={toggleBulkPause}
+              onDismiss={dismissBulkResult}
+              onRetry={retryBulkFailures}
+            />
+          )}
           {shareList.error ? (
             <CollectionError error={shareList.error} retry={refreshShares} />
           ) : !list ? (
@@ -573,161 +973,191 @@ export default function SharesPage() {
                   )}
                 </div>
               ) : (
-                <div className="mp-share-grid">
-                  {list.items.map((dto) => {
-                    const share = mapShareDTO(dto);
-                    const meta = getFileMeta(share.fileType);
-                    const revoked = Boolean(share.revokedAt);
-                    const expired = !!share.expiresAt && Date.parse(share.expiresAt) <= now;
-                    const canCopy = !revoked && !expired && !!share.url;
-                    return (
-                      <div
-                        key={share.id}
-                        data-share-id={share.id}
-                        data-share-upload-only={share.uploadOnly || undefined}
-                        data-share-collection={share.isCollection || undefined}
-                        className="md-container flex min-w-0 flex-col gap-3 rounded-[16px] p-4"
-                      >
-                        <div className="flex items-start gap-3">
-                          <div
-                            className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-[12px] ${meta.bg} ${meta.text}`}
-                          >
-                            <Icon
-                              name={
-                                share.uploadOnly
-                                  ? 'upload-cloud'
-                                  : share.isCollection
-                                    ? 'layers'
-                                    : meta.icon
+                <>
+                  {(selectableOnPage.length > 0 || selectedShares.length > 0) && (
+                    <ShareBulkToolbar
+                      selectedCount={selectedShares.length}
+                      selectableOnPage={selectableOnPage.length}
+                      selectedOnPage={selectedOnPage}
+                      copyableCount={copyableCount}
+                      disabled={bulkRunning}
+                      onTogglePage={togglePageSelection}
+                      onClear={clearSelection}
+                      onCopy={bulkCopy}
+                      onExpiry={openBulkExpiry}
+                      onRevoke={openBulkRevoke}
+                    />
+                  )}
+                  <div className="mp-share-grid">
+                    {pageShares.map((share) => {
+                      const meta = getFileMeta(share.fileType);
+                      const revoked = Boolean(share.revokedAt);
+                      const expired = isShareExpired(share, now);
+                      const canCopy = !revoked && !expired && !!share.url;
+                      const isSelected = selected.has(share.id);
+                      return (
+                        <div
+                          key={share.id}
+                          data-share-id={share.id}
+                          data-share-selected={isSelected || undefined}
+                          data-share-upload-only={share.uploadOnly || undefined}
+                          data-share-collection={share.isCollection || undefined}
+                          className="mp-share-card md-container flex min-w-0 flex-col gap-3 rounded-[16px] p-4"
+                        >
+                          <div className="flex items-start gap-3">
+                            <input
+                              type="checkbox"
+                              className="md-checkbox mp-share-select"
+                              data-share-select={share.id}
+                              aria-label={(en ? 'Select ' : '选择 ') + share.fileName}
+                              checked={isSelected}
+                              disabled={revoked || bulkRunning}
+                              onChange={(event) =>
+                                toggleShareSelection(share, event.target.checked)
                               }
-                              className="h-5 w-5"
                             />
-                          </div>
-                          <div className="min-w-0 flex-1">
-                            <div className="truncate text-[15px] font-semibold md-text">
-                              {share.fileName}
-                            </div>
-                            <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                              {share.uploadOnly && (
-                                <span className="text-[12px] font-semibold md-text">
-                                  {en ? 'File request' : '收集文件'}
-                                </span>
-                              )}
-                              {share.isCollection && (
-                                <span className="text-[12px] font-medium tabular-nums md-text-variant">
-                                  {en ? 'Collection' : '合集'}
-                                  {share.itemCount != null &&
-                                    (en
-                                      ? ` (${share.itemCount} item${share.itemCount === 1 ? '' : 's'})`
-                                      : ` ${share.itemCount} 项`)}
-                                </span>
-                              )}
-                              <span
-                                className={`rounded-[6px] px-2 py-0.5 text-[12px] font-semibold ${
-                                  share.hasPassword ? 'mp-status-info' : 'mp-status-success'
-                                }`}
-                              >
-                                {share.hasPassword
-                                  ? en
-                                    ? 'Code required'
-                                    : '提取码保护'
-                                  : en
-                                    ? 'No code'
-                                    : '无提取码'}
-                              </span>
-                              {revoked || expired ? (
-                                <span className="mp-status-error rounded-[6px] px-2 py-0.5 text-[12px] font-semibold">
-                                  {revoked
-                                    ? en
-                                      ? 'Revoked'
-                                      : '已撤销'
-                                    : en
-                                      ? 'Expired'
-                                      : '已过期'}
-                                </span>
-                              ) : null}
-                            </div>
-                          </div>
-                          {!revoked && (
-                            <button
-                              type="button"
-                              data-share-actions={share.id}
-                              aria-label={
-                                (share.uploadOnly
-                                  ? en
-                                    ? 'Manage file request for '
-                                    : '管理收集链接 '
-                                  : en
-                                    ? 'Manage link for '
-                                    : '管理分享 ') + share.fileName
-                              }
-                              aria-haspopup="menu"
-                              className="md-btn-text grid h-10 w-10 shrink-0 place-items-center rounded-full"
-                              onClick={(event) => manage(event.currentTarget, share, expired)}
+                            <div
+                              className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-[12px] ${meta.bg} ${meta.text}`}
                             >
-                              <Icon name="more-vertical" className="h-5 w-5" />
-                            </button>
-                          )}
-                        </div>
+                              <Icon
+                                name={
+                                  share.uploadOnly
+                                    ? 'upload-cloud'
+                                    : share.isCollection
+                                      ? 'layers'
+                                      : meta.icon
+                                }
+                                className="h-5 w-5"
+                              />
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate text-[15px] font-semibold md-text">
+                                {share.fileName}
+                              </div>
+                              <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                                {share.uploadOnly && (
+                                  <span className="text-[12px] font-semibold md-text">
+                                    {en ? 'File request' : '收集文件'}
+                                  </span>
+                                )}
+                                {share.isCollection && (
+                                  <span className="text-[12px] font-medium tabular-nums md-text-variant">
+                                    {en ? 'Collection' : '合集'}
+                                    {share.itemCount != null &&
+                                      (en
+                                        ? ` (${share.itemCount} item${share.itemCount === 1 ? '' : 's'})`
+                                        : ` ${share.itemCount} 项`)}
+                                  </span>
+                                )}
+                                <span
+                                  className={`rounded-[6px] px-2 py-0.5 text-[12px] font-semibold ${
+                                    share.hasPassword ? 'mp-status-info' : 'mp-status-success'
+                                  }`}
+                                >
+                                  {share.hasPassword
+                                    ? en
+                                      ? 'Code required'
+                                      : '提取码保护'
+                                    : en
+                                      ? 'No code'
+                                      : '无提取码'}
+                                </span>
+                                {revoked || expired ? (
+                                  <span className="mp-status-error rounded-[6px] px-2 py-0.5 text-[12px] font-semibold">
+                                    {revoked
+                                      ? en
+                                        ? 'Revoked'
+                                        : '已撤销'
+                                      : en
+                                        ? 'Expired'
+                                        : '已过期'}
+                                  </span>
+                                ) : null}
+                              </div>
+                            </div>
+                            {!revoked && (
+                              <button
+                                type="button"
+                                data-share-actions={share.id}
+                                aria-label={
+                                  (share.uploadOnly
+                                    ? en
+                                      ? 'Manage file request for '
+                                      : '管理收集链接 '
+                                    : en
+                                      ? 'Manage link for '
+                                      : '管理分享 ') + share.fileName
+                                }
+                                aria-haspopup="menu"
+                                disabled={bulkRunning}
+                                className="md-btn-text grid h-10 w-10 shrink-0 place-items-center rounded-full disabled:cursor-not-allowed disabled:opacity-40"
+                                onClick={(event) => manage(event.currentTarget, share, expired)}
+                              >
+                                <Icon name="more-vertical" className="h-5 w-5" />
+                              </button>
+                            )}
+                          </div>
 
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] md-text-variant">
-                          <span className="inline-flex items-center gap-1">
-                            <Icon name="history" className="h-3.5 w-3.5" />
-                            <ShareExpiry at={share.expiresAt} />
-                          </span>
-                          <span className="tabular-nums">
-                            {en ? 'Views' : '浏览'} {share.views}
-                          </span>
-                          {!share.uploadOnly && (
-                            <span className="tabular-nums">
-                              {en ? 'Downloads' : '下载'} {share.downloads}
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] md-text-variant">
+                            <span className="inline-flex items-center gap-1">
+                              <Icon name="history" className="h-3.5 w-3.5" />
+                              <ShareExpiry at={share.expiresAt} />
                             </span>
-                          )}
-                          {!share.uploadOnly && share.sizeBytes && share.sizeBytes > 0 ? (
-                            <span className="tabular-nums">{formatBytes(share.sizeBytes)}</span>
+                            <span className="tabular-nums">
+                              {en ? 'Views' : '浏览'} {share.views}
+                            </span>
+                            {!share.uploadOnly && (
+                              <span className="tabular-nums">
+                                {en ? 'Downloads' : '下载'} {share.downloads}
+                              </span>
+                            )}
+                            {!share.uploadOnly && share.sizeBytes && share.sizeBytes > 0 ? (
+                              <span className="tabular-nums">{formatBytes(share.sizeBytes)}</span>
+                            ) : null}
+                          </div>
+
+                          {canCopy || share.uploadOnly ? (
+                            <div className="mt-auto flex flex-wrap items-center justify-end gap-2">
+                              {share.uploadOnly ? (
+                                <ViewSubmissions share={share} />
+                              ) : (
+                                <button
+                                  type="button"
+                                  data-preview-share-page={share.id}
+                                  onClick={() => openPreview(share)}
+                                  className="md-btn-text md-ripple flex items-center gap-1 rounded-[10px] mp-hairline px-3 py-1.5 text-[12px] font-semibold"
+                                >
+                                  <Icon name="external-link" className="h-3.5 w-3.5" />
+                                  {en ? 'Preview' : '预览分享页'}
+                                </button>
+                              )}
+                              {canCopy && (
+                                <button
+                                  type="button"
+                                  data-copy-share={share.id}
+                                  onClick={() =>
+                                    copyText(share.url, en ? 'Link copied' : '已复制分享链接', () =>
+                                      openManualCopyModal(share.url),
+                                    )
+                                  }
+                                  className="md-btn-tonal md-ripple rounded-[10px] px-3.5 py-1.5 text-[12px] font-semibold"
+                                >
+                                  {en ? 'Copy link' : '复制链接'}
+                                </button>
+                              )}
+                            </div>
                           ) : null}
                         </div>
-
-                        {canCopy || share.uploadOnly ? (
-                          <div className="mt-auto flex flex-wrap items-center justify-end gap-2">
-                            {share.uploadOnly ? (
-                              <ViewSubmissions share={share} />
-                            ) : (
-                              <button
-                                type="button"
-                                data-preview-share-page={share.id}
-                                onClick={() => openPreview(share)}
-                                className="md-btn-text md-ripple flex items-center gap-1 rounded-[10px] mp-hairline px-3 py-1.5 text-[12px] font-semibold"
-                              >
-                                <Icon name="external-link" className="h-3.5 w-3.5" />
-                                {en ? 'Preview' : '预览分享页'}
-                              </button>
-                            )}
-                            {canCopy && (
-                              <button
-                                type="button"
-                                data-copy-share={share.id}
-                                onClick={() =>
-                                  copyText(share.url, en ? 'Link copied' : '已复制分享链接', () =>
-                                    openManualCopyModal(share.url),
-                                  )
-                                }
-                                className="md-btn-tonal md-ripple rounded-[10px] px-3.5 py-1.5 text-[12px] font-semibold"
-                              >
-                                {en ? 'Copy link' : '复制链接'}
-                              </button>
-                            )}
-                          </div>
-                        ) : null}
-                      </div>
-                    );
-                  })}
-                </div>
+                      );
+                    })}
+                  </div>
+                </>
               )}
               <Pagination
                 page={list.page}
                 pages={list.total_pages}
                 total={list.total}
+                disabled={bulkRunning}
                 onChange={shareList.refresh}
               />
             </>

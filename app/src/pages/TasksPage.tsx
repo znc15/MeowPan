@@ -1,5 +1,18 @@
 import { memo, useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import { Icon } from '../components/ui/Icon';
+import TaskBulkConfirm from '../features/TaskBulkConfirm';
+import {
+  TaskBulkBar,
+  TaskBulkFailures,
+  sendTaskBulkAction,
+  syncTaskSelection,
+  taskBulkSelectable,
+  taskBulkSuccessMessage,
+  taskBulkSupport,
+  taskSingleSuccessMessage,
+  type TaskBulkAction,
+  type TaskBulkFailure,
+} from '../features/TaskBulk';
 import Pagination from '../components/ui/Pagination';
 import Spinner from '../components/ui/Spinner';
 import { api, type JobDTO, type JobFilter, type JobPage } from '../lib/api';
@@ -156,12 +169,22 @@ function Pipeline({ job, direct, en }: { job: JobDTO; direct: boolean; en: boole
 const TaskRow = memo(function TaskRow({
   job,
   owner,
+  role,
   en,
+  selected,
+  selectable,
+  locked,
+  onSelect,
   onAction,
 }: {
   job: JobDTO;
-  owner?: string;
+  owner: string;
+  role?: string;
   en: boolean;
+  selected: boolean;
+  selectable: boolean;
+  locked: boolean;
+  onSelect: (job: JobDTO, checked: boolean) => void;
   onAction: (job: JobDTO, action: Action) => Promise<void>;
 }) {
   const [pending, setPending] = useState<Action>();
@@ -169,7 +192,8 @@ const TaskRow = memo(function TaskRow({
   const meta = JOB_STATUS_META[status];
   const offline = job.kind === 'offline_download';
   const transfer = transferInfo(job, en);
-  const own = (offline || !!transfer) && !!owner && job.user_id === owner;
+  const own = (offline || !!transfer) && job.user_id === owner;
+  const support = taskBulkSupport(job, owner, role);
   const done = status === 'succeeded';
   const active = status === 'running' || status === 'queued';
   const paused = status === 'paused';
@@ -214,9 +238,25 @@ const TaskRow = memo(function TaskRow({
       data-job-kind={job.kind}
       data-job-stage={job.stage}
       data-job-id={job.id}
+      data-selected={selected ? 'true' : undefined}
       aria-busy={!!pending}
     >
       <header className="mp-task-heading">
+        <label className="mp-task-select">
+          <input
+            type="checkbox"
+            className="md-checkbox"
+            data-task-select={job.id}
+            checked={selected}
+            disabled={!selectable || locked}
+            aria-label={
+              selectable
+                ? (en ? 'Select ' : '选择 ') + (name || title)
+                : (en ? 'Not selectable: ' : '不可选择：') + (name || title)
+            }
+            onChange={(event) => onSelect(job, event.target.checked)}
+          />
+        </label>
         <span className={`mp-pill ${meta.cls}`}>
           {done && transfer ? transfer.stage : en ? meta.en : meta.zh}
         </span>
@@ -305,14 +345,14 @@ const TaskRow = memo(function TaskRow({
           {formatDateTime(en ? 'en-US' : 'zh-CN', job.updated_at)}
         </time>
       </footer>
-      {(locate || (own && !done)) && (
+      {(locate || support.pause || support.retry || support.cancel) && (
         <div className="mp-task-actions">
           {locate && (
             <button
               type="button"
               className="mp-tonal"
               data-locate-job={job.id}
-              disabled={!!pending}
+              disabled={!!pending || locked}
               onClick={() => void action('locate')}
             >
               <Icon name="folder-open" />
@@ -325,23 +365,23 @@ const TaskRow = memo(function TaskRow({
                   : '打开所在位置'}
             </button>
           )}
-          {own && active && (
+          {support.pause && (
             <button
               type="button"
               className="mp-tonal"
               data-pause-job={job.id}
-              disabled={!!pending}
+              disabled={!!pending || locked}
               onClick={() => void action('pause')}
             >
               {pending === 'pause' ? (en ? 'Pausing…' : '暂停中…') : en ? 'Pause' : '暂停'}
             </button>
           )}
-          {own && (paused || status === 'failed' || status === 'canceled') && (
+          {support.retry && (
             <button
               type="button"
               className="mp-button"
               data-retry-job={job.id}
-              disabled={!!pending}
+              disabled={!!pending || locked}
               onClick={() => void action('retry')}
             >
               <Icon name={paused ? 'play' : 'rotate-ccw'} />
@@ -358,12 +398,12 @@ const TaskRow = memo(function TaskRow({
                     : '重试'}
             </button>
           )}
-          {own && (active || paused) && (
+          {support.cancel && (
             <button
               type="button"
               className="mp-text"
               data-cancel-job={job.id}
-              disabled={!!pending}
+              disabled={!!pending || locked}
               onClick={() => void action('cancel')}
             >
               {pending === 'cancel' ? (en ? 'Canceling…' : '取消中…') : en ? 'Cancel' : '取消'}
@@ -379,9 +419,10 @@ type Query = { filter: JobFilter; page: number };
 type PageResult = { query: Query; version: number; data?: JobPage; error?: unknown };
 
 function TaskHistory() {
-  const { state, set, jobFeed, patch } = useApp();
+  const { state, set, jobFeed, patch, openModal, toast } = useApp();
   const { taskFilter, backendJobs } = state;
-  const owner = state.user.id;
+  const owner = state.user.id ?? '';
+  const role = state.user.role;
   const en = state.locale === 'en-US';
   const disconnected = state.jobsDisconnected;
   const [query, setQuery] = useState<Query>({ filter: taskFilter, page: 1 });
@@ -402,6 +443,22 @@ function TaskHistory() {
   const totalJobs = useRef<number | undefined>(undefined);
   const latest = useRef(new Map<string, JobDTO>());
   const timer = useRef<number | undefined>(undefined);
+  const [selected, setSelected] = useState<Map<string, JobDTO>>(() => new Map());
+  const [bulkBusy, setBulkBusy] = useState<{
+    action: TaskBulkAction;
+    done: number;
+    total: number;
+  }>();
+  const [failures, setFailures] = useState<TaskBulkFailure[]>([]);
+  const [retryingId, setRetryingId] = useState<string>();
+  const alive = useRef(true);
+  const busyRef = useRef(false);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
 
   const scheduleRefresh = useCallback(() => {
     if (timer.current !== undefined) return;
@@ -444,6 +501,7 @@ function TaskHistory() {
         });
         jobFeed.merge(items);
         setResult({ query, version, data: { ...data, counts, items } });
+        setSelected((prev) => syncTaskSelection(prev, items, owner, role));
         totalJobs.current = data.counts.all;
         set('jobCounts', counts);
       })
@@ -457,7 +515,7 @@ function TaskHistory() {
           }));
       });
     return () => controller.abort();
-  }, [query, version, set, scheduleRefresh, jobFeed, state.jobsReconnect]);
+  }, [query, version, set, scheduleRefresh, jobFeed, state.jobsReconnect, owner, role]);
 
   const receive = useCallback(
     (jobs: JobDTO[], snapshot = false) => {
@@ -478,6 +536,8 @@ function TaskHistory() {
           );
         }
       }
+      if (changes.size)
+        setSelected((prev) => syncTaskSelection(prev, [...changes.values()], owner, role));
       if (snapshot) {
         if (totalJobs.current !== undefined && jobs.length > totalJobs.current) scheduleRefresh();
         setHead(jobs[0]?.id);
@@ -498,7 +558,7 @@ function TaskHistory() {
         return { ...prev, data: { ...prev.data, counts, items } };
       });
     },
-    [set, scheduleRefresh],
+    [set, scheduleRefresh, owner, role],
   );
 
   useEffect(() => {
@@ -513,6 +573,190 @@ function TaskHistory() {
   const onAction = useJobAction(scheduleRefresh);
   const refreshLabel = refreshing ? (en ? 'Refreshing…' : '刷新中…') : en ? 'Refresh' : '刷新';
   const counts = history?.counts ?? state.jobCounts;
+  const pageItems = history
+    ? taskFilter === 'all'
+      ? history.items
+      : history.items.filter((job) => group(job.status) === taskFilter)
+    : [];
+  const pageSelectable = pageItems.filter((job) => taskBulkSelectable(job, owner, role));
+  const pageSelected = pageSelectable.filter((job) => selected.has(job.id)).length;
+  const selectedJobs = Array.from(selected.values()).flatMap((item) => {
+    const live = latest.current.get(item.id);
+    const job = live && newer(live, item) ? live : item;
+    return taskBulkSelectable(job, owner, role) ? [job] : [];
+  });
+  const actionCounts: Record<TaskBulkAction, number> = { pause: 0, retry: 0, cancel: 0 };
+  for (const job of selectedJobs) {
+    const support = taskBulkSupport(job, owner, role);
+    if (support.pause) actionCounts.pause++;
+    if (support.retry) actionCounts.retry++;
+    if (support.cancel) actionCounts.cancel++;
+  }
+
+  const toggleSelect = useCallback(
+    (job: JobDTO, checked: boolean) => {
+      setSelected((prev) => {
+        if (busyRef.current) return prev;
+        if (checked && taskBulkSelectable(job, owner, role)) {
+          const next = new Map(prev);
+          next.set(job.id, job);
+          return next;
+        }
+        if (!prev.has(job.id)) return prev;
+        const next = new Map(prev);
+        next.delete(job.id);
+        return next;
+      });
+    },
+    [owner, role],
+  );
+
+  const selectPage = (checked: boolean) => {
+    if (busyRef.current) return;
+    setSelected((prev) => {
+      const next = new Map(prev);
+      for (const job of pageSelectable) {
+        if (checked) next.set(job.id, job);
+        else next.delete(job.id);
+      }
+      return next;
+    });
+  };
+
+  const clearSelection = () => {
+    if (busyRef.current) return;
+    setSelected(new Map());
+    setFailures([]);
+  };
+
+  const runBulk = async (action: TaskBulkAction, targets: JobDTO[]) => {
+    if (!targets.length || busyRef.current || !alive.current) return;
+    busyRef.current = true;
+    const total = targets.length;
+    let done = 0;
+    setBulkBusy({ action, done, total });
+    setFailures([]);
+    type BulkResult =
+      { job: JobDTO; ok: true; updated: JobDTO } | { job: JobDTO; ok: false; error: unknown };
+    const results: BulkResult[] = new Array(total);
+    try {
+      let cursor = 0;
+      const worker = async () => {
+        while (true) {
+          const index = cursor++;
+          if (index >= total) return;
+          const job = targets[index];
+          try {
+            const updated = await sendTaskBulkAction(job.id, action);
+            results[index] = { job, ok: true, updated };
+          } catch (error) {
+            results[index] = { job, ok: false, error };
+          }
+          done++;
+          if (alive.current && jobFeed.current()) setBulkBusy({ action, done, total });
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(4, total) }, () => worker()));
+      if (!alive.current || !jobFeed.current()) return;
+      const succeeded = results.filter(
+        (result): result is { job: JobDTO; ok: true; updated: JobDTO } => result.ok,
+      );
+      const failed: TaskBulkFailure[] = results
+        .filter((result): result is { job: JobDTO; ok: false; error: unknown } => !result.ok)
+        .map((result) => ({ job: result.job, action, error: result.error }));
+      if (succeeded.length) {
+        jobFeed.receive(
+          succeeded.map((result) => result.updated),
+          false,
+          true,
+        );
+        setSelected((prev) => {
+          let next: Map<string, JobDTO> | undefined;
+          for (const result of succeeded) {
+            const current = next ?? prev;
+            if (!current.has(result.job.id)) continue;
+            next ??= new Map(prev);
+            next.delete(result.job.id);
+          }
+          return next ?? prev;
+        });
+      }
+      setFailures(failed);
+      if (!failed.length) {
+        toast(
+          taskBulkSuccessMessage(
+            action,
+            succeeded.map((result) => result.job),
+            en,
+          ),
+          'success',
+        );
+      } else if (succeeded.length) {
+        toast(
+          en
+            ? `${succeeded.length} done, ${failed.length} failed`
+            : `已处理 ${succeeded.length} 个，${failed.length} 个失败`,
+          'error',
+        );
+      } else {
+        toast(
+          en
+            ? `${failed.length} ${failed.length === 1 ? 'task' : 'tasks'} failed`
+            : `${failed.length} 个任务失败`,
+          'error',
+        );
+      }
+    } finally {
+      busyRef.current = false;
+      if (alive.current) setBulkBusy(undefined);
+    }
+  };
+
+  const handleBulkAction = (action: TaskBulkAction) => {
+    if (busyRef.current || !alive.current) return;
+    const targets = selectedJobs.filter((job) => taskBulkSupport(job, owner, role)[action]);
+    if (!targets.length) return;
+    if (action === 'retry') {
+      void runBulk(action, targets);
+      return;
+    }
+    openModal(
+      <TaskBulkConfirm
+        action={action}
+        count={targets.length}
+        owner={owner}
+        onConfirm={() => runBulk(action, targets)}
+      />,
+    );
+  };
+
+  const retryFailure = async (failure: TaskBulkFailure) => {
+    if (retryingId || busyRef.current || !alive.current) return;
+    setRetryingId(failure.job.id);
+    try {
+      const updated = await sendTaskBulkAction(failure.job.id, failure.action);
+      if (!alive.current || !jobFeed.current()) return;
+      jobFeed.receive([updated], false, true);
+      setSelected((prev) => {
+        if (!prev.has(failure.job.id)) return prev;
+        const next = new Map(prev);
+        next.delete(failure.job.id);
+        return next;
+      });
+      setFailures((prev) => {
+        const next = prev.filter((item) => item.job.id !== failure.job.id);
+        return next.length === prev.length ? prev : next;
+      });
+      toast(taskSingleSuccessMessage(failure.action, failure.job, en), 'success');
+    } catch (error) {
+      if (!alive.current || !jobFeed.current()) return;
+      setFailures((prev) =>
+        prev.map((item) => (item.job.id === failure.job.id ? { ...item, error } : item)),
+      );
+    } finally {
+      if (alive.current) setRetryingId(undefined);
+    }
+  };
   return (
     <div className="mp-tasks">
       <div className="mp-task-tools">
@@ -581,27 +825,67 @@ function TaskHistory() {
         !error && <Spinner />
       ) : history.counts.all === 0 ? (
         <div className="mp-empty">{en ? 'No tasks yet' : '暂无任务'}</div>
-      ) : history.total === 0 ? (
-        <div className="mp-empty">
-          <div>{en ? 'No matching tasks' : '没有匹配的任务'}</div>
-          <button type="button" onClick={() => set('taskFilter', 'all')} className="mp-tonal mt-3">
-            {en ? 'Clear filter' : '清除筛选'}
-          </button>
-        </div>
       ) : (
         <>
-          {history.items
-            .filter((job) => taskFilter === 'all' || group(job.status) === taskFilter)
-            .map((job) => (
-              <TaskRow key={job.id} job={job} en={en} owner={owner} onAction={onAction} />
-            ))}
-          <Pagination
-            page={history.page}
-            pages={history.total_pages}
-            total={history.total}
-            disabled={refreshing}
-            onChange={(page) => setQuery({ ...query, page })}
-          />
+          {(history.total > 0 || selectedJobs.length > 0) && (
+            <TaskBulkBar
+              en={en}
+              pageSelectable={pageSelectable.length}
+              pageSelected={pageSelected}
+              selectedCount={selectedJobs.length}
+              counts={actionCounts}
+              busy={bulkBusy}
+              onSelectPage={selectPage}
+              onAction={handleBulkAction}
+              onClear={clearSelection}
+            />
+          )}
+          {failures.length > 0 && (
+            <TaskBulkFailures
+              locale={state.locale}
+              failures={failures}
+              retryingId={retryingId}
+              busy={!!bulkBusy}
+              onRetry={(failure) => void retryFailure(failure)}
+              onDismiss={() => setFailures([])}
+            />
+          )}
+          {history.total === 0 ? (
+            <div className="mp-empty">
+              <div>{en ? 'No matching tasks' : '没有匹配的任务'}</div>
+              <button
+                type="button"
+                onClick={() => set('taskFilter', 'all')}
+                className="mp-tonal mt-3"
+              >
+                {en ? 'Clear filter' : '清除筛选'}
+              </button>
+            </div>
+          ) : (
+            <>
+              {pageItems.map((job) => (
+                <TaskRow
+                  key={job.id}
+                  job={job}
+                  en={en}
+                  owner={owner}
+                  role={role}
+                  selected={selected.has(job.id)}
+                  selectable={taskBulkSelectable(job, owner, role)}
+                  locked={!!bulkBusy}
+                  onSelect={toggleSelect}
+                  onAction={onAction}
+                />
+              ))}
+              <Pagination
+                page={history.page}
+                pages={history.total_pages}
+                total={history.total}
+                disabled={refreshing}
+                onChange={(page) => setQuery({ ...query, page })}
+              />
+            </>
+          )}
         </>
       )}
     </div>
