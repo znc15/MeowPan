@@ -77,7 +77,7 @@
 - `operation: "move"`：传 `target_parent_id`，根目录用 `root`。同名默认返回逐项 `NAME_CONFLICT`，`auto_rename: true` 自动保留两者。已在目标目录的项目保持不变。
 - `operation: "star"`：传布尔值 `starred`。移动和星标仅处理通过检查的项目。根据 `items[].error` 处理失败项，版本冲突时先刷新。
 
-复制按源项目调用 `POST /files/{id}/copies`，可带 `If-Match` 和 `target_parent_id`。省略名称时同名副本如 `报告 (副本).pdf`；显式传 `display_name` 遇重名返回 409。每次目录复制包含所选目录下的在用子树。
+复制按源项目调用 `POST /files/{id}/copies`，可带 `If-Match` 和 `target_parent_id`。省略名称时同名副本如 `报告 (副本).pdf`；显式传 `display_name` 遇重名时，同步请求返回 409，后台任务在写入时报告冲突。每次目录复制包含所选目录下的在用子树。
 
 ## 分类与个人偏好
 
@@ -120,6 +120,16 @@ X-CSRF-Token: {csrf_token}
 单个文件、普通文件夹或合集内的项目使用实际节点 ID。目录需可列出，所有项目需可下载。成功返回 201，`data` 是新副本的根节点。按 `data.parent_id` 和 `data.id` 定位新文件；重名时以返回的 `display_name` 为准。转存记录 `share.save`，下载计数保持不变。
 
 服务端根据接收人目录和用户组选择目标存储，按当前文件版本总字节数预留配额。传输结束时再次校验整棵目录的内容与授权，整批提交或回滚。分享授权、内容发生变化时先重新加载；配额不足时使用 `QUOTA_EXCEEDED` 的 `params.required_bytes`（若提供）显示差额。再点一次保存会创建另一份副本。
+
+## 后台复制和分享转存
+
+要在关闭页面后继续传输，为 `POST /files/{id}/copies` 或 `POST /public/shares/{token}/save` 加上 `?background=1`，请求体和授权方式沿用同步接口。收到 202 后保存 `data.job_id`，后续按这个 ID 跟踪，重复提交会新建任务。
+
+- 省略参数时同步完成，返回 201 和新根节点。`?background=auto` 对单次请求中的整个源项目计数，至少 100 个文件或总大小达到 64 MiB 时返回 202，其余返回 201。文件夹本身不计数。WebDAV COPY 沿用同步复制。
+- `GET /jobs?transfers=1&page=1&filter=active` 只查未完成的 `file_copy` 和 `share_save`。用 `GET /jobs/stream` 的 `job` 事件更新状态，重连后再按页查询。`payload` 提供 `name`、`parent_id`、`total_files` 和 `total_bytes`。
+- `result` 在开始复制后提供 `completed_files`、`total_files`、`copied_bytes` 和 `total_bytes`。字节数为十进制字符串，只累计已写完的文件。状态为 `succeeded` 后，按 `result.parent_id` 和 `result.node_id` 定位副本，名称以 `result.display_name` 为准。
+- `POST /jobs/{id}/pause` 保留预留空间和已完成文件，`POST /jobs/{id}/retry` 继续。worker 重启后会接管租约到期的任务，从尚未完成的文件开始复制。`POST /jobs/{id}/cancel` 或任务失败会释放预留空间，后台清理暂存对象；此时重试会重新申请空间并从头复制。
+- 整棵目录通过版本和权限检查后才出现在目标位置。源内容或授权变化时，重新打开源项目再提交。分享撤销或到期后，暂停中的转存也会失效。
 
 ## 分享、通知与举报
 

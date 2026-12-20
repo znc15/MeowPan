@@ -66,7 +66,7 @@ Group 可写字段：`name, default_policy_id, policy_ids, balance_weights, bala
 | PATCH /settings | 仅传改动的设置键 | SiteSettings |
 | GET /oauth-providers | 无 | AdminProvider[] |
 | PATCH /oauth-providers/{provider_key} | enabled、display_name、description，按需传入 | AdminProvider |
-| GET /jobs | status、kind、q、page、limit | `Page<AdminJob>`，含用户、stage、progress、attempt、max_attempts、error_code、error_message |
+| GET /jobs | status、kind、q、page、limit | `Page<AdminJob>`，含用户、stage、progress、attempt、max_attempts、error_code、error_message；`file_copy` 和 `share_save` 的 result 仅含 completed_files、total_files、copied_bytes、total_bytes |
 | POST /jobs/{id}/retry | 无，允许 failed、paused、canceled | AdminJob |
 | POST /jobs/{id}/cancel | 无，允许 queued、running、paused | AdminJob |
 | GET /audit-logs | since（默认 1h）、service、storage_backend、level、request_id、cursor、limit（默认 50） | `{data: AuditEvent[], page: {has_more, next_cursor}, request_id}` |

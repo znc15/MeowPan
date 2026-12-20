@@ -385,6 +385,7 @@ paths:
       tags: [Files]
       summary: 复制文件或目录（按逻辑字节校验并计量配额）
       parameters:
+        - $ref: '#/components/parameters/CopyBackground'
         - name: id
           in: path
           required: true
@@ -406,6 +407,8 @@ paths:
       responses:
         '201':
           description: 复制完成
+        '202':
+          $ref: '#/components/responses/CopyAccepted'
         '412':
           $ref: '#/components/responses/ErrorResponse'
         '409':
@@ -834,6 +837,7 @@ paths:
         整个合集传虚拟根节点，保存为同名文件夹；重名保留两份。
         使用接收者的存储策略和配额。发布前重新校验授权与全部源文件，失败整批回滚。
       parameters:
+        - $ref: '#/components/parameters/CopyBackground'
         - { in: path, name: token, required: true, schema: { type: string } }
       requestBody:
         required: true
@@ -858,6 +862,8 @@ paths:
                   - type: object
                     properties:
                       data: { $ref: '#/components/schemas/Node' }
+        '202':
+          $ref: '#/components/responses/CopyAccepted'
         '400':
           $ref: '#/components/responses/ErrorResponse'
         '401':
@@ -1219,6 +1225,10 @@ paths:
       summary: 列出当前用户的异步任务状态
       description: 传 page、limit 或 filter 时，data 为包含 items、page、limit、total、total_pages 和各筛选项全量 counts 的对象。三者都省略时，data 为最近 200 个任务的数组。
       parameters:
+        - name: transfers
+          in: query
+          description: 传 1 时仅返回 file_copy 和 share_save，分页计数同步筛选。
+          schema: { type: string, enum: ['1'] }
         - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
         - {
             in: query,
@@ -1251,7 +1261,7 @@ paths:
     post:
       operationId: retryJob
       tags: [Jobs]
-      summary: 重试失败的异步任务（本人离线任务或管理员）
+      summary: 继续暂停的任务或重试失败、已取消的任务
       parameters:
         - name: id
           in: path
@@ -1278,7 +1288,7 @@ paths:
     post:
       operationId: cancelJob
       tags: [Jobs]
-      summary: 取消排队中或执行中的异步任务（本人离线任务或管理员）
+      summary: 取消排队、运行或暂停的任务（含复制和转存）
       parameters:
         - name: id
           in: path
@@ -5896,8 +5906,8 @@ paths:
     post:
       operationId: pauseOfflineDownload
       tags: [Jobs]
-      summary: 暂停排队中或运行中的离线任务
-      description: 限任务所有者或管理员。已暂停任务通过重试接口继续，HTTP 任务重新拉取，BT 任务沿用远端记录。
+      summary: 暂停排队中或运行中的离线下载、复制和分享转存任务
+      description: 限任务所有者或管理员。已暂停任务通过重试接口继续，HTTP 任务重新拉取，BT 任务沿用远端记录。复制和转存保留已完成文件及空间预留，取消后重试会重新复制。
       security:
         - sessionCookie: []
           csrfToken: []
@@ -7774,6 +7784,12 @@ paths:
         default:
           $ref: '#/components/responses/ErrorResponse'
 components:
+  parameters:
+    CopyBackground:
+      name: background
+      in: query
+      description: 省略时同步完成；1 提交后台任务；auto 按单个源项目判断，至少 100 个文件或总大小达到 64 MiB 时转到后台。
+      schema: { type: string, enum: ['1', auto] }
   securitySchemes:
     bearerAuth:
       type: http
@@ -7951,6 +7967,24 @@ components:
         connected_count: { type: integer }
         description: { type: string }
         purpose: { type: string }
+    CopyProgress:
+      type: object
+      description: 按已写入的完整文件累计，目录不计数。
+      required: [completed_files, total_files, copied_bytes, total_bytes]
+      properties:
+        completed_files: { type: integer, minimum: 0 }
+        total_files: { type: integer, minimum: 0 }
+        copied_bytes: { type: string, pattern: '^[0-9]+$' }
+        total_bytes: { type: string, pattern: '^[0-9]+$' }
+    CopyResult:
+      description: 成功后，任务所有者还可获取副本根节点的 ID、所在目录和实际名称。
+      allOf:
+        - $ref: '#/components/schemas/CopyProgress'
+        - type: object
+          properties:
+            node_id: { type: string }
+            parent_id: { type: string }
+            display_name: { type: string }
     OfflineExecution:
       type: object
       properties:
@@ -7995,9 +8029,15 @@ components:
         payload:
           {
             type: object,
-            description: 离线任务含 filename、source、mode、node_id，手动指定节点时另含 preferred_name,
+            description: 离线任务含 filename、source、mode、node_id，手动指定节点时另含 preferred_name。本人复制或转存任务含 name、parent_id、total_files 和十进制字符串 total_bytes,
           }
-        result: { type: object, description: 离线任务使用 OfflineExecution，其他任务按类型返回结果 }
+        result:
+          type: object
+          description: 离线下载使用 OfflineExecution，file_copy 和 share_save 使用 CopyResult，其他任务按类型返回结果。
+          anyOf:
+            - $ref: '#/components/schemas/CopyResult'
+            - $ref: '#/components/schemas/OfflineExecution'
+            - type: object
         error_code: { type: string }
         error_message: { type: string }
         request_id: { type: string }
@@ -9282,7 +9322,10 @@ components:
           updated_at,
         ]
       properties:
-        result: { $ref: '#/components/schemas/OfflineExecution' }
+        result:
+          anyOf:
+            - $ref: '#/components/schemas/CopyProgress'
+            - $ref: '#/components/schemas/OfflineExecution'
         id: { type: string }
         user_id: { type: string }
         user_name: { type: string }
@@ -9611,6 +9654,20 @@ components:
             retry_after_seconds:
               type: integer
   responses:
+    CopyAccepted:
+      description: 已预留空间并创建任务。通过任务列表或事件流查看进度。
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Envelope'
+              - type: object
+                properties:
+                  data:
+                    type: object
+                    required: [job_id]
+                    properties:
+                      job_id: { type: string }
     ErrorResponse:
       description: 统一业务错误响应
       content:
