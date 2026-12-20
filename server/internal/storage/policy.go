@@ -65,6 +65,7 @@ type WriteRule struct {
 	Weight                            sql.NullInt64
 	Limit, Free                       int64
 	Allowed                           string
+	OptionsJSON                       string
 }
 
 func (p WriteRule) Check(value string, size int64) *domain.APIError {
@@ -90,7 +91,7 @@ func ReadWriteRules(ctx context.Context, q db.Reader, uid, policy, uploadID stri
 	const cols = `SELECT p.id,p.region,g.default_policy_id,g.balance_region,
  (SELECT gp.weight FROM group_policies gp WHERE gp.group_id=g.id AND gp.policy_id=p.id),
  p.max_file_size_bytes,g.max_file_size_bytes,p.allowed_mime_types,p.quota_total_bytes,` + PolicyUsageSQL + `,
- CAST(COALESCE((SELECT SUM(us.total_size_bytes) FROM upload_sessions us WHERE us.status='open' AND us.policy_id=p.id AND us.id<>?),0) AS BIGINT)`
+ CAST(COALESCE((SELECT SUM(us.total_size_bytes) FROM upload_sessions us WHERE us.status='open' AND us.policy_id=p.id AND us.id<>?),0) AS BIGINT),p.options_json`
 	query := cols + PolicyGrantSQL
 	if adminMove {
 		query = cols + ` FROM users u JOIN groups g ON g.id=u.group_id CROSS JOIN storage_policies p WHERE u.id=? AND u.status='active' AND p.enabled=1`
@@ -110,7 +111,7 @@ func ReadWriteRules(ctx context.Context, q db.Reader, uid, policy, uploadID stri
 	for rows.Next() {
 		var r WriteRule
 		var group, total, used, reserved int64
-		if err = rows.Scan(&r.ID, &r.Region, &r.Default, &r.RegionFilter, &r.Weight, &r.Limit, &group, &r.Allowed, &total, &used, &reserved); err != nil {
+		if err = rows.Scan(&r.ID, &r.Region, &r.Default, &r.RegionFilter, &r.Weight, &r.Limit, &group, &r.Allowed, &total, &used, &reserved, &r.OptionsJSON); err != nil {
 			return nil, fail
 		}
 		if r.Limit <= 0 || r.Limit > siteLimit {

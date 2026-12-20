@@ -228,6 +228,9 @@ func validatePolicyConfig(driver, name, label, endpoint, region, bucket string, 
 			errs["client_id"] = "请填写客户端 ID"
 		}
 	}
+	for field, message := range storage.ValidateUploadOptions(options) {
+		errs[field] = message
+	}
 	return errs
 }
 

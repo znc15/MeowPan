@@ -16,6 +16,7 @@ import (
 	"github.com/meowpan/server/internal/db"
 	"github.com/meowpan/server/internal/domain"
 	"github.com/meowpan/server/internal/httpwrap"
+	"github.com/meowpan/server/internal/storage"
 )
 
 type flexInt64 int64
@@ -149,6 +150,7 @@ func (s *Service) handleCreateUpload(w http.ResponseWriter, r *http.Request) {
 	var policyID, driverUploadID string
 	var chunkSize int64
 	var direct int
+	var uploadOpts storage.UploadOptions
 	reserved := false
 	// Only initialization can change the destination. Once a session exists,
 	// every part (including retries and direct uploads) uses its stored policy.
@@ -169,7 +171,11 @@ func (s *Service) handleCreateUpload(w http.ResponseWriter, r *http.Request) {
 			}
 			break
 		}
+		uploadOpts = storage.ParseUploadOptionsJSON(rule.OptionsJSON)
 		chunkSize, direct = st.DefaultChunkBytes, 0
+		if uploadOpts.ChunkSizeMiB > 0 {
+			chunkSize = uploadOpts.ChunkSizeMiB << 20
+		}
 		if _, ok := driver.(directPartDriver); ok && totalSize > 0 {
 			// S3-compatible drivers require at least 5 MiB except for the last part.
 			if totalSize > 10000*(5<<30) {
@@ -177,7 +183,9 @@ func (s *Service) handleCreateUpload(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 			chunkSize = min(5<<30, max(chunkSize, 5<<20, (totalSize+9999)/10000))
-			direct = 1
+			if uploadOpts.UploadMode != storage.UploadModeProxy {
+				direct = 1
+			}
 		}
 		if !reserved {
 			if apiErr = s.authSvc.ReserveQuota(ctx, p.UserID, opID, totalSize); apiErr != nil {
@@ -211,6 +219,9 @@ func (s *Service) handleCreateUpload(w http.ResponseWriter, r *http.Request) {
 		if s.cfg.UploadSessionTTL > 0 {
 			ttl = s.cfg.UploadSessionTTL
 		}
+	}
+	if uploadOpts.SessionTTLHours > 0 {
+		ttl = time.Duration(uploadOpts.SessionTTLHours) * time.Hour
 	}
 	now := time.Now().UTC()
 	expiresAt := now.Add(ttl).Format(time.RFC3339Nano)
@@ -246,6 +257,7 @@ func (s *Service) handleCreateUpload(w http.ResponseWriter, r *http.Request) {
 		"expires_at":       expiresAt,
 		"policy_id":        policyID,
 		"direct_upload":    direct == 1,
+		"parallel_parts":   uploadOpts.ParallelParts,
 		"confirmed_bytes":  domain.FormatBytesString(0),
 	}
 	s.recordAudit(r.Context(), r, p, "upload.create", "upload", uploadID, map[string]any{
@@ -300,6 +312,12 @@ func (s *Service) handleGetUpload(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "读取分片失败", true))
 		return
 	}
+	var optionsJSON string
+	if err := s.database.QueryRow(r.Context(), "SELECT options_json FROM storage_policies WHERE id = ?", u.PolicyID).Scan(&optionsJSON); err != nil && err != sql.ErrNoRows {
+		httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "读取上传策略失败", true))
+		return
+	}
+	parallelParts := storage.ParseUploadOptionsJSON(optionsJSON).ParallelParts
 	if u.Status == "open" && u.expired() {
 		u.Status = "expired"
 	}
@@ -312,6 +330,7 @@ func (s *Service) handleGetUpload(w http.ResponseWriter, r *http.Request) {
 		"chunk_size_bytes": domain.FormatBytesString(u.ChunkSize),
 		"confirmed_bytes":  domain.FormatBytesString(confirmed),
 		"direct_upload":    u.DirectUpload,
+		"parallel_parts":   parallelParts,
 		"mime_type":        u.MimeType,
 		"policy_id":        u.PolicyID,
 		"status":           u.Status,
