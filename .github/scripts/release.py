@@ -83,6 +83,8 @@ def package(tag, notes):
     output.mkdir(parents=True)
     docs = {
         "README.md": Path("README.md"),
+        "assets/readme/workspace-light.webp": Path("assets/readme/workspace-light.webp"),
+        "assets/readme/workspace-dark.webp": Path("assets/readme/workspace-dark.webp"),
         "CHANGELOG.md": Path("CHANGELOG.md"),
         "LICENSE-LobeHub.txt": Path("app/src/pages/admin/brands/LICENSE-LobeHub.txt"),
     }
