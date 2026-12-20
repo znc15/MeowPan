@@ -76,6 +76,13 @@ await withTestDrive(async ({ page, vite, apiOrigin, errors }) => {
     });
   const endpointCount = () =>
     page.$$eval('[data-api-endpoint]', (els) => els.length).catch(() => 0);
+  const checkTagLayout = async () => {
+    const overflow = await page.$eval('[data-api-docs-tag="all"]', (el) => {
+      const group = el.parentElement;
+      return group.scrollWidth - group.clientWidth;
+    });
+    assert.ok(overflow <= 1, 'all endpoint filters fit without horizontal scrolling');
+  };
   const readClipboard = () => page.evaluate(() => navigator.clipboard.readText());
   const waitClipboard = async (expected) => {
     for (let attempt = 0; attempt < 40; attempt += 1) {
@@ -175,7 +182,9 @@ await withTestDrive(async ({ page, vite, apiOrigin, errors }) => {
   assert.ok(filesShown > 0 && filesShown < totalOps, 'search narrows endpoints');
   const searchCount = await page.$eval('#api-docs-result-count', (el) => el.textContent.trim());
   assert.equal(searchCount, `显示 ${filesShown} / ${totalOps} 个操作`);
+  await checkTagLayout();
   await page.click('[data-api-docs-clear-search]');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'api-docs-search');
   assert.equal(await endpointCount(), totalOps);
 
   await page.click('[data-api-docs-tag="Files"]');
@@ -309,6 +318,7 @@ await withTestDrive(async ({ page, vite, apiOrigin, errors }) => {
       };
     });
   const mobileZh = await measureMobile();
+  await checkTagLayout();
   assert.equal(mobileZh.asideDisplay, 'none');
   assert.notEqual(mobileZh.mobileNavDisplay, 'none');
   assert.ok(mobileZh.searchInside, 'mobile search input fits the viewport');
@@ -346,6 +356,7 @@ await withTestDrive(async ({ page, vite, apiOrigin, errors }) => {
   await page.$eval('#docs-page-overlay', (el) => el.scrollTo({ top: 0, behavior: 'instant' }));
   await delay(150);
   const mobileEn = await measureMobile();
+  await checkTagLayout();
   assert.ok(mobileEn.searchInside, 'mobile English search input fits the viewport');
   assert.ok(mobileEn.overlayOverflow <= 1, 'mobile English overlay has no horizontal overflow');
   assert.ok(mobileEn.documentOverflow <= 1, 'mobile English document has no horizontal overflow');

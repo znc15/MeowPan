@@ -1,5 +1,5 @@
 import ThemeButton from '../components/ui/ThemeButton';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '../components/ui/Icon';
 import { ApiError, api, apiUrl } from '../lib/api';
 import { API_DOCS_COPY, tagLabel } from './apiDocsContent';
@@ -56,6 +56,7 @@ export default function ApiDocsOverlay() {
   const [testState, setTestState] = useState<TestState>({ status: 'idle' });
   const [showRawYaml, setShowRawYaml] = useState(false);
   const [query, setQuery] = useState('');
+  const searchInput = useRef<HTMLInputElement>(null);
   const [activeTag, setActiveTag] = useState('all');
   const [copiedExample, setCopiedExample] = useState<string | null>(null);
 
@@ -562,6 +563,7 @@ export default function ApiDocsOverlay() {
                     />
                     <input
                       id="api-docs-search"
+                      ref={searchInput}
                       type="search"
                       autoComplete="off"
                       spellCheck={false}
@@ -569,7 +571,7 @@ export default function ApiDocsOverlay() {
                       placeholder={copy.endpoints.searchPlaceholder}
                       value={query}
                       onChange={(event) => setQuery(event.target.value)}
-                      className="md-container-high md-text h-10 w-full min-w-0 rounded-full border-[0.5px] md-border-subtle pl-10 pr-10 text-[15px] outline-none placeholder:opacity-70"
+                      className="md-container-high md-text h-10 w-full min-w-0 rounded-full border-[0.5px] md-border-subtle pl-10 pr-10 text-[15px] outline-none placeholder:opacity-70 [&::-webkit-search-cancel-button]:hidden"
                     />
                     {query ? (
                       <button
@@ -578,14 +580,17 @@ export default function ApiDocsOverlay() {
                         aria-label={copy.endpoints.clearSearch}
                         title={copy.endpoints.clearSearch}
                         className="md-btn-text md-ripple absolute right-1 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center rounded-full"
-                        onClick={() => setQuery('')}
+                        onClick={() => {
+                          setQuery('');
+                          searchInput.current?.focus();
+                        }}
                       >
                         <Icon name="x" className="h-4 w-4" />
                       </button>
                     ) : null}
                   </div>
                   <div
-                    className="mp-chip-strip min-w-0"
+                    className="flex min-w-0 flex-wrap items-center gap-1.5"
                     role="group"
                     aria-label={copy.endpoints.filterLabel}
                   >
