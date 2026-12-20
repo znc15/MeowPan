@@ -1,130 +1,52 @@
 import ThemeButton from '../components/ui/ThemeButton';
 import { useEffect, useMemo, useState } from 'react';
 import { Icon } from '../components/ui/Icon';
-import { ApiError, api, formatApiErrorMessage } from '../lib/api';
+import { ApiError, api, apiUrl } from '../lib/api';
+import { API_DOCS_COPY, tagLabel } from './apiDocsContent';
+import { ENDPOINT_SUMMARIES_EN } from './apiDocsSummaries';
+import {
+  endpointMethodClass,
+  groupEndpoints,
+  humanizeOperationId,
+  parseOpenApiEndpoints,
+  type ApiEndpoint,
+} from './apiDocs';
+import { LanguageButton } from '../lib/i18n/AppearanceButtons';
+import { formatError } from '../lib/i18n/errors';
 import { useApp } from '../lib/store';
-
-interface EndpointRow {
-  method: string;
-  path: string;
-  summary: string;
-  tag: string;
-}
-
-interface ErrorDoc {
-  status: string;
-  code: string;
-  handling: string;
-}
 
 interface YamlState {
   status: 'loading' | 'ready' | 'error';
   text: string;
-  error: string | null;
+  error: unknown;
 }
 
-interface TestState {
-  status: 'idle' | 'loading' | 'success' | 'error';
-  title?: string;
-  body?: string;
-  error?: string;
-}
+type TestState =
+  | { status: 'idle' }
+  | { status: 'loading' }
+  | { status: 'success'; body: string }
+  | { status: 'error'; error: unknown };
 
-const METHOD_CLASS: Record<string, string> = {
-  GET: 'mp-status-info',
-  POST: 'mp-status-success',
-  PUT: 'mp-status-warn',
-  PATCH: 'mp-status-warn',
-  DELETE: 'md-container',
-};
-
-const ERROR_DICTIONARY: ErrorDoc[] = [
-  { status: '400', code: 'INVALID_ARGUMENT', handling: '按 field_errors 在原位修正字段' },
-  { status: '401', code: 'SESSION_EXPIRED', handling: '保留返回路径并重新登录' },
-  { status: '403', code: 'PERMISSION_DENIED', handling: '提示无权访问，不披露受限资源' },
-  { status: '404', code: 'RESOURCE_NOT_FOUND', handling: '无权与不存在统一提示无法访问' },
-  { status: '409', code: 'NAME_CONFLICT', handling: '改名或选择其他位置，禁止静默覆盖' },
-  { status: '409', code: 'QUOTA_EXCEEDED', handling: '释放空间或调整配额后重试' },
-  { status: '412', code: 'VERSION_CONFLICT', handling: '刷新版本后使用新 If-Match 重试' },
-  { status: '409', code: 'DRIVE_REAUTH_REQUIRED', handling: '请管理员在存储管理中重新授权' },
-  { status: '429', code: 'RATE_LIMITED', handling: '按 retry_after_seconds 等待后重试' },
-  { status: '502', code: 'PROVIDER_ERROR', handling: '显示安全摘要与追踪号，可重试' },
-  { status: '503', code: 'STORAGE_UNAVAILABLE', handling: '检查存储配置或稍后重试' },
-  { status: '4xx', code: 'CURSOR_EXPIRED', handling: '清空游标后重新加载列表' },
-  {
-    status: '409',
-    code: 'IDEMPOTENCY_CONFLICT',
-    handling: '同一 Idempotency-Key 携带了不同请求内容',
-  },
-  { status: '5xx', code: 'INTERNAL_ERROR', handling: '显示安全摘要与追踪号' },
-];
-
-function parseOpenApiEndpoints(yaml: string): EndpointRow[] {
-  const rows: EndpointRow[] = [];
-  let inPaths = false;
-  let currentPath = '';
-  let current: EndpointRow | null = null;
-  const flush = () => {
-    if (current) {
-      rows.push(current);
-      current = null;
-    }
-  };
-  for (const rawLine of yaml.split(/\r?\n/)) {
-    const line = rawLine.replace(/\s+$/, '');
-    if (!inPaths) {
-      if (line === 'paths:') inPaths = true;
-      continue;
-    }
-    if (line.startsWith('components:')) {
-      flush();
-      break;
-    }
-    const pathMatch = line.match(/^ {2}(\/\S*):\s*$/);
-    if (pathMatch) {
-      flush();
-      currentPath = pathMatch[1];
-      continue;
-    }
-    const methodMatch = line.match(/^ {4}(get|post|put|patch|delete|head|options):\s*$/i);
-    if (methodMatch) {
-      flush();
-      current = {
-        method: methodMatch[1].toUpperCase(),
-        path: currentPath,
-        summary: '',
-        tag: '',
-      };
-      continue;
-    }
-    if (!current) continue;
-    const summaryMatch = line.match(/^ {6}summary:\s*(.+)$/);
-    if (summaryMatch) {
-      current.summary = summaryMatch[1].trim().replace(/^['"]|['"]$/g, '');
-      continue;
-    }
-    const tagsMatch = line.match(/^ {6}tags:\s*\[([^\]]*)\]/);
-    if (tagsMatch) {
-      current.tag = tagsMatch[1].split(',')[0]?.trim() ?? '';
-    }
-  }
-  flush();
-  return rows;
-}
-
-function groupEndpoints(rows: EndpointRow[]): Array<{ tag: string; rows: EndpointRow[] }> {
-  const groups: Array<{ tag: string; rows: EndpointRow[] }> = [];
-  for (const row of rows) {
-    const tag = row.tag || '其他';
-    const existing = groups.find((group) => group.tag === tag);
-    if (existing) existing.rows.push(row);
-    else groups.push({ tag, rows: [row] });
-  }
-  return groups;
+function LoadingLine({ id, label }: { id?: string; label: string }) {
+  return (
+    <div
+      id={id}
+      className="mt-4 flex items-center gap-2 text-[15px] md-text-variant"
+      aria-busy="true"
+    >
+      <span
+        className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent motion-reduce:animate-none"
+        aria-hidden="true"
+      />
+      {label}
+    </div>
+  );
 }
 
 export default function ApiDocsOverlay() {
   const { state, set, toast, openOverlay, goNav } = useApp();
+  const locale = state.locale;
+  const copy = API_DOCS_COPY[locale];
   const [yamlState, setYamlState] = useState<YamlState>({
     status: 'loading',
     text: '',
@@ -133,6 +55,9 @@ export default function ApiDocsOverlay() {
   const [yamlAttempt, setYamlAttempt] = useState(0);
   const [testState, setTestState] = useState<TestState>({ status: 'idle' });
   const [showRawYaml, setShowRawYaml] = useState(false);
+  const [query, setQuery] = useState('');
+  const [activeTag, setActiveTag] = useState('all');
+  const [copiedExample, setCopiedExample] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -142,22 +67,87 @@ export default function ApiDocsOverlay() {
         if (cancelled) return;
         setYamlState({ status: 'ready', text, error: null });
       })
-      .catch((err) => {
+      .catch((error) => {
         if (cancelled) return;
-        setYamlState({ status: 'error', text: '', error: formatApiErrorMessage(err) });
+        setYamlState({ status: 'error', text: '', error });
       });
     return () => {
       cancelled = true;
     };
   }, [yamlAttempt]);
 
+  useEffect(() => {
+    if (!copiedExample) return;
+    const timer = window.setTimeout(() => setCopiedExample(null), 2000);
+    return () => window.clearTimeout(timer);
+  }, [copiedExample]);
+
   const endpoints = useMemo(
     () => (yamlState.status === 'ready' ? parseOpenApiEndpoints(yamlState.text) : []),
     [yamlState.status, yamlState.text],
   );
-  const endpointGroups = useMemo(() => groupEndpoints(endpoints), [endpoints]);
-  const baseUrl = typeof window !== 'undefined' ? `${window.location.origin}/api/v1` : '/api/v1';
-  const yamlLineCount = yamlState.status === 'ready' ? yamlState.text.split('\n').length : 0;
+  const groups = useMemo(() => groupEndpoints(endpoints), [endpoints]);
+  const tagEntries = useMemo(
+    () => groups.map((group) => [group.tag, group.rows.length] as const),
+    [groups],
+  );
+  const effectiveTag =
+    activeTag === 'all' || tagEntries.some(([tag]) => tag === activeTag) ? activeTag : 'all';
+  const searchTerms = useMemo(
+    () => query.trim().toLowerCase().split(/\s+/).filter(Boolean),
+    [query],
+  );
+  const filteredGroups = useMemo(
+    () =>
+      groups.flatMap((group) => {
+        if (effectiveTag !== 'all' && group.tag !== effectiveTag) return [];
+        const rows = group.rows.filter((row) => {
+          if (!searchTerms.length) return true;
+          const haystack = [
+            row.method,
+            row.path,
+            row.summary,
+            row.operationId,
+            row.tag,
+            tagLabel(group.tag, 'zh-CN'),
+            tagLabel(group.tag, 'en-US'),
+            ENDPOINT_SUMMARIES_EN[row.operationId] ?? '',
+            humanizeOperationId(row.operationId),
+          ]
+            .join(' ')
+            .toLowerCase();
+          return searchTerms.every((term) => haystack.includes(term));
+        });
+        return rows.length ? [{ tag: group.tag, rows }] : [];
+      }),
+    [groups, effectiveTag, searchTerms],
+  );
+  const visibleCount = useMemo(
+    () => filteredGroups.reduce((sum, group) => sum + group.rows.length, 0),
+    [filteredGroups],
+  );
+  const isFiltering = searchTerms.length > 0 || effectiveTag !== 'all';
+
+  const baseUrl = useMemo(() => {
+    if (typeof window === 'undefined') return '/api/v1';
+    try {
+      return new URL(apiUrl('/api/v1'), window.location.origin).href.replace(/\/+$/, '');
+    } catch {
+      return '/api/v1';
+    }
+  }, []);
+  const specHref = apiUrl('/api/v1/openapi.yaml');
+  const yamlLineCount = yamlState.status === 'ready' ? yamlState.text.split(/\r?\n/).length : 0;
+  const examples = useMemo(() => copy.examples.items(baseUrl), [copy, baseUrl]);
+
+  const localizeSummary = (row: ApiEndpoint): string => {
+    if (locale === 'zh-CN') {
+      return row.summary || humanizeOperationId(row.operationId) || row.path;
+    }
+    return (
+      ENDPOINT_SUMMARIES_EN[row.operationId] || humanizeOperationId(row.operationId) || row.path
+    );
+  };
 
   const enterWorkspace = () => {
     if (state.authenticated) {
@@ -173,16 +163,33 @@ export default function ApiDocsOverlay() {
     setYamlAttempt((value) => value + 1);
   };
 
-  const copyText = (text: string, message: string) => {
+  const copyText = (text: string, message: string): Promise<boolean> => {
     const clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : undefined;
     if (!clipboard) {
-      toast('复制失败，请手动复制', 'error');
-      return;
+      toast(copy.common.copyFailed, 'error');
+      return Promise.resolve(false);
     }
-    void clipboard
+    return clipboard
       .writeText(text)
-      .then(() => toast(message))
-      .catch(() => toast('复制失败，请手动复制', 'error'));
+      .then(() => {
+        toast(message, 'success');
+        return true;
+      })
+      .catch(() => {
+        toast(copy.common.copyFailed, 'error');
+        return false;
+      });
+  };
+
+  const copyExample = (id: string, code: string) => {
+    void copyText(code, copy.toasts.exampleCopied).then((ok) => {
+      if (ok) setCopiedExample(id);
+    });
+  };
+
+  const resetFilters = () => {
+    setQuery('');
+    setActiveTag('all');
   };
 
   const runBootstrapTest = async () => {
@@ -194,18 +201,9 @@ export default function ApiDocsOverlay() {
         ...data,
         csrf_token: data.csrf_token ? '<redacted>' : undefined,
       };
-      setTestState({
-        status: 'success',
-        title: 'GET /api/v1/bootstrap 200 OK',
-        body: JSON.stringify(safe, null, 2),
-      });
-    } catch (err) {
-      const title = err instanceof ApiError ? `HTTP ${err.status} ${err.code}` : '请求失败';
-      setTestState({
-        status: 'error',
-        title,
-        error: formatApiErrorMessage(err),
-      });
+      setTestState({ status: 'success', body: JSON.stringify(safe, null, 2) });
+    } catch (error) {
+      setTestState({ status: 'error', error });
     }
   };
 
@@ -215,7 +213,8 @@ export default function ApiDocsOverlay() {
       className="md-shell cv-overlay-enter fixed inset-0 z-50 flex flex-col overflow-x-hidden overflow-y-auto scroll-smooth"
     >
       <header
-        className="sticky top-0 z-30 border-b md-border-subtle backdrop-blur-md"
+        id="api-docs-header"
+        className="mp-hairline-b sticky top-0 z-30 backdrop-blur-md"
         style={{ backgroundColor: 'color-mix(in srgb, var(--md-surface) 86%, transparent)' }}
       >
         <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-2 px-4 sm:gap-3 sm:px-6 lg:px-8">
@@ -223,16 +222,20 @@ export default function ApiDocsOverlay() {
             type="button"
             className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
             onClick={() => openOverlay('home')}
-            aria-label="返回 MeowPan 首页"
+            aria-label={copy.header.backHome}
+            title={copy.header.backHome}
           >
             <div
               className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[14px]"
-              style={{ backgroundColor: 'var(--md-primary)', color: 'var(--md-on-primary)' }}
+              style={{
+                backgroundColor: 'var(--md-primary)',
+                color: 'var(--md-on-primary)',
+              }}
             >
               <Icon name="book-open-text" className="h-5 w-5" />
             </div>
             <span className="min-w-0 truncate text-[15px] font-bold tracking-tight md-text">
-              MeowPan
+              {state.brand || 'MeowPan'}
             </span>
             <span
               className="hidden shrink-0 rounded-full px-2.5 py-0.5 text-[12px] font-semibold sm:inline-flex"
@@ -241,17 +244,17 @@ export default function ApiDocsOverlay() {
                 color: 'var(--md-on-primary-container)',
               }}
             >
-              API Docs
+              {copy.header.badge}
             </span>
           </button>
 
-          <nav className="hidden items-center gap-1 whitespace-nowrap md:flex">
+          <nav className="hidden items-center gap-1 whitespace-nowrap lg:flex">
             <button
               type="button"
               className="md-btn-text md-ripple rounded-full px-3.5 py-2 text-[15px] font-semibold"
               onClick={() => openOverlay('home')}
             >
-              产品首页
+              {copy.header.home}
             </button>
             {state.features.download_enabled ? (
               <button
@@ -259,83 +262,72 @@ export default function ApiDocsOverlay() {
                 className="md-btn-text md-ripple rounded-full px-3.5 py-2 text-[15px] font-semibold"
                 onClick={() => openOverlay('download')}
               >
-                下载客户端
+                {copy.header.download}
               </button>
             ) : null}
             <button
               type="button"
               className="mdui-block-violet rounded-full px-4 py-2 text-[15px] font-bold"
               onClick={() => openOverlay('docs')}
+              aria-current="page"
             >
-              开发文档
+              {copy.header.docs}
             </button>
           </nav>
 
-          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+          <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
+            <LanguageButton locale={locale} onChange={(next) => set('locale', next)} />
             <ThemeButton className="md-btn-text md-ripple flex h-10 w-10 items-center justify-center rounded-full" />
             <button
               type="button"
               className="md-btn-filled md-ripple inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[15px] font-semibold sm:px-4"
               onClick={enterWorkspace}
-              aria-label="进入工作台"
+              aria-label={copy.header.enterFull}
             >
-              <span className="sm:hidden">进入</span>
-              <span className="hidden sm:inline">进入工作台</span>
+              <span className="sm:hidden">{copy.header.enterShort}</span>
+              <span className="hidden sm:inline">{copy.header.enterFull}</span>
               <Icon name="arrow-right" className="hidden h-4 w-4 sm:block" />
             </button>
           </div>
         </div>
       </header>
 
-      <main className="mx-auto grid w-full max-w-7xl min-w-0 flex-1 grid-cols-1 gap-6 px-4 py-8 sm:px-6 lg:grid-cols-12 lg:px-8 lg:py-10">
-        <aside className="min-w-0 lg:col-span-3">
-          <div className="md-container mdui-shape-pill-sm p-4 lg:sticky lg:top-24">
-            <div className="px-3 pb-2 font-mono text-[12px] font-bold tracking-wider uppercase md-text-variant">
-              Developer Guide
+      <nav
+        data-api-docs-mobile-nav
+        className="mp-hairline-b sticky top-16 z-20 backdrop-blur-md lg:hidden"
+        aria-label={copy.header.docs}
+        style={{ backgroundColor: 'color-mix(in srgb, var(--md-surface) 88%, transparent)' }}
+      >
+        <div className="mp-chip-strip mx-auto max-w-7xl px-4 py-2 sm:px-6">
+          {copy.sections.map((section) => (
+            <a
+              key={section.id}
+              href={`#${section.id}`}
+              className="md-btn-text rounded-full px-3 py-1.5 text-[12px] font-semibold"
+            >
+              {section.label}
+            </a>
+          ))}
+        </div>
+      </nav>
+
+      <main className="mx-auto grid w-full max-w-7xl min-w-0 flex-1 grid-cols-1 gap-6 px-4 py-6 sm:px-6 lg:grid-cols-12 lg:px-8 lg:py-10">
+        <aside data-api-docs-aside className="hidden min-w-0 lg:col-span-3 lg:block">
+          <div className="md-container mdui-shape-pill-sm p-3 lg:sticky lg:top-24">
+            <div className="px-3 pb-2 pt-1 font-mono text-[12px] font-bold uppercase tracking-wider md-text-variant">
+              {copy.header.docs}
             </div>
-            <nav className="space-y-1 text-[15px]">
-              <a
-                href="#doc-overview"
-                className="md-btn-text flex items-center gap-2.5 rounded-full px-3.5 py-2 font-semibold"
-              >
-                <Icon name="key-round" className="h-4 w-4" />
-                快速开始与认证
-              </a>
-              <a
-                href="#doc-try"
-                className="md-btn-text flex items-center gap-2.5 rounded-full px-3.5 py-2 font-semibold"
-              >
-                <Icon name="play-circle" className="h-4 w-4" />
-                在线试用
-              </a>
-              <a
-                href="#doc-endpoints"
-                className="md-btn-text flex items-center gap-2.5 rounded-full px-3.5 py-2 font-semibold"
-              >
-                <Icon name="folder-code" className="h-4 w-4" />
-                端点列表
-              </a>
-              <a
-                href="#doc-pagination"
-                className="md-btn-text flex items-center gap-2.5 rounded-full px-3.5 py-2 font-semibold"
-              >
-                <Icon name="layers" className="h-4 w-4" />
-                分页与并发
-              </a>
-              <a
-                href="#doc-errors"
-                className="md-btn-text flex items-center gap-2.5 rounded-full px-3.5 py-2 font-semibold"
-              >
-                <Icon name="alert-circle" className="h-4 w-4" />
-                统一错误字典
-              </a>
-              <a
-                href="#doc-openapi"
-                className="md-btn-text flex items-center gap-2.5 rounded-full px-3.5 py-2 font-semibold"
-              >
-                <Icon name="book-open-text" className="h-4 w-4" />
-                OpenAPI 规范
-              </a>
+            <nav className="space-y-1 text-[15px]" aria-label={copy.header.docs}>
+              {copy.sections.map((section) => (
+                <a
+                  key={section.id}
+                  href={`#${section.id}`}
+                  className="md-btn-text flex items-center gap-2.5 rounded-full px-3.5 py-2 text-[15px] font-semibold"
+                >
+                  <Icon name={section.icon} className="h-4 w-4" />
+                  {section.label}
+                </a>
+              ))}
             </nav>
           </div>
         </aside>
@@ -343,64 +335,139 @@ export default function ApiDocsOverlay() {
         <div className="min-w-0 space-y-6 lg:col-span-9">
           <section
             id="doc-overview"
-            className="mdui-block-violet mdui-shape-a min-w-0 scroll-mt-24 p-7 sm:p-9"
+            className="mdui-block-violet mdui-shape-a min-w-0 scroll-mt-24 p-6 sm:p-9"
           >
             <div className="flex flex-wrap items-center gap-2">
-              <span className="mdui-pill-chip rounded-full px-3 py-1 font-mono text-[12px] font-bold">
-                REST API v1
-              </span>
-              <span className="mdui-pill-chip rounded-full px-3 py-1 font-mono text-[12px] font-bold">
-                OpenAPI 3.1
-              </span>
-              <span className="mdui-pill-chip rounded-full px-3 py-1 font-mono text-[12px] font-bold">
-                统一错误信封
-              </span>
+              {copy.hero.badges.map((badge) => (
+                <span
+                  key={badge}
+                  className="mdui-pill-chip rounded-full px-3 py-1 font-mono text-[12px] font-bold"
+                >
+                  {badge}
+                </span>
+              ))}
             </div>
-            <h1 className="mt-4 text-[30px] font-bold leading-tight tracking-tight sm:text-[38px]">
-              MeowPan API 文档
+            <h1 className="mt-4 text-[30px] font-bold leading-tight tracking-tight">
+              {copy.hero.title}
             </h1>
             <p className="mt-2.5 max-w-2xl text-[15px] leading-relaxed opacity-85">
-              同源 REST
-              API，覆盖启动配置、认证、文件与分片上传、外链分享、回收站、OAuth、多云存储、任务与管理接口。
+              {copy.hero.description}
             </p>
             <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="mdui-pill-chip min-w-0 rounded-[16px] p-4">
-                <div className="font-mono text-[12px] font-bold opacity-75">BASE URL</div>
+                <div className="font-mono text-[12px] font-bold opacity-75">
+                  {copy.hero.baseUrl}
+                </div>
                 <div className="mt-1 flex items-center justify-between gap-2">
-                  <span className="min-w-0 truncate font-mono text-[15px] font-bold">
+                  <span className="min-w-0 break-all font-mono text-[15px] font-bold">
                     {baseUrl}
                   </span>
                   <button
                     type="button"
-                    className="shrink-0 text-[12px] font-semibold hover:underline"
-                    onClick={() => copyText(baseUrl, '已复制 Base URL')}
+                    data-copy-base-url
+                    className="shrink-0 rounded-full px-2 py-1 text-[12px] font-semibold hover:underline"
+                    onClick={() => void copyText(baseUrl, copy.toasts.baseUrlCopied)}
                   >
-                    复制
+                    {copy.common.copy}
                   </button>
                 </div>
               </div>
               <div className="mdui-pill-chip min-w-0 rounded-[16px] p-4">
-                <div className="font-mono text-[12px] font-bold opacity-75">AUTHENTICATION</div>
-                <div className="mt-1 font-mono text-[15px] font-bold">HttpOnly 会话 Cookie</div>
-                <div className="mt-1 text-[12px] opacity-80">写请求附带 X-CSRF-Token</div>
+                <div className="font-mono text-[12px] font-bold opacity-75">{copy.hero.auth}</div>
+                <div className="mt-1 text-[15px] font-bold">{copy.hero.authValue}</div>
+                <div className="mt-1 text-[12px] opacity-80">{copy.hero.authNote}</div>
               </div>
+            </div>
+            <div className="mt-4 flex flex-wrap items-center gap-3">
+              <a
+                href={specHref}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 text-[12px] font-semibold underline underline-offset-4 hover:opacity-80"
+              >
+                <Icon name="file-code-2" className="h-4 w-4" />
+                {copy.hero.contractLink} {copy.openapi.sourceLink}
+                <Icon name="external-link" className="h-3.5 w-3.5" />
+              </a>
+            </div>
+          </section>
+
+          <section
+            id="doc-auth"
+            className="md-sheet mdui-shape-pill-sm min-w-0 scroll-mt-24 border-[0.5px] md-border-subtle p-6 sm:p-7"
+          >
+            <h2 className="text-[20px] font-bold md-text">{copy.auth.title}</h2>
+            <p className="mt-2 text-[15px] leading-relaxed md-text-variant">{copy.auth.intro}</p>
+            <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
+              <div className="md-container min-w-0 rounded-[16px] p-4">
+                <h3 className="text-[15px] font-semibold md-text">{copy.auth.sessionTitle}</h3>
+                <p className="mt-1.5 text-[15px] leading-relaxed md-text-variant">
+                  {copy.auth.sessionBody}
+                </p>
+              </div>
+              <div className="md-container min-w-0 rounded-[16px] p-4">
+                <h3 className="text-[15px] font-semibold md-text">{copy.auth.tokenTitle}</h3>
+                <p className="mt-1.5 text-[15px] leading-relaxed md-text-variant">
+                  {copy.auth.tokenBody}
+                </p>
+              </div>
+            </div>
+            <div className="mt-5">
+              <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+                <h3 className="text-[15px] font-semibold md-text">{copy.auth.scopeTitle}</h3>
+                <p className="max-w-2xl text-[12px] leading-relaxed md-text-variant">
+                  {copy.auth.scopeIntro}
+                </p>
+              </div>
+              <div data-api-docs-scopes className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {copy.auth.scopes.map((scope) => (
+                  <div
+                    key={scope.name}
+                    data-scope={scope.name}
+                    className="md-container flex min-w-0 flex-col gap-2 rounded-[16px] p-4"
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <code className="md-container-high rounded-full px-2 py-0.5 font-mono text-[12px] font-bold md-text">
+                        {scope.name}
+                      </code>
+                      <span className="mp-status-info rounded-full px-2 py-0.5 text-[12px] font-semibold">
+                        {scope.badge}
+                      </span>
+                    </div>
+                    <p className="text-[15px] leading-relaxed md-text-variant">{scope.body}</p>
+                    {scope.routes.length ? (
+                      <div className="mt-auto space-y-1.5">
+                        {scope.routes.map((route) => (
+                          <code
+                            key={route}
+                            className="md-container-high block min-w-0 break-all rounded-[8px] px-2.5 py-1.5 font-mono text-[12px] md-text"
+                          >
+                            {route}
+                          </code>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+              <p className="mt-3 text-[12px] leading-relaxed md-text-variant">
+                {copy.auth.tokenNote}
+              </p>
             </div>
           </section>
 
           <section
             id="doc-try"
-            className="md-sheet mdui-shape-pill-sm min-w-0 scroll-mt-24 border md-border-subtle p-6 sm:p-7"
+            className="md-sheet mdui-shape-pill-sm min-w-0 scroll-mt-24 border-[0.5px] md-border-subtle p-6 sm:p-7"
           >
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0">
-                <h2 className="text-[20px] font-bold md-text">在线试用</h2>
-                <p className="mt-1 text-[15px] md-text-variant">
-                  只读调用 GET /api/v1/bootstrap 并显示当前响应。
-                </p>
+                <h2 className="text-[20px] font-bold md-text">{copy.tryIt.title}</h2>
+                <p className="mt-1 text-[15px] md-text-variant">{copy.tryIt.description}</p>
               </div>
               <button
                 type="button"
-                id="api-try-bootstrap-btn"
+                id="api-docs-try-btn"
                 onClick={() => void runBootstrapTest()}
                 disabled={testState.status === 'loading'}
                 aria-busy={testState.status === 'loading'}
@@ -415,14 +482,14 @@ export default function ApiDocsOverlay() {
                   <Icon name="play-circle" className="h-4 w-4" />
                 )}
                 <span>
-                  {testState.status === 'loading' ? '请求中...' : '试用 GET /api/v1/bootstrap'}
+                  {testState.status === 'loading' ? copy.tryIt.loading : copy.tryIt.button}
                 </span>
               </button>
             </div>
             {testState.status === 'success' ? (
-              <div className="mt-4 min-w-0">
+              <div className="mt-4 min-w-0" data-api-docs-try-status="success">
                 <div className="mp-status-success inline-flex rounded-full px-3 py-1 font-mono text-[12px] font-semibold">
-                  {testState.title}
+                  GET /api/v1/bootstrap 200 OK
                 </div>
                 <pre className="md-container mt-3 max-w-full overflow-x-auto rounded-[16px] p-4 font-mono text-[12px] leading-relaxed md-text">
                   {testState.body}
@@ -432,35 +499,40 @@ export default function ApiDocsOverlay() {
             {testState.status === 'error' ? (
               <div
                 role="alert"
+                data-api-docs-try-status="error"
                 className="mp-status-error mt-4 flex flex-col gap-1 rounded-[12px] px-3.5 py-3 text-[12px] font-medium"
               >
-                <span className="font-mono">{testState.title}</span>
-                <span className="break-words">{testState.error}</span>
+                <span className="font-mono">
+                  {testState.error instanceof ApiError
+                    ? `HTTP ${testState.error.status} ${testState.error.code}`
+                    : copy.tryIt.errorTitle}
+                </span>
+                <span className="break-words">{formatError(locale, testState.error)}</span>
               </div>
             ) : null}
           </section>
 
           <section
             id="doc-endpoints"
-            className="md-sheet mdui-shape-pill-sm min-w-0 scroll-mt-24 border md-border-subtle p-6 sm:p-7"
+            className="md-sheet mdui-shape-pill-sm min-w-0 scroll-mt-24 border-[0.5px] md-border-subtle p-6 sm:p-7"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-[20px] font-bold md-text">端点列表</h2>
-              <span className="md-container rounded-full px-3 py-1 font-mono text-[12px] font-semibold md-text">
-                {endpoints.length} 个操作
+              <h2 className="text-[20px] font-bold md-text">{copy.endpoints.title}</h2>
+              <span
+                id="api-docs-result-count"
+                aria-live="polite"
+                className="md-container rounded-full px-3 py-1 font-mono text-[12px] font-semibold md-text"
+              >
+                {yamlState.status === 'ready'
+                  ? isFiltering
+                    ? copy.endpoints.countShown(visibleCount, endpoints.length)
+                    : copy.endpoints.countTotal(endpoints.length)
+                  : '...'}
               </span>
             </div>
+
             {yamlState.status === 'loading' ? (
-              <div
-                className="mt-4 flex items-center gap-2 text-[15px] md-text-variant"
-                aria-busy="true"
-              >
-                <span
-                  className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent motion-reduce:animate-none"
-                  aria-hidden="true"
-                />
-                正在读取 /api/v1/openapi.yaml...
-              </div>
+              <LoadingLine label={copy.endpoints.loading} />
             ) : yamlState.status === 'error' ? (
               <div
                 role="alert"
@@ -468,52 +540,158 @@ export default function ApiDocsOverlay() {
               >
                 <div className="flex items-start gap-2">
                   <Icon name="alert-circle" className="mt-0.5 h-4 w-4 shrink-0" />
-                  <span className="break-words">{yamlState.error}</span>
+                  <span className="break-words">{formatError(locale, yamlState.error)}</span>
                 </div>
                 <button
                   type="button"
                   className="md-btn-tonal md-ripple h-9 rounded-[10px] px-3 text-[12px] font-semibold"
                   onClick={retryYaml}
                 >
-                  重新加载
+                  {copy.endpoints.retry}
                 </button>
               </div>
             ) : endpoints.length === 0 ? (
-              <p className="mt-4 text-[15px] md-text-variant">未能从 openapi.yaml 解析端点列表。</p>
+              <p className="mt-4 text-[15px] md-text-variant">{copy.endpoints.parseEmpty}</p>
             ) : (
-              <div className="mt-4 space-y-5">
-                {endpointGroups.map((group) => (
-                  <div key={group.tag} className="min-w-0">
-                    <h3 className="text-[15px] font-semibold md-text">{group.tag}</h3>
-                    <ul className="mt-2 space-y-2">
-                      {group.rows.map((row) => (
-                        <li
-                          key={`${row.method} ${row.path}`}
-                          className="md-container flex min-w-0 flex-col gap-2 rounded-[14px] p-3 sm:flex-row sm:items-start sm:justify-between"
-                        >
-                          <div className="flex min-w-0 flex-wrap items-center gap-2">
-                            <span
-                              className={`${
-                                METHOD_CLASS[row.method] ?? 'md-container'
-                              } shrink-0 rounded-full px-2.5 py-0.5 font-mono text-[12px] font-bold`}
-                            >
-                              {row.method}
-                            </span>
-                            <code className="min-w-0 break-all font-mono text-[15px] font-semibold md-text">
-                              /api/v1{row.path}
-                            </code>
-                          </div>
-                          {row.summary ? (
-                            <p className="min-w-0 text-[12px] leading-relaxed md-text-variant sm:max-w-[50%] sm:text-right">
-                              {row.summary}
-                            </p>
-                          ) : null}
-                        </li>
-                      ))}
-                    </ul>
+              <>
+                <div className="mt-4 flex min-w-0 flex-col gap-3">
+                  <div className="relative min-w-0">
+                    <Icon
+                      name="search"
+                      className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 md-text-variant"
+                    />
+                    <input
+                      id="api-docs-search"
+                      type="search"
+                      autoComplete="off"
+                      spellCheck={false}
+                      aria-label={copy.endpoints.searchLabel}
+                      placeholder={copy.endpoints.searchPlaceholder}
+                      value={query}
+                      onChange={(event) => setQuery(event.target.value)}
+                      className="md-container-high md-text h-10 w-full min-w-0 rounded-full border-[0.5px] md-border-subtle pl-10 pr-10 text-[15px] outline-none placeholder:opacity-70"
+                    />
+                    {query ? (
+                      <button
+                        type="button"
+                        data-api-docs-clear-search
+                        aria-label={copy.endpoints.clearSearch}
+                        title={copy.endpoints.clearSearch}
+                        className="md-btn-text md-ripple absolute right-1 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center rounded-full"
+                        onClick={() => setQuery('')}
+                      >
+                        <Icon name="x" className="h-4 w-4" />
+                      </button>
+                    ) : null}
                   </div>
-                ))}
-              </div>
+                  <div
+                    className="mp-chip-strip min-w-0"
+                    role="group"
+                    aria-label={copy.endpoints.filterLabel}
+                  >
+                    <button
+                      type="button"
+                      data-api-docs-tag="all"
+                      aria-pressed={effectiveTag === 'all'}
+                      onClick={() => setActiveTag('all')}
+                      className={`shrink-0 rounded-full px-3 py-1.5 text-[12px] font-semibold ${
+                        effectiveTag === 'all' ? 'md-btn-filled' : 'md-btn-text md-container'
+                      }`}
+                    >
+                      {copy.endpoints.allTags} ({endpoints.length})
+                    </button>
+                    {tagEntries.map(([tag, count]) => (
+                      <button
+                        key={tag}
+                        type="button"
+                        data-api-docs-tag={tag}
+                        aria-pressed={effectiveTag === tag}
+                        onClick={() => setActiveTag(tag)}
+                        className={`shrink-0 rounded-full px-3 py-1.5 text-[12px] font-semibold ${
+                          effectiveTag === tag ? 'md-btn-filled' : 'md-btn-text md-container'
+                        }`}
+                      >
+                        {tagLabel(tag, locale)} ({count})
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {filteredGroups.length === 0 ? (
+                  <div
+                    data-api-docs-empty
+                    className="md-container mt-5 flex flex-col items-start gap-3 rounded-[16px] p-5"
+                  >
+                    <div className="flex items-center gap-2 text-[15px] font-semibold md-text">
+                      <Icon name="search" className="h-4 w-4" />
+                      {copy.endpoints.emptyTitle}
+                    </div>
+                    <p className="text-[12px] md-text-variant">{copy.endpoints.emptyBody}</p>
+                    <button
+                      type="button"
+                      data-api-docs-reset
+                      className="md-btn-tonal md-ripple rounded-full px-4 py-2 text-[12px] font-semibold"
+                      onClick={resetFilters}
+                    >
+                      {copy.endpoints.reset}
+                    </button>
+                  </div>
+                ) : (
+                  <div id="api-docs-endpoints-list" className="mt-5 space-y-5">
+                    {filteredGroups.map((group) => (
+                      <div key={group.tag} className="min-w-0">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <h3 className="text-[15px] font-semibold md-text">
+                            {tagLabel(group.tag, locale)}
+                          </h3>
+                          <span className="font-mono text-[12px] md-text-variant">
+                            {group.rows.length}
+                          </span>
+                        </div>
+                        <ul className="mt-2 space-y-2">
+                          {group.rows.map((row) => {
+                            const fullPath = `/api/v1${row.path}`;
+                            return (
+                              <li
+                                key={`${row.method} ${row.path}`}
+                                data-api-endpoint={`${row.method} ${row.path}`}
+                                className="md-container flex min-w-0 flex-col gap-2 rounded-[14px] p-3"
+                              >
+                                <div className="flex min-w-0 items-start gap-2">
+                                  <span
+                                    className={`${endpointMethodClass(row.method)} mt-0.5 shrink-0 rounded-full px-2.5 py-0.5 font-mono text-[12px] font-bold`}
+                                  >
+                                    {row.method}
+                                  </span>
+                                  <code className="min-w-0 flex-1 break-all font-mono text-[15px] font-semibold md-text">
+                                    {fullPath}
+                                  </code>
+                                  <button
+                                    type="button"
+                                    data-copy-path={`${row.method} ${row.path}`}
+                                    aria-label={`${copy.endpoints.copyPath}: ${fullPath}`}
+                                    title={copy.endpoints.copyPath}
+                                    className="md-btn-text md-ripple -mr-1 -mt-1 grid h-8 w-8 shrink-0 place-items-center rounded-full"
+                                    onClick={() => void copyText(fullPath, copy.toasts.pathCopied)}
+                                  >
+                                    <Icon name="copy" className="h-4 w-4" />
+                                  </button>
+                                </div>
+                                <p
+                                  data-api-endpoint-summary
+                                  className="min-w-0 break-words text-[12px] leading-relaxed md-text-variant"
+                                >
+                                  {localizeSummary(row)}
+                                </p>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </>
             )}
           </section>
 
@@ -521,81 +699,90 @@ export default function ApiDocsOverlay() {
             id="doc-pagination"
             className="mdui-block-quaternary mdui-shape-b min-w-0 scroll-mt-24 p-6 sm:p-7"
           >
-            <h2 className="text-[20px] font-bold">分页、并发与幂等</h2>
-            <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-3">
-              <div className="mdui-pill-chip min-w-0 rounded-[16px] p-4">
-                <div className="font-mono text-[12px] font-bold opacity-75">游标分页</div>
-                <p className="mt-1 text-[15px] leading-relaxed">
-                  默认 50，上限 100；读取 page.next_cursor 与
-                  page.has_more。游标签名绑定用户、范围、排序与过滤；过期返回
-                  CURSOR_EXPIRED，清空游标后重载。total 仅在准确可得时返回。
-                </p>
-              </div>
-              <div className="mdui-pill-chip min-w-0 rounded-[16px] p-4">
-                <div className="font-mono text-[12px] font-bold opacity-75">If-Match</div>
-                <p className="mt-1 text-[15px] leading-relaxed">
-                  修改请求携带 If-Match 与当前 ETag；版本冲突返回 412
-                  VERSION_CONFLICT，刷新版本后重试，禁止静默覆盖。
-                </p>
-              </div>
-              <div className="mdui-pill-chip min-w-0 rounded-[16px] p-4">
-                <div className="font-mono text-[12px] font-bold opacity-75">Idempotency-Key</div>
-                <p className="mt-1 text-[15px] leading-relaxed">
-                  关键创建请求携带 Idempotency-Key；同键异参返回 409
-                  IDEMPOTENCY_CONFLICT，建议去重窗口 24 小时。
-                </p>
-              </div>
+            <h2 className="text-[20px] font-bold">{copy.pagination.title}</h2>
+            <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {copy.pagination.cards.map((card) => (
+                <div key={card.title} className="mdui-pill-chip min-w-0 rounded-[16px] p-4">
+                  <h3 className="font-mono text-[12px] font-bold opacity-75">{card.title}</h3>
+                  <p className="mt-1.5 text-[15px] leading-relaxed">{card.body}</p>
+                </div>
+              ))}
             </div>
-            <div className="mt-4 space-y-3">
-              <pre className="mdui-pill-chip max-w-full overflow-x-auto rounded-[16px] p-4 font-mono text-[12px] leading-relaxed">
-                {`GET /api/v1/files?limit=50&cursor=<next_cursor>
-If-Match: "<etag>"
-Idempotency-Key: <client_generated_key>`}
-              </pre>
-              <pre className="mdui-pill-chip max-w-full overflow-x-auto rounded-[16px] p-4 font-mono text-[12px] leading-relaxed">
-                {`curl -i -b cookies.txt \\
-  -H 'X-CSRF-Token: <csrf_token>' \\
-  -H 'If-Match: "<etag>"' \\
-  -H 'Content-Type: application/json' \\
-  -X PATCH /api/v1/files/<id> \\
-  -d '{"display_name":"新名称"}'`}
-              </pre>
+            <pre className="mdui-pill-chip mt-4 max-w-full overflow-x-auto rounded-[16px] p-4 font-mono text-[12px] leading-relaxed">
+              {copy.pagination.snippet}
+            </pre>
+          </section>
+
+          <section
+            id="doc-examples"
+            className="md-sheet mdui-shape-pill-sm min-w-0 scroll-mt-24 border-[0.5px] md-border-subtle p-6 sm:p-7"
+          >
+            <h2 className="text-[20px] font-bold md-text">{copy.examples.title}</h2>
+            <p className="mt-2 text-[15px] leading-relaxed md-text-variant">
+              {copy.examples.description}
+            </p>
+            <div className="mt-4 space-y-4">
+              {examples.map((example) => (
+                <div
+                  key={example.id}
+                  data-example={example.id}
+                  className="md-container min-w-0 rounded-[16px] p-4"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <h3 className="text-[15px] font-semibold md-text">{example.title}</h3>
+                      <p className="mt-1 text-[12px] leading-relaxed md-text-variant">
+                        {example.description}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      data-copy-example={example.id}
+                      className="md-btn-tonal md-ripple inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-[12px] font-semibold"
+                      onClick={() => copyExample(example.id, example.code)}
+                      aria-label={`${copy.common.copy}: ${example.title}`}
+                    >
+                      <Icon
+                        name={copiedExample === example.id ? 'check' : 'copy'}
+                        className="h-4 w-4"
+                      />
+                      <span aria-live="polite">
+                        {copiedExample === example.id ? copy.examples.copied : copy.common.copy}
+                      </span>
+                    </button>
+                  </div>
+                  <pre className="md-container-high mt-3 max-w-full overflow-x-auto rounded-[12px] p-3.5 font-mono text-[12px] leading-relaxed md-text">
+                    {example.code}
+                  </pre>
+                </div>
+              ))}
             </div>
           </section>
 
           <section
             id="doc-errors"
-            className="md-sheet mdui-shape-pill-sm min-w-0 scroll-mt-24 border md-border-subtle p-6 sm:p-7"
+            className="md-sheet mdui-shape-pill-sm min-w-0 scroll-mt-24 border-[0.5px] md-border-subtle p-6 sm:p-7"
           >
-            <h2 className="text-[20px] font-bold md-text">统一错误字典</h2>
-            <p className="mt-2 text-[15px] md-text-variant">
-              响应包含顶层 request_id 与 error.code、message、params、field_errors、retryable 和可选
-              retry_after_seconds。
+            <h2 className="text-[20px] font-bold md-text">{copy.errors.title}</h2>
+            <p className="mt-2 text-[15px] leading-relaxed md-text-variant">
+              {copy.errors.description}
             </p>
             <pre className="md-container mt-4 max-w-full overflow-x-auto rounded-[16px] p-4 font-mono text-[12px] leading-relaxed md-text">
-              {`{
-  "request_id": "req_...",
-  "error": {
-    "code": "RATE_LIMITED",
-    "message": "请求过于频繁",
-    "params": {},
-    "field_errors": {},
-    "retryable": true,
-    "retry_after_seconds": 30
-  }
-}`}
+              {copy.errors.sample}
             </pre>
             <div className="mt-4 max-w-full overflow-x-auto">
               <table className="w-full min-w-[560px] border-collapse text-left text-[15px]">
                 <thead>
                   <tr className="mp-hairline-b text-[12px] md-text-variant">
-                    <th className="px-3 py-2 font-semibold">HTTP</th>
-                    <th className="px-3 py-2 font-semibold">业务码</th>
-                    <th className="px-3 py-2 font-semibold">展示与恢复</th>
+                    {copy.errors.columns.map((column) => (
+                      <th key={column} className="px-3 py-2 font-semibold">
+                        {column}
+                      </th>
+                    ))}
                   </tr>
                 </thead>
                 <tbody>
-                  {ERROR_DICTIONARY.map((item) => (
+                  {copy.errors.rows.map((item) => (
                     <tr key={item.code} className="mp-hairline-b align-top">
                       <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[12px] md-text-variant">
                         {item.status}
@@ -603,7 +790,7 @@ Idempotency-Key: <client_generated_key>`}
                       <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[12px] font-semibold md-text">
                         {item.code}
                       </td>
-                      <td className="px-3 py-2.5 md-text-variant">{item.handling}</td>
+                      <td className="px-3 py-2.5 text-[15px] md-text-variant">{item.handling}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -613,44 +800,58 @@ Idempotency-Key: <client_generated_key>`}
 
           <section
             id="doc-openapi"
-            className="md-sheet mdui-shape-pill-sm min-w-0 scroll-mt-24 border md-border-subtle p-6 sm:p-7"
+            className="md-sheet mdui-shape-pill-sm min-w-0 scroll-mt-24 border-[0.5px] md-border-subtle p-6 sm:p-7"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-[20px] font-bold md-text">OpenAPI 规范</h2>
+              <h2 className="text-[20px] font-bold md-text">{copy.openapi.title}</h2>
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
+                  id="api-docs-toggle-raw"
+                  aria-expanded={showRawYaml}
+                  aria-controls="api-docs-raw-yaml"
                   className="md-btn-tonal md-ripple rounded-full px-4 py-1.5 text-[12px] font-semibold disabled:cursor-not-allowed disabled:opacity-60"
                   onClick={() => setShowRawYaml((value) => !value)}
                   disabled={yamlState.status !== 'ready'}
                 >
-                  {showRawYaml ? '收起原始 YAML' : '查看原始 YAML'}
+                  {showRawYaml ? copy.openapi.hideRaw : copy.openapi.showRaw}
                 </button>
                 <button
                   type="button"
+                  id="api-docs-copy-yaml"
                   className="md-btn-text rounded-full px-3 py-1.5 text-[12px] font-semibold disabled:cursor-not-allowed disabled:opacity-60"
                   disabled={yamlState.status !== 'ready'}
-                  onClick={() => copyText(yamlState.text, '已复制 openapi.yaml')}
+                  onClick={() => void copyText(yamlState.text, copy.toasts.yamlCopied)}
                 >
-                  复制 YAML
+                  {copy.openapi.copyYaml}
                 </button>
+                <a
+                  id="api-docs-open-yaml"
+                  href={specHref}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="md-btn-tonal md-ripple inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-[12px] font-semibold"
+                >
+                  <Icon name="external-link" className="h-3.5 w-3.5" />
+                  {copy.openapi.openFile}
+                </a>
               </div>
             </div>
             <p className="mt-2 text-[15px] md-text-variant">
-              来源：/api/v1/openapi.yaml
-              {yamlState.status === 'ready' ? `，已加载 ${yamlLineCount} 行` : ''}
+              {copy.openapi.source}
+              <a
+                id="api-docs-source-link"
+                href={specHref}
+                target="_blank"
+                rel="noreferrer"
+                className="font-mono text-[12px] font-semibold underline underline-offset-2 hover:opacity-80"
+              >
+                {copy.openapi.sourceLink}
+              </a>
+              {yamlState.status === 'ready' ? copy.openapi.loadedLines(yamlLineCount) : ''}
             </p>
             {yamlState.status === 'loading' ? (
-              <div
-                className="mt-4 flex items-center gap-2 text-[15px] md-text-variant"
-                aria-busy="true"
-              >
-                <span
-                  className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent motion-reduce:animate-none"
-                  aria-hidden="true"
-                />
-                正在加载 OpenAPI 规范...
-              </div>
+              <LoadingLine id="api-docs-yaml-loading" label={copy.openapi.loading} />
             ) : yamlState.status === 'error' ? (
               <div
                 role="alert"
@@ -658,18 +859,21 @@ Idempotency-Key: <client_generated_key>`}
               >
                 <div className="flex items-start gap-2">
                   <Icon name="alert-circle" className="mt-0.5 h-4 w-4 shrink-0" />
-                  <span className="break-words">{yamlState.error}</span>
+                  <span className="break-words">{formatError(locale, yamlState.error)}</span>
                 </div>
                 <button
                   type="button"
                   className="md-btn-tonal md-ripple h-9 rounded-[10px] px-3 text-[12px] font-semibold"
                   onClick={retryYaml}
                 >
-                  重新加载
+                  {copy.openapi.retry}
                 </button>
               </div>
             ) : showRawYaml ? (
-              <pre className="md-container mt-4 max-h-[420px] max-w-full overflow-x-auto overflow-y-auto rounded-[16px] p-4 font-mono text-[12px] leading-relaxed md-text">
+              <pre
+                id="api-docs-raw-yaml"
+                className="md-container mt-4 max-h-[420px] max-w-full overflow-x-auto overflow-y-auto rounded-[16px] p-4 font-mono text-[12px] leading-relaxed md-text"
+              >
                 {yamlState.text}
               </pre>
             ) : null}
@@ -679,14 +883,14 @@ Idempotency-Key: <client_generated_key>`}
 
       <footer className="mx-auto w-full max-w-7xl px-4 pb-8 sm:px-6 lg:px-8">
         <div className="md-container flex flex-col items-start justify-between gap-4 rounded-[28px] px-7 py-6 sm:flex-row sm:items-center">
-          <div className="text-[15px] font-semibold md-text">MeowPan API 文档</div>
+          <div className="text-[15px] font-semibold md-text">{copy.footer.title}</div>
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
               className="md-btn-text rounded-full px-4 py-2 text-[12px] font-semibold"
               onClick={() => openOverlay('home')}
             >
-              返回首页
+              {copy.footer.home}
             </button>
             {state.features.download_enabled ? (
               <button
@@ -694,7 +898,7 @@ Idempotency-Key: <client_generated_key>`}
                 className="md-btn-tonal rounded-full px-4 py-2 text-[12px] font-semibold"
                 onClick={() => openOverlay('download')}
               >
-                客户端下载
+                {copy.footer.download}
               </button>
             ) : null}
             <button
@@ -702,7 +906,7 @@ Idempotency-Key: <client_generated_key>`}
               className="md-btn-filled rounded-full px-4 py-2 text-[12px] font-semibold"
               onClick={enterWorkspace}
             >
-              进入工作台
+              {copy.footer.enter}
             </button>
           </div>
         </div>
