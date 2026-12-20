@@ -1,56 +1,26 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ArrowUpRight, RefreshCw } from 'lucide-react';
-import { ApiError, requestData } from '../lib/api';
-import {
-  channels,
-  orderURL,
-  wallet,
-  expired,
-  type Purchase,
-  type Methods,
-} from '../lib/billingPayments';
+import { requestData } from '../lib/api';
+import { orderURL, wallet, expired, type Purchase, type Methods } from '../lib/billingPayments';
 import type { Locale } from '../lib/i18n';
 import { formatError } from '../lib/i18n/errors';
-import { cycleLabels, money, useResource, when } from '../lib/resources';
+import {
+  billingMessages,
+  cycleLabel,
+  localizedBillingError,
+  paymentChannelLabel,
+  pointsLabel,
+  productName,
+} from '../lib/i18n/billing';
+import { money, useResource, when } from '../lib/resources';
 import { useApp } from '../lib/store';
 import { Popup, Notice, Readout, CopyButton } from '../components/ui/Common';
 import { paymentQr } from './paymentQr';
 
-const englishChannels: Record<string, string> = {
-  points: 'Points',
-  wechat: 'WeChat Pay',
-  alipay: 'Alipay',
-  stripe: 'Stripe',
-  custom: 'Online payment',
-  manual: 'Offline payment',
-};
-const englishCycles = { monthly: 'Monthly', yearly: 'Yearly', once: 'One-time' };
-const englishPoints = (count: number | string) =>
-  `${count} ${Number(count) === 1 ? 'point' : 'points'}`;
-const englishErrors: Record<string, string> = {
-  未获取订单: 'Could not retrieve the order.',
-  '订单已关闭，请刷新': 'Order closed. Refresh to continue.',
-  支付服务已关闭: 'Payments are disabled.',
-  支付方式未启用: 'This payment method is unavailable.',
-  请选择其他支付方式: 'Choose another payment method.',
-  '超出 Stripe 单笔限额': 'This amount exceeds the Stripe payment limit.',
-  可用积分不足: 'Insufficient points.',
-  请先输入提取码: 'Enter the access code first.',
-  请允许浏览器保存购买凭据后刷新: 'Allow cookies for this site and refresh to save your receipt.',
-  该分享无需购买: 'This share no longer requires payment.',
-  '分享价格已更新，请刷新': 'The price changed. Refresh to see the new amount.',
-  '原订单正在收款，请等待确认': 'The original payment is awaiting confirmation.',
-  请从原分享链接继续支付: 'Continue payment from the original share link.',
-  请检查订单状态和支付方式: 'Check the order status and payment method.',
-  '付款链接已过期，请重新下单': 'Payment link expired. Place a new order.',
-  请重新下单以使用微信支付: 'Place a new order to use WeChat Pay.',
-};
-
 function checkoutError(locale: Locale, error: unknown) {
   if (locale === 'en-US' && error instanceof Error) {
-    if (error instanceof ApiError && error.code === 'PAYMENT_UNAVAILABLE')
-      return 'Payment not confirmed. Check the order or try again.';
-    if (englishErrors[error.message]) return englishErrors[error.message];
+    const translated = localizedBillingError(locale, error);
+    if (translated) return translated;
   }
   return formatError(locale, error);
 }
@@ -74,7 +44,18 @@ export function useCheckoutResource<T>(load: () => Promise<T>) {
   };
 }
 
-function PayLink({ order, channel, en }: { order: Purchase; channel: string; en: boolean }) {
+function PayLink({
+  order,
+  channel,
+  en,
+  locale,
+}: {
+  order: Purchase;
+  channel: string;
+  en: boolean;
+  locale: Locale;
+}) {
+  const t = billingMessages[locale];
   const link = order.checkout_url;
   const native = ['wechat', 'alipay'].includes(order.payment_method);
   const path = useMemo(() => {
@@ -93,13 +74,13 @@ function PayLink({ order, channel, en }: { order: Purchase; channel: string; en:
           className="h-auto max-w-full"
           viewBox="-4 -4 61 61"
           role="img"
-          aria-label={en ? `${channel} payment QR code` : channel + '付款码'}
+          aria-label={t.qrLabel(channel)}
           shapeRendering="crispEdges"
         >
           <rect x="-4" y="-4" width="61" height="61" fill="white" />
           <path fill="black" d={path} />
         </svg>
-        <span>{en ? `Scan with ${channel}` : `请用${channel}扫码`}</span>
+        <span>{t.scanWith(channel)}</span>
       </div>
     );
   return (
@@ -109,11 +90,7 @@ function PayLink({ order, channel, en }: { order: Purchase; channel: string; en:
       target="_blank"
       rel="noopener noreferrer"
     >
-      {en
-        ? order.payment_method === 'custom'
-          ? 'Open payment page'
-          : `Open ${channel}`
-        : `打开${channel}`}
+      {en && order.payment_method === 'custom' ? t.openPaymentPage : t.openChannel(channel)}
       <ArrowUpRight size={16} className="shrink-0" />
     </a>
   );
@@ -139,15 +116,15 @@ export function PaymentPanel({
 }: PaymentProps) {
   const { locale } = useApp().state;
   const en = locale === 'en-US';
-  const names = en ? englishChannels : channels;
+  const t = billingMessages[locale];
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>();
   const [current, setCurrent] = useState<Purchase>();
   const [note, setNote] = useState<'expired' | 'offline' | 'pending'>();
   const notes = {
-    expired: en ? 'Payment link expired.' : '付款链接已过期',
-    offline: en ? 'Could not check payment. Refresh manually.' : '暂时无法查询，请手动刷新',
-    pending: en ? 'Payment not yet confirmed.' : '尚未收到付款确认',
+    expired: t.linkExpired,
+    offline: t.refreshManually,
+    pending: t.notConfirmed,
   };
   const o = current ?? order;
   const method = o?.payment_method;
@@ -178,7 +155,7 @@ export function PaymentPanel({
   const choices = methods.channels.filter(
     (m) => (m !== 'points' || o?.type !== 'points') && (!waiting || method === m),
   );
-  const price = useMemo(() => money(amount), [amount]);
+  const price = useMemo(() => money(amount, locale), [amount, locale]);
   async function submit(m?: string) {
     if (busy) return;
     setBusy(true);
@@ -210,29 +187,30 @@ export function PaymentPanel({
         <div className="grid grid-cols-1 gap-2" aria-live="polite">
           {method === 'manual' ? (
             <>
-              <strong>{en ? 'Awaiting admin confirmation' : '等待管理员确认到账'}</strong>
-              <span>
-                {en
-                  ? 'Send this order number to the site administrator.'
-                  : '请向站点管理员提供订单号'}
-              </span>
+              <strong>{t.awaitingAdmin}</strong>
+              <span>{t.provideOrderNo}</span>
               <div className="mp-copy">
                 <code className="break-all text-balance !px-2 !text-[12px] tracking-tight">
                   {o.order_no}
                 </code>
-                <CopyButton text={o.order_no} />
+                <CopyButton text={o.order_no} label={t.copyOrderNo} />
               </div>
             </>
           ) : (
             <>
-              <PayLink order={o} channel={names[method]} en={en} />
+              <PayLink
+                order={o}
+                channel={paymentChannelLabel(locale, method)}
+                en={en}
+                locale={locale}
+              />
               <small>
-                {en ? `Awaiting ${names[method]} confirmation` : `等待${names[method]}确认`}
+                {t.awaitingChannel(paymentChannelLabel(locale, method))}
                 {o.checkout_until && (
                   <time dateTime={o.checkout_until} className={en ? 'block' : undefined}>
                     {en
-                      ? 'Pay by ' + new Date(o.checkout_until).toLocaleString(locale)
-                      : ' / ' + when(o.checkout_until) + ' 前支付'}
+                      ? t.payBy(when(o.checkout_until, locale))
+                      : ' / ' + t.payBy(when(o.checkout_until, locale))}
                   </time>
                 )}
               </small>
@@ -244,19 +222,15 @@ export function PaymentPanel({
         <div className="grid grid-cols-1 gap-2">
           {choices.map((m) => {
             const insufficient = m === 'points' && (methods.available ?? 0) < amount;
-            let label = names[m];
+            let label = paymentChannelLabel(locale, m);
             let detail = price;
             if (m === 'points') {
-              label = en ? `Use ${englishPoints(amount)}` : `使用 ${amount} 积分`;
+              label = t.usePoints(pointsLabel(locale, amount));
               detail = insufficient
-                ? en
-                  ? 'Insufficient points'
-                  : '可用积分不足'
-                : en
-                  ? `Balance: ${methods.available}`
-                  : `余额 ${methods.available}`;
+                ? t.insufficientPoints
+                : t.pointsBalance((methods.available ?? 0).toLocaleString(locale));
             } else if (waiting) {
-              label = en ? `Continue with ${names[m]}` : '继续使用' + names[m];
+              label = t.continueWith(paymentChannelLabel(locale, m));
             }
             return (
               <button
@@ -271,9 +245,7 @@ export function PaymentPanel({
               </button>
             );
           })}
-          {!choices.length && (
-            <p>{en ? 'This payment method is unavailable.' : '该支付渠道已停用'}</p>
-          )}
+          {!choices.length && <p>{t.noMethods}</p>}
         </div>
       )}
       {error != null && <Notice error={checkoutError(locale, error)} />}
@@ -286,7 +258,7 @@ export function PaymentPanel({
           onClick={() => void submit()}
         >
           <RefreshCw size={16} />
-          {en ? 'Refresh payment status' : '刷新支付状态'}
+          {t.refreshStatus}
         </button>
       )}
     </div>
@@ -295,20 +267,24 @@ export function PaymentPanel({
 
 export default function CheckoutDialog({ order, done }: { order: Purchase; done: () => void }) {
   const { state, closeModal, refreshBootstrap, refreshUser, toast } = useApp();
-  const en = state.locale === 'en-US';
+  const locale = state.locale;
+  const t = billingMessages[locale];
   const source = useCheckoutResource(wallet);
   const path = orderURL(order.id);
+  const name = productName(locale, {
+    type: order.type,
+    product_id: order.product_id,
+    product_name: order.product_name,
+  });
   return (
-    <Popup title={en ? 'Checkout' : '订单支付'}>
+    <Popup title={t.checkoutTitle}>
       <div className="mp-panel">
         <div className="mp-split">
-          <h2>
-            {en && order.type === 'points' ? englishPoints(order.product_id) : order.product_name}
-          </h2>
-          <strong className="tabular-nums">{money(order.amount_cents)}</strong>
+          <h2>{name}</h2>
+          <strong className="tabular-nums">{money(order.amount_cents, locale)}</strong>
         </div>
         <small>
-          {(en ? englishCycles : cycleLabels)[order.cycle]} / {order.order_no}
+          {cycleLabel(locale, order.cycle)} / {order.order_no}
         </small>
       </div>
       <Readout source={source}>
@@ -330,10 +306,7 @@ export default function CheckoutDialog({ order, done }: { order: Purchase; done:
               closeModal();
               done();
               void Promise.all([refreshBootstrap(), refreshUser()]);
-              toast(
-                document.documentElement.lang === 'en-US' ? 'Payment successful' : '支付成功',
-                'success',
-              );
+              toast(t.paymentSuccess, 'success');
             }}
           />
         )}

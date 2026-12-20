@@ -1,8 +1,33 @@
+.ov-page {
+  display: contents;
+}
+
+.ov-refresh-meta {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.ov-refreshing {
+  color: var(--md-primary);
+  font-weight: 500;
+}
+
+.ov-slow-retry {
+  display: flex;
+  justify-content: center;
+  margin-top: -8px;
+}
+
 .adm-worklist {
   display: grid;
   grid-template-columns: 1fr 1fr 1.5fr;
   padding: 6px;
 }
+
 .adm-worklist button {
   display: flex;
   align-items: center;
@@ -13,14 +38,18 @@
   font-size: 14px;
   font-weight: 550;
   border-radius: var(--md-radius-inner);
+  transition: background-color 200ms ease-out;
 }
+
 .adm-worklist button:hover {
   background: var(--md-surface-container);
 }
+
 .adm-worklist button > svg {
   flex-shrink: 0;
   color: var(--md-on-surface-variant);
 }
+
 .adm-worklist button > strong {
   margin-left: auto;
   min-width: 24px;
@@ -29,30 +58,313 @@
   font-size: 14px;
   font-variant-numeric: tabular-nums;
 }
+
 .adm-worklist strong[data-pending='true'] {
   background: var(--rx-amber-3);
   color: var(--rx-amber-11);
+  border: 0.5px solid var(--rx-amber-6);
   padding-inline: 6px;
 }
-.adm-worklist button:last-child .ml-auto {
-  color: var(--md-on-surface-variant);
+
+.ov-worklist-meta {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 12px;
   font-weight: 400;
+  text-align: right;
 }
+
+.ov-card-head {
+  gap: 8px;
+}
+
+.ov-page [data-alert='warn'],
+.adm-metrics [data-alert='warn'] {
+  color: var(--rx-amber-11);
+}
+
+.ov-page [data-alert='error'],
+.adm-metrics [data-alert='error'] {
+  color: var(--rx-red-11);
+}
+
+.ov-cap-summary {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border-radius: var(--md-radius-inner);
+  background: var(--md-surface-container-low);
+}
+
+.ov-cap-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+.ov-cap-pct {
+  font-size: 24px;
+  line-height: 1.25;
+  font-weight: 650;
+  letter-spacing: -0.025em;
+  color: var(--md-on-surface);
+}
+
+.ov-cap-ratio {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.ov-cap-bar {
+  position: relative;
+  display: flex;
+  height: 8px;
+  overflow: hidden;
+  border-radius: var(--md-radius-ctrl-sm);
+  background: var(--md-surface-container-high);
+}
+
+.ov-cap-used {
+  height: 100%;
+  background: var(--rx-green-9);
+}
+
+.ov-cap-bar[data-watermark='warning'] .ov-cap-used {
+  background: var(--rx-amber-9);
+}
+
+.ov-cap-bar[data-watermark='critical'] .ov-cap-used {
+  background: var(--rx-red-9);
+}
+
+.ov-cap-reserved {
+  height: 100%;
+  background: var(--rx-blue-9);
+}
+
+.ov-cap-mark {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 0.5px;
+  background: color-mix(in srgb, var(--md-on-surface) 38%, transparent);
+  pointer-events: none;
+}
+
+.ov-cap-breakdown {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px 12px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.ov-cap-breakdown strong {
+  color: var(--md-on-surface);
+  font-weight: 600;
+}
+
+.ov-probe-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding: 14px;
+  border-radius: var(--md-radius-inner);
+  background: var(--md-surface-container-low);
+}
+
+.ov-probe-stats > div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.ov-probe-stats strong {
+  font-size: 16px;
+  color: var(--md-on-surface);
+  font-weight: 600;
+}
+
+.ov-list {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ov-list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--muted);
+}
+
+.ov-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  text-align: left;
+  border-radius: var(--md-radius-inner);
+  border: var(--rule);
+  background: var(--md-surface-container-low);
+  color: var(--md-on-surface);
+  transition: background-color 200ms ease-out;
+}
+
+.ov-item:hover {
+  background: var(--md-surface-container);
+}
+
+.ov-item-main {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.ov-item-main strong {
+  font-size: 14px;
+  font-weight: 550;
+}
+
+.ov-item-end {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  color: var(--muted);
+}
+
+.ov-list .mp-pagination {
+  padding: 6px 0 0;
+  font-size: 12px;
+}
+
+.ov-empty-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px 12px;
+  border-radius: var(--md-radius-inner);
+  background: var(--md-surface-container-low);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.ov-empty-row .adm-link {
+  min-height: 32px;
+  font-size: 12px;
+}
+
+.ov-metric-row {
+  font-size: 14px;
+}
+
+.ov-metric-row > svg {
+  flex: none;
+  color: var(--muted);
+}
+
+.ov-metric-row > strong {
+  text-align: right;
+}
+
+.ov-page .adm-error {
+  animation: none;
+}
+
 @media (max-width: 1100px) {
   .adm-worklist {
     grid-template-columns: 1fr 1fr;
   }
+
   .adm-worklist button:last-child {
-    grid-column: 1/-1;
+    grid-column: 1 / -1;
   }
 }
+
+@media (max-width: 820px) {
+  .adm-actions.ov-actions {
+    justify-content: space-between;
+    width: 100%;
+  }
+}
+
 @media (max-width: 590px) {
   .adm-worklist {
     grid-template-columns: 1fr;
   }
+
   .adm-worklist button {
+    min-height: 44px;
     padding-inline: 10px;
-    gap: 6px;
-    font-size: 13px;
+    gap: 8px;
+    font-size: 14px;
+  }
+
+  .adm-worklist button:last-child {
+    flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 480px) {
+  .ov-page .adm-stat > strong,
+  .ov-cap-pct {
+    font-size: 20px;
+  }
+
+  .adm-box .adm-metrics,
+  .ov-probe-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .adm-box .adm-metrics > :last-child,
+  .ov-probe-stats > :last-child {
+    grid-column: 1 / -1;
+  }
+
+  .ov-item {
+    padding: 10px;
+    gap: 8px;
+  }
+}
+
+@media (max-width: 420px) {
+  .ov-page .adm-jobs {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 14px;
+  }
+
+  .ov-page .adm-ring {
+    width: 112px;
+    margin-inline: auto;
+  }
+
+  .ov-page .adm-legend {
+    grid-template-columns: 1fr 1fr;
+    gap: 10px 14px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .adm-worklist button,
+  .ov-item {
+    transition: none;
   }
 }

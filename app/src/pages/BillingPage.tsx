@@ -5,38 +5,77 @@ import {
   wallet,
   createPurchase,
   expired,
-  channels,
   type Purchase,
   type Wallet,
 } from '../lib/billingPayments';
-
+import type { Locale } from '../lib/i18n';
+import { formatError } from '../lib/i18n/errors';
 import {
-  bytes,
-  cycleLabels,
-  money,
-  orderLabels,
-  useResource,
-  useAction,
-  value,
-  when,
-} from '../lib/resources';
+  billingErrorText,
+  billingMessages,
+  cycleLabel,
+  localizedBillingError,
+  orderStatusLabel,
+  paymentChannelLabel,
+  pointsReasonLabel,
+  productName,
+} from '../lib/i18n/billing';
+import { bytes, money, useResource, useAction, value, when } from '../lib/resources';
 import { useApp } from '../lib/store';
-import { Tabs, Readout, Notice, Confirm } from '../components/ui/Common';
+import { Tabs, Readout, Notice, Popup } from '../components/ui/Common';
 import Pagination, { usePagination } from '../components/ui/Pagination';
 import { Membership } from '../features/Membership';
 import CheckoutDialog from '../features/CheckoutDialog';
+
 const loadWallet = () => wallet({ page: 1 });
-const reasons: Record<string, string> = {
-  topup: '积分充值',
-  redeem: '兑换码',
-  purchase: '订单消费',
-  refund: '订单退款',
-  share: '分享收益',
-  share_refund: '分享退款',
-  topup_refund: '充值退款',
-};
+
+function actionError(locale: Locale, error: unknown) {
+  if (locale === 'en-US' && error instanceof Error) {
+    const translated = localizedBillingError(locale, error);
+    if (translated) return translated;
+  }
+  return formatError(locale, error);
+}
+
+function CancelOrderDialog({ order, done }: { order: Purchase; done: () => void }) {
+  const { state, closeModal } = useApp();
+  const locale = state.locale;
+  const t = billingMessages[locale];
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function cancel() {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      await api.billing.cancel(order.id);
+      done();
+      closeModal();
+    } catch (e) {
+      setError(actionError(locale, e));
+      setBusy(false);
+    }
+  }
+  return (
+    <Popup title={t.cancelOrder}>
+      <p>{t.cancelOrderDetail(productName(locale, order))}</p>
+      <Notice error={error} />
+      <div className="mp-end">
+        <button type="button" className="mp-text" onClick={closeModal}>
+          {t.keepOrder}
+        </button>
+        <button type="button" className="mp-danger" disabled={busy} onClick={() => void cancel()}>
+          {t.confirmCancel}
+        </button>
+      </div>
+    </Popup>
+  );
+}
+
 export default function BillingPage() {
-  const { openModal, refreshBootstrap, refreshUser } = useApp();
+  const { state, openModal, refreshBootstrap, refreshUser } = useApp();
+  const locale = state.locale;
+  const t = billingMessages[locale];
   const points = useResource(loadWallet);
   const [recharge, topup] = useState('1000');
   const catalog = useResource(api.billing.catalog),
@@ -76,18 +115,20 @@ export default function BillingPage() {
                   {(w) => (
                     <>
                       <div className="mp-split">
-                        <h2>可用积分 {w.available.toLocaleString()}</h2>
-                        {w.frozen > 0 && <small>冻结 {w.frozen.toLocaleString()}</small>}
+                        <h2>{t.availablePoints(w.available.toLocaleString(locale))}</h2>
+                        {w.frozen > 0 && (
+                          <small>{t.frozenPoints(w.frozen.toLocaleString(locale))}</small>
+                        )}
                       </div>
                       <form
-                        className="flex gap-2"
+                        className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_auto]"
                         onSubmit={(e) => {
                           e.preventDefault();
                           buy('points', String(Number(recharge)));
                         }}
                       >
                         <input
-                          aria-label="充值积分"
+                          aria-label={t.pointsInputAria}
                           className="mp-input"
                           type="number"
                           required
@@ -96,11 +137,13 @@ export default function BillingPage() {
                           value={recharge}
                           onChange={(e) => topup(e.target.value)}
                         />
-                        <button className="mp-tonal" disabled={a.busy}>
-                          充值 {Number(recharge) > 0 && money(Number(recharge))}
+                        <button className="mp-tonal w-full sm:w-auto" disabled={a.busy}>
+                          {t.topUp(
+                            Number(recharge) > 0 ? money(Number(recharge), locale) : undefined,
+                          )}
                         </button>
                       </form>
-                      <small>100 积分抵 1 元 / 分享收益 {w.share_bps / 100}%</small>
+                      <small>{t.pointsHint(money(100, locale), w.share_bps / 100)}</small>
                     </>
                   )}
                 </Readout>
@@ -118,38 +161,38 @@ export default function BillingPage() {
                       form.reset();
                       await Promise.all([refreshBootstrap(), refreshUser()]);
                     },
-                    '兑换成功，权益已生效',
+                    t.redeemSuccess,
                     reload,
                   );
                 }}
               >
                 <h2 className="mp-row">
                   <Ticket size={19} />
-                  兑换码激活
+                  {t.redeemTitle}
                 </h2>
-                <div className="flex gap-2">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_auto]">
                   <input
                     className="mp-input"
-                    aria-label="兑换码"
+                    aria-label={t.redeemAria}
                     required
                     autoComplete="off"
                     name="code"
-                    placeholder="输入兑换码"
+                    placeholder={t.redeemPlaceholder}
                   />
-                  <button className="mp-tonal" disabled={redeem.busy}>
-                    立即激活
+                  <button className="mp-tonal w-full sm:w-auto" disabled={redeem.busy}>
+                    {t.redeemAction}
                   </button>
                 </div>
-                <Notice error={redeem.error} />
+                <Notice error={billingErrorText(locale, redeem.error)} />
               </form>
             </div>
-            <Notice error={a.error} />
+            <Notice error={billingErrorText(locale, a.error)} />
             {c.plans.some((p) => p.monthly_price_cents || p.yearly_price_cents) && (
               <>
                 <div className="mp-split mt-2">
-                  <h2>会员套餐</h2>
+                  <h2>{t.plansTitle}</h2>
                   <Tabs
-                    items={{ monthly: '月付', yearly: '年付' }}
+                    items={{ monthly: t.monthly, yearly: t.yearly }}
                     current={cycle}
                     onChange={select}
                   />
@@ -163,6 +206,7 @@ export default function BillingPage() {
                       const cents =
                         cycle === 'monthly' ? p.monthly_price_cents : p.yearly_price_cents;
                       const current = p.id === c.membership.plan_id;
+                      const quotaText = bytes(p.quota_bytes, locale);
                       return (
                         <section
                           key={p.id}
@@ -172,24 +216,34 @@ export default function BillingPage() {
                           }
                         >
                           <div className="mp-split">
-                            <h2>{p.name}</h2>
-                            {current && <span className="mp-status-info mp-pill">当前套餐</span>}
+                            <h2>
+                              {productName(locale, {
+                                type: 'plan',
+                                product_id: p.id,
+                                product_name: p.name,
+                              })}
+                            </h2>
+                            {current && (
+                              <span className="mp-status-info mp-pill">{t.currentPlanBadge}</span>
+                            )}
                           </div>
                           <strong className="text-base">
                             {cents === 0
                               ? p.id === 'plan-free'
-                                ? '免费'
-                                : '暂未定价'
-                              : money(cents)}
-                            {cents > 0 && <small> / {cycle === 'monthly' ? '月' : '年'}</small>}
+                                ? t.freePrice
+                                : t.unpriced
+                              : money(cents, locale)}
+                            {cents > 0 && (
+                              <small>{cycle === 'monthly' ? t.perMonth : t.perYear}</small>
+                            )}
                           </strong>
                           <div className="mp-row">
                             <HardDrive size={16} />
-                            {bytes(p.quota_bytes)} 存储空间
+                            {t.storageSpace(quotaText)}
                           </div>
                           <ul className="space-y-2 mb-2">
                             {p.benefits
-                              ?.filter((b) => b.trim() !== bytes(p.quota_bytes))
+                              ?.filter((b) => b.trim() !== quotaText)
                               .map((b, i) => (
                                 <li className="flex gap-2" key={i}>
                                   <Check
@@ -201,19 +255,20 @@ export default function BillingPage() {
                               ))}
                           </ul>
                           <button
+                            type="button"
                             disabled={a.busy || cents === 0 || p.id === 'plan-free'}
                             className={current ? 'mp-tonal mt-auto' : 'mp-button mt-auto'}
                             onClick={() => buy('plan', p.id)}
                           >
                             {cents === 0
                               ? current
-                                ? '使用中'
+                                ? t.inUse
                                 : p.id === 'plan-free'
-                                  ? '基础套餐'
-                                  : '暂未开放'
+                                  ? t.basePlan
+                                  : t.unavailable
                               : current
-                                ? '续订'
-                                : '立即订阅'}
+                                ? t.renew
+                                : t.subscribe}
                           </button>
                         </section>
                       );
@@ -223,23 +278,36 @@ export default function BillingPage() {
             )}
             {c.packs.some((p) => p.price_cents > 0) && (
               <>
-                <h2 className="mt-2">容量扩容包</h2>
+                <h2 className="mt-2">{t.packsTitle}</h2>
                 <div className="mp-grid">
                   {c.packs
                     .filter((p) => p.price_cents > 0)
                     .map((p) => (
                       <section key={p.id} className="mp-panel">
                         <div className="mp-split">
-                          <h3>{p.name}</h3>
-                          <small>{p.duration_days ? p.duration_days + ' 天' : '永久'}</small>
+                          <h3>
+                            {productName(locale, {
+                              type: 'pack',
+                              product_id: p.id,
+                              product_name: p.name,
+                            })}
+                          </h3>
+                          <small>
+                            {p.duration_days
+                              ? t.durationDays(p.duration_days.toLocaleString(locale))
+                              : t.permanent}
+                          </small>
                         </div>
-                        <strong className="text-base">+ {bytes(p.quota_bytes)}</strong>
+                        <strong className="text-base">+ {bytes(p.quota_bytes, locale)}</strong>
                         <button
+                          type="button"
                           className="mp-tonal"
                           disabled={a.busy || p.price_cents === 0}
                           onClick={() => buy('pack', p.id)}
                         >
-                          {p.price_cents === 0 ? '待定价' : '购买 ' + money(p.price_cents)}
+                          {p.price_cents === 0
+                            ? t.pricePending
+                            : t.buy(money(p.price_cents, locale))}
                         </button>
                       </section>
                     ))}
@@ -252,29 +320,31 @@ export default function BillingPage() {
       <section className="mp-panel">
         <div className="mp-split">
           <h2 ref={ordersTitle} className="scroll-mt-4">
-            我的订单
+            {t.ordersTitle}
           </h2>
-          <button className="mp-text" onClick={reload}>
-            刷新
+          <button type="button" className="mp-text" onClick={reload}>
+            {t.refresh}
           </button>
         </div>
         <Readout source={orders}>
           {(list) =>
             list.length ? (
               orderPage.items.map((o) => (
-                <div key={o.id} className="mp-line mp-split">
+                <div key={o.id} className="mp-line mp-split !items-start">
                   <div>
                     <h3>
-                      {o.product_name} / {cycleLabels[o.cycle]}
+                      {productName(locale, o)} / {cycleLabel(locale, o.cycle)}
                     </h3>
                     <small>
-                      {o.order_no} / {when(o.created_at)}
-                      {o.payment_method && ' / ' + (channels[o.payment_method] ?? o.payment_method)}
-                      {o.expires_at && o.status === 'paid' && ' / 到期 ' + when(o.expires_at)}
+                      {o.order_no} / {when(o.created_at, locale)}
+                      {o.payment_method && ' / ' + paymentChannelLabel(locale, o.payment_method)}
+                      {o.expires_at &&
+                        o.status === 'paid' &&
+                        ' / ' + t.orderExpiresAt(when(o.expires_at, locale))}
                     </small>
                   </div>
                   <div className="mp-row">
-                    <strong>{money(o.amount_cents)}</strong>
+                    <strong>{money(o.amount_cents, locale)}</strong>
                     <span
                       className={
                         'mp-pill ' +
@@ -286,43 +356,33 @@ export default function BillingPage() {
                       }
                     >
                       {o.refund_request === 'required'
-                        ? '逾期到账，待退款'
+                        ? t.refundRequired
                         : o.refund_request
-                          ? '退款处理中'
+                          ? t.refundProcessing
                           : o.status === 'paid' && o.refunded_cents
-                            ? '已退 ' + money(o.refunded_cents)
+                            ? t.refundedAmount(money(o.refunded_cents ?? 0, locale))
                             : o.status === 'pending' && expired(o)
-                              ? '支付链接已过期'
-                              : (orderLabels[o.status] ?? o.status)}
+                              ? t.paymentLinkExpired
+                              : orderStatusLabel(locale, o.status)}
                     </span>
                     {o.status === 'pending' && (
                       <>
                         {o.type === 'share' ? (
-                          <small>请从分享链接支付</small>
+                          <small>{t.payFromShare}</small>
                         ) : (
                           !expired(o) && (
-                            <button className="mp-tonal" onClick={() => checkout(o)}>
-                              {o.payment_method === 'manual' ? '查看进度' : '继续支付'}
+                            <button type="button" className="mp-tonal" onClick={() => checkout(o)}>
+                              {o.payment_method === 'manual' ? t.viewProgress : t.continuePayment}
                             </button>
                           )
                         )}
                         {(!o.checkout_until || expired(o)) && (
                           <button
+                            type="button"
                             className="mp-text"
-                            onClick={() =>
-                              openModal(
-                                <Confirm
-                                  title="取消订单"
-                                  detail={'取消「' + o.product_name + '」的待支付订单？'}
-                                  action={async () => {
-                                    await api.billing.cancel(o.id);
-                                    orders.reload();
-                                  }}
-                                />,
-                              )
-                            }
+                            onClick={() => openModal(<CancelOrderDialog order={o} done={reload} />)}
                           >
-                            取消订单
+                            {t.cancelOrder}
                           </button>
                         )}
                       </>
@@ -331,7 +391,7 @@ export default function BillingPage() {
                 </div>
               ))
             ) : (
-              <p className="mp-empty">暂无订单</p>
+              <p className="mp-empty">{t.noOrders}</p>
             )
           }
         </Readout>
@@ -346,37 +406,52 @@ export default function BillingPage() {
           disabled={!orders.data}
         />
       </section>
-      {!!points.data?.entries.length && <PointHistory initial={points.data} />}
+      {points.data && (
+        <PointHistory
+          key={
+            points.data.entries[0]?.id ?? `page-${points.data.page ?? 1}-${points.data.total ?? 0}`
+          }
+          initial={points.data}
+        />
+      )}
     </div>
   );
 }
 
 function PointHistory({ initial }: { initial: Wallet }) {
+  const { state } = useApp();
+  const locale = state.locale;
+  const t = billingMessages[locale];
   const [history, setHistory] = useState(initial);
   const title = useRef<HTMLElement>(null);
   const action = useAction();
+  const entries = history.entries ?? [];
   return (
     <details className="mp-panel">
       <summary ref={title} className="scroll-mt-4 cursor-pointer font-semibold">
-        积分明细
+        {t.pointsHistory}
       </summary>
       <div className="mp-stack mt-4">
-        {history.entries.map((e) => (
-          <div className="mp-line mp-split" key={e.id}>
-            <div>
-              <h3>{reasons[e.reason] ?? e.reason}</h3>
-              <small>
-                {when(e.created_at)}
-                {e.release_at && ' / ' + when(e.release_at) + ' 解冻'}
-              </small>
+        {entries.length ? (
+          entries.map((e) => (
+            <div className="mp-line mp-split" key={e.id}>
+              <div>
+                <h3>{pointsReasonLabel(locale, e.reason)}</h3>
+                <small>
+                  {when(e.created_at, locale)}
+                  {e.release_at && ' / ' + t.releaseAt(when(e.release_at, locale))}
+                </small>
+              </div>
+              <strong className={e.delta > 0 ? 'text-[var(--rx-green-11)]' : ''}>
+                {e.delta > 0 ? '+' : ''}
+                {e.delta}
+              </strong>
             </div>
-            <strong className={e.delta > 0 ? 'text-[var(--rx-green-11)]' : ''}>
-              {e.delta > 0 ? '+' : ''}
-              {e.delta}
-            </strong>
-          </div>
-        ))}
-        <Notice error={action.error} />
+          ))
+        ) : (
+          <p className="mp-empty">{t.noPointsHistory}</p>
+        )}
+        <Notice error={billingErrorText(locale, action.error)} />
         <Pagination
           page={history.page ?? 1}
           pages={history.pages ?? 1}

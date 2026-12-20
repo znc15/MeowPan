@@ -2,6 +2,7 @@ import { Crown } from 'lucide-react';
 import { useApp } from '../lib/store';
 import { bytes, when } from '../lib/resources';
 import type { Catalog } from '../lib/api';
+import { billingMessages, planName } from '../lib/i18n/billing';
 
 export function SpaceMeter({
   total,
@@ -12,19 +13,25 @@ export function SpaceMeter({
   used: number;
   reserved: number;
 }) {
+  const locale = useApp().state.locale;
+  const t = billingMessages[locale];
   const pct = total > 0 ? Math.min(100, (100 * used) / total) : 0;
+  const usedText = bytes(String(used), locale);
+  const totalText = bytes(String(total), locale);
+  const reservedText = bytes(String(reserved), locale);
+  const remainingText = bytes(String(Math.max(0, total - used - reserved)), locale);
   return (
     <div className="mp-stack !gap-2">
       <div className="mp-split">
         <strong>
-          {bytes(String(used))} / {bytes(String(total))}
+          {usedText} / {totalText}
         </strong>
         {total > 0 && <span className="mp-sub">{pct.toFixed(1)}%</span>}
       </div>
       <div
         className="mp-track"
         role="meter"
-        aria-label="已用空间"
+        aria-label={t.spaceUsedAria}
         aria-valuenow={pct}
         aria-valuemin={0}
         aria-valuemax={100}
@@ -35,12 +42,12 @@ export function SpaceMeter({
         />
       </div>
       <div className="mp-row mp-sub">
-        <span>已用 {bytes(String(used))}</span>
+        <span>{t.used(usedText)}</span>
         <span>
           <i className="mr-1 inline-block h-2 w-2 rounded-full bg-[var(--rx-amber-9)]" />
-          预留 {bytes(String(reserved))}
+          {t.reserved(reservedText)}
         </span>
-        <span>剩余 {bytes(String(Math.max(0, total - used - reserved)))}</span>
+        <span>{t.remaining(remainingText)}</span>
       </div>
     </div>
   );
@@ -53,8 +60,12 @@ export function Membership({
   shortcut?: boolean;
 }) {
   const { state, goNav } = useApp();
+  const locale = state.locale;
+  const t = billingMessages[locale];
   const m = catalog.membership;
-  const name = catalog.plans.find((p) => p.id === m.plan_id)?.name ?? state.user.group;
+  const plan = catalog.plans.find((p) => p.id === m.plan_id);
+  const name = planName(locale, m.plan_id, plan?.name);
+  const expiry = m.expires_at ? t.expiresAt(when(m.expires_at, locale)) : t.lifetime;
   return (
     <div className="mp-panel">
       <div className="mp-split">
@@ -65,14 +76,13 @@ export function Membership({
           <div>
             <h2>{name}</h2>
             <small>
-              {m.expires_at ? when(m.expires_at) + ' 到期' : '长期有效'} / 已扩容{' '}
-              {bytes(m.extra_quota_bytes)}
+              {expiry} / {t.extraQuota(bytes(m.extra_quota_bytes, locale))}
             </small>
           </div>
         </div>
         {shortcut && (
           <button className="mp-tonal" onClick={() => goNav('billing')}>
-            会员中心
+            {t.membershipCenter}
           </button>
         )}
       </div>
