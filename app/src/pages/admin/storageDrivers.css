@@ -49,6 +49,48 @@
   background: var(--md-on-surface);
   border-radius: var(--md-radius-ctrl-sm);
 }
+.adm-wizard .mp-steps {
+  padding: 8px;
+  gap: 4px;
+}
+.adm-wizard .mp-steps li {
+  display: flex;
+  min-width: 0;
+}
+.adm-step-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: var(--md-radius-inner);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: center;
+  cursor: pointer;
+  transition:
+    background-color 200ms ease-out,
+    color 200ms ease-out;
+}
+.adm-step-btn:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+@media (hover: hover) {
+  .adm-step-btn:not(:disabled):hover {
+    background: var(--soft);
+    color: var(--md-on-surface);
+  }
+}
+.adm-step-btn:focus-visible {
+  outline: 2px solid var(--md-primary);
+  outline-offset: 1px;
+}
 .adm-wizard .mp-steps b {
   transition:
     background-color 200ms ease-out,
@@ -62,6 +104,132 @@
 }
 .adm-wizard fieldset:is([data-direction='forward'], [data-direction='back']) {
   animation: adm-step 200ms ease-out;
+}
+.storage-form-grid {
+  align-items: start;
+}
+.adm-wizard .adm-size input {
+  min-width: 0;
+  flex: 1;
+}
+.adm-wizard :is(input, textarea, .mp-select) {
+  scroll-margin-bottom: 96px;
+}
+.storage-settings {
+  display: grid;
+  gap: 20px;
+  min-width: 0;
+}
+.storage-step-driver {
+  padding: 12px 14px;
+  border-radius: var(--md-radius-inner);
+  background: var(--md-surface-container-low);
+}
+.storage-step-driver .adm-driver-mark {
+  width: 28px;
+  height: 28px;
+}
+.storage-step-driver .adm-driver-mark :is(img, svg) {
+  width: 22px;
+  height: 22px;
+}
+.storage-step-driver .mp-pill {
+  background: var(--sheet);
+  color: var(--md-on-surface-variant);
+}
+.storage-section {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+.storage-section.mp-hairline-t {
+  padding-top: 18px;
+}
+.storage-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.storage-section-head h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--md-on-surface);
+}
+.storage-field-note {
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  color: var(--rx-amber-11);
+}
+.storage-groups-block {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.storage-groups-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.storage-review {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.storage-review-group {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.storage-review-group h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--md-on-surface);
+}
+.adm-wizard .adm-detail {
+  gap: 8px 18px;
+  padding: 14px 16px;
+  margin-bottom: 0;
+}
+.adm-wizard .adm-detail dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.adm-wizard .mp-wizard-footer {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+@media (max-width: 760px) {
+  .adm-step-btn {
+    flex-direction: column;
+    justify-content: flex-start;
+    gap: 5px;
+    padding: 6px 4px;
+    font-size: 12px;
+    line-height: 1.25;
+  }
+}
+@media (max-width: 540px) {
+  .adm-wizard .adm-detail {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 3px;
+    padding: 14px;
+  }
+  .adm-wizard .adm-detail dt {
+    font-size: 12px;
+  }
+  .adm-wizard .adm-detail dd:not(:last-child) {
+    margin-bottom: 8px;
+  }
+  .storage-step-driver {
+    padding: 10px 12px;
+  }
 }
 @keyframes adm-step {
   from {

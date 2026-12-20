@@ -2,6 +2,72 @@ import { ApiError, type AdminGroup, type DriverField, type StorageDriverDTO } fr
 import type { Locale } from '../../lib/i18n';
 import { driverName, formatError } from '../../lib/i18n/errors';
 
+const fieldLabelsZh: Record<string, string> = {
+  name: '策略内部名称',
+  label: '显示名称',
+  quota_total_bytes: '容量上限',
+  max_file_size_bytes: '单文件上限',
+  prefix: '路径前缀',
+  allowed_mime_types: '允许的 MIME 类型',
+  mime: '允许的 MIME 类型',
+  chunk_size_mib: '分片大小（MiB）',
+  parallel_parts: '并行分片数',
+  session_ttl_hours: '会话有效期（小时）',
+  upload_mode: '上传方式',
+  group_ids: '默认用户组',
+  enabled: '启用状态',
+};
+
+const fieldLabelsEn: Record<string, string> = {
+  name: 'Internal policy name',
+  label: 'Display name',
+  quota_total_bytes: 'Capacity limit',
+  max_file_size_bytes: 'Max file size',
+  prefix: 'Path prefix',
+  allowed_mime_types: 'Allowed MIME types',
+  mime: 'Allowed MIME types',
+  chunk_size_mib: 'Chunk size (MiB)',
+  parallel_parts: 'Parallel parts',
+  session_ttl_hours: 'Upload session TTL (hours)',
+  upload_mode: 'Upload mode',
+  group_ids: 'Default groups',
+  enabled: 'Status',
+};
+
+export function policyFieldLabel(key: string, locale: Locale, driverFields: DriverField[] = []) {
+  const clean = key.startsWith('options.') ? key.slice(8) : key;
+  const matched = driverFields.find((f) => f.key === clean);
+  if (matched) return matched.label;
+  return (locale === 'en-US' ? fieldLabelsEn[clean] : fieldLabelsZh[clean]) ?? clean;
+}
+
+export function localizePolicyFieldError(key: string, message: string, locale: Locale) {
+  if (locale !== 'en-US') return message;
+  const clean = key.startsWith('options.') ? key.slice(8) : key;
+  if (clean === 'chunk_size_mib') {
+    if (message.includes('5'))
+      return 'S3-compatible storage requires a chunk size of at least 5 MiB.';
+    return 'Enter an integer from 1 to 1024 MiB.';
+  }
+  if (clean === 'parallel_parts') return 'Enter an integer from 1 to 6.';
+  if (clean === 'session_ttl_hours') return 'Enter an integer from 1 to 168 hours.';
+  if (clean === 'upload_mode') return 'Choose Auto or Server proxy.';
+  if (clean === 'allowed_mime_types' || clean === 'mime') {
+    return 'Enter valid MIME types, such as image/* or text/plain.';
+  }
+  if (clean === 'endpoint') {
+    return 'Check the endpoint URL and remove credentials, queries and fragments.';
+  }
+  if (clean === 'client_id') return 'Check the client ID and tenant ID.';
+  if (clean === 'account_id') return 'Enter an account ID or endpoint.';
+  if (clean === 'region') return 'Enter a region or endpoint.';
+  if (clean === 'enabled') return 'Enable the storage policy first.';
+  if (clean === 'group_ids') return 'Enable the policy and choose existing groups.';
+  if (message === '不能为空') return 'Fill in this field.';
+  if (/\p{Script=Han}/u.test(message)) return 'Check the value you entered.';
+  return message;
+}
+
 export function policyError(locale: Locale, error: unknown) {
   if (locale === 'en-US' && error instanceof ApiError) {
     switch (error.message) {
@@ -20,9 +86,18 @@ export function policyError(locale: Locale, error: unknown) {
       case '请重新填写客户端密钥':
         return 'Enter the client secret again.';
     }
-    if (error.fieldErrors?.client_id) return 'Check the client ID and tenant ID.';
-    if (error.fieldErrors?.options) return 'Check the driver settings and credentials.';
-    if (error.fieldErrors?.endpoint)
+    const fields = error.fieldErrors ?? {};
+    for (const [k, v] of Object.entries(fields)) {
+      const clean = k.startsWith('options.') ? k.slice(8) : k;
+      if (
+        ['chunk_size_mib', 'parallel_parts', 'session_ttl_hours', 'upload_mode'].includes(clean)
+      ) {
+        return localizePolicyFieldError(clean, v, locale);
+      }
+    }
+    if (fields.client_id) return 'Check the client ID and tenant ID.';
+    if (fields.options) return 'Check the driver settings and credentials.';
+    if (fields.endpoint)
       return 'Check the endpoint URL and remove credentials, queries and fragments.';
   }
   return formatError(locale, error);

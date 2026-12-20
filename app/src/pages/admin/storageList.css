@@ -121,6 +121,13 @@
 .storage-row[data-enabled='false'] .storage-state > span:last-child::before {
   background: var(--md-outline);
 }
+.storage-details {
+  display: grid;
+  gap: 3px;
+}
+.storage-upload-meta {
+  color: var(--muted);
+}
 .storage-usage {
   display: grid;
   gap: 7px;

@@ -8,6 +8,7 @@ import Pagination, { usePagination } from '../../components/ui/Pagination';
 import Select from '../../components/ui/Select';
 import { admin, bytes, when } from './data';
 import { englishDriverName, policyError, policyLabel, policyName } from './storageLabels';
+import { formatPolicyUploadSummary } from './storageOptions';
 import { Badge, Empty, ErrorBar, Modal } from './ui';
 import { usePolicyChecks } from './usePolicyChecks';
 import './storageList.css';
@@ -146,8 +147,9 @@ export default function StorageList({
   const [space, setSpace] = useState('');
   const needle = query.trim().toLowerCase();
   const rows = useMemo(() => {
-    const labels = new Map(drivers.map((d) => [d.driver, d.name]));
+    const driverMap = new Map(drivers.map((d) => [d.driver, d]));
     return policies.map((p) => {
+      const driverMeta = driverMap.get(p.driver);
       const driver = englishDriverName(p.driver);
       const label = policyLabel(p.id, p.label, true);
       const name = policyName(p.id, p.name, true);
@@ -156,7 +158,7 @@ export default function StorageList({
         p.name,
         p.id,
         p.driver,
-        labels.get(p.driver),
+        driverMeta?.name,
         driver,
         label,
         name,
@@ -174,9 +176,10 @@ export default function StorageList({
             : 'unhealthy';
       return {
         p,
-        driver: en ? driver : labels.get(p.driver) || driverName(locale, p.driver),
+        driver: en ? driver : driverMeta?.name || driverName(locale, p.driver),
         label: en ? label : p.label,
         name: en ? name : p.name,
+        uploadSummary: formatPolicyUploadSummary(p, driverMeta, locale),
         text,
         state,
         space: capacity(p),
@@ -421,7 +424,7 @@ export default function StorageList({
               <span>{en ? 'Latest check' : '最近检测'}</span>
               <span>{en ? 'Actions' : '操作'}</span>
             </div>
-            {list.items.map(({ p, driver, label, name, state, space }) => {
+            {list.items.map(({ p, driver, label, name, uploadSummary, state, space }) => {
               const checking = progress?.active.includes(p.id);
               return (
                 <article
@@ -458,6 +461,9 @@ export default function StorageList({
                         ? `Files: ${p.file_count} / Open uploads: ${p.open_upload_count}`
                         : `${p.file_count} 个文件 / 未完成上传 ${p.open_upload_count}`}
                     </small>
+                    {uploadSummary && (
+                      <small className="storage-upload-meta">{uploadSummary}</small>
+                    )}
                   </div>
                   <LatestCheck result={p.last_probe} error={errors.get(p.id)} locale={locale} />
                   <div className="storage-commands">
