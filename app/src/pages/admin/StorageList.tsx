@@ -1,11 +1,13 @@
 import { memo, useMemo, useState, type ComponentType } from 'react';
 import { Activity, FolderSync, Plus, RefreshCw, Search } from 'lucide-react';
 import type { AdminPolicy, ProbeResultDTO, StorageDriverDTO } from '../../lib/api';
+import type { Locale } from '../../lib/i18n';
 import { driverName, formatError, probeMessage } from '../../lib/i18n/errors';
 import { useApp } from '../../lib/store';
 import Pagination, { usePagination } from '../../components/ui/Pagination';
 import Select from '../../components/ui/Select';
-import { admin, bytes } from './data';
+import { admin, bytes, when } from './data';
+import { policyError, policyLabel, policyName } from './storageLabels';
 import { Badge, Empty, ErrorBar, Modal } from './ui';
 import { usePolicyChecks } from './usePolicyChecks';
 import './storageList.css';
@@ -21,12 +23,13 @@ function capacity(p: AdminPolicy) {
 const Usage = memo(function Usage({
   policy: p,
   status,
-  en,
+  locale,
 }: {
   policy: AdminPolicy;
   status: ReturnType<typeof capacity>;
-  en: boolean;
+  locale: Locale;
 }) {
+  const en = locale === 'en-US';
   const total = Number(p.quota_total_bytes);
   const used = Number(p.quota_used_bytes);
   const reserved = Number(p.quota_reserved_bytes);
@@ -41,8 +44,8 @@ const Usage = memo(function Usage({
     <div className="storage-usage" data-capacity={status}>
       <div className="storage-line">
         <span title={p.quota_used_bytes + ' / ' + p.quota_total_bytes + ' B'}>
-          {en ? 'Used' : '已用'} <strong>{bytes(p.quota_used_bytes)}</strong> /{' '}
-          {bytes(p.quota_total_bytes)}
+          {en ? 'Used' : '已用'} <strong>{bytes(p.quota_used_bytes, locale)}</strong> /{' '}
+          {bytes(p.quota_total_bytes, locale)}
         </span>
         {label && <strong className="storage-limit">{label}</strong>}
       </div>
@@ -52,10 +55,10 @@ const Usage = memo(function Usage({
       </div>
       <div className="storage-line">
         <span title={p.quota_reserved_bytes + ' B'}>
-          {en ? 'Reserved' : '上传预留'} <strong>{bytes(p.quota_reserved_bytes)}</strong>
+          {en ? 'Reserved' : '上传预留'} <strong>{bytes(p.quota_reserved_bytes, locale)}</strong>
         </span>
         <span title={p.quota_available_bytes + ' B'}>
-          {en ? 'Available' : '当前可用'} <strong>{bytes(p.quota_available_bytes)}</strong>
+          {en ? 'Available' : '当前可用'} <strong>{bytes(p.quota_available_bytes, locale)}</strong>
         </span>
       </div>
     </div>
@@ -65,38 +68,35 @@ const Usage = memo(function Usage({
 const LatestCheck = memo(function LatestCheck({
   result,
   error,
-  en,
+  locale,
 }: {
   result?: ProbeResultDTO;
-  error?: string;
-  en: boolean;
+  error?: unknown;
+  locale: Locale;
 }) {
+  const en = locale === 'en-US';
   return (
     <div className="storage-check">
-      {error && (
+      {!!error && (
         <>
           <strong className="storage-failed">{en ? 'Check request failed' : '检测请求失败'}</strong>
-          <small>{error}</small>
+          <small>{formatError(locale, error)}</small>
         </>
       )}
       {result ? (
         <>
           <div className="storage-result">
-            {error && <small>{en ? 'Last result' : '上次结果'}</small>}
+            {!!error && <small>{en ? 'Last result' : '上次结果'}</small>}
             <strong className={result.healthy ? 'storage-healthy' : 'storage-failed'}>
               {result.healthy ? (en ? 'Healthy' : '连接正常') : en ? 'Unhealthy' : '连接失败'}
             </strong>
             {result.latency_ms != null && <span>{result.latency_ms} ms</span>}
           </div>
           <small>
-            <time dateTime={result.checked_at}>
-              {new Date(result.checked_at).toLocaleString(en ? 'en-US' : 'zh-CN', {
-                hour12: false,
-              })}
-            </time>
+            <time dateTime={result.checked_at}>{when(result.checked_at, locale)}</time>
           </small>
           {!error && !result.healthy && result.message && (
-            <small>{probeMessage(en ? 'en-US' : 'zh-CN', result.message)}</small>
+            <small>{probeMessage(locale, result.message)}</small>
           )}
         </>
       ) : (
@@ -134,7 +134,8 @@ export default function StorageList({
   const en = locale === 'en-US';
   const { policies, run, progress, checked, errors, refreshError } = usePolicyChecks(items);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
+  const [failure, setError] = useState<unknown>();
+  const error = failure ? policyError(locale, failure) : '';
   const [confirm, setConfirm] = useState<{
     kind: Exclude<Change, 'enable'>;
     policy: AdminPolicy;
@@ -147,14 +148,17 @@ export default function StorageList({
   const rows = useMemo(() => {
     const labels = new Map(drivers.map((d) => [d.driver, d.name]));
     return policies.map((p) => {
-      const name = driverName(locale, p.driver);
-      const driver = (!en && labels.get(p.driver)) || name;
+      const driver = driverName('en-US', p.driver);
+      const label = policyLabel(p.id, p.label, true);
+      const name = policyName(p.id, p.name, true);
       const text = [
         p.label,
         p.name,
         p.id,
         p.driver,
         labels.get(p.driver),
+        driver,
+        label,
         name,
         p.region,
         p.driver === 's3' ? 'MinIO' : '',
@@ -170,7 +174,9 @@ export default function StorageList({
             : 'unhealthy';
       return {
         p,
-        driver,
+        driver: en ? driver : labels.get(p.driver) || driverName(locale, p.driver),
+        label: en ? label : p.label,
+        name: en ? name : p.name,
         text,
         state,
         space: capacity(p),
@@ -232,7 +238,7 @@ export default function StorageList({
       closeConfirm();
       done();
     } catch (e) {
-      setError(formatError(locale, e));
+      setError(e);
     } finally {
       setSaving(false);
     }
@@ -250,6 +256,7 @@ export default function StorageList({
     setSpace('');
   };
   const refresh = en ? 'Refresh' : '刷新';
+  const confirmLabel = confirm && policyLabel(confirm.policy.id, confirm.policy.label, en);
   return (
     <>
       <div className="adm-actions storage-actions">
@@ -397,9 +404,11 @@ export default function StorageList({
             )}
           </div>
         </div>
-        {refreshError && (
+        {!!refreshError && (
           <ErrorBar
-            message={(en ? 'Could not refresh: ' : '列表刷新失败：') + refreshError}
+            message={
+              (en ? 'Could not refresh: ' : '列表刷新失败：') + formatError(locale, refreshError)
+            }
             retry={!busy ? () => void run() : undefined}
           />
         )}
@@ -412,12 +421,12 @@ export default function StorageList({
               <span>{en ? 'Latest check' : '最近检测'}</span>
               <span>{en ? 'Actions' : '操作'}</span>
             </div>
-            {list.items.map(({ p, driver, state, space }) => {
+            {list.items.map(({ p, driver, label, name, state, space }) => {
               const checking = progress?.active.includes(p.id);
               return (
                 <article
                   key={p.id}
-                  aria-label={p.label}
+                  aria-label={label}
                   data-policy-id={p.id}
                   data-health={state}
                   data-enabled={p.enabled}
@@ -426,9 +435,9 @@ export default function StorageList({
                   <div className="storage-identity">
                     <div className="storage-name">
                       <DriverMark driver={p.driver} />
-                      <strong title={p.label}>{p.label}</strong>
+                      <strong title={label}>{label}</strong>
                     </div>
-                    <small title={p.name + ' / ' + p.id}>{p.name}</small>
+                    <small title={name + ' / ' + p.id}>{name}</small>
                     <small title={p.region}>
                       {driver}
                       {p.region && ' / ' + p.region}
@@ -441,14 +450,14 @@ export default function StorageList({
                     </div>
                   </div>
                   <div className="storage-details">
-                    <Usage policy={p} status={space} en={en} />
+                    <Usage policy={p} status={space} locale={locale} />
                     <small>
                       {en
                         ? `Files: ${p.file_count} / Open uploads: ${p.open_upload_count}`
                         : `${p.file_count} 个文件 / 未完成上传 ${p.open_upload_count}`}
                     </small>
                   </div>
-                  <LatestCheck result={p.last_probe} error={errors.get(p.id)} en={en} />
+                  <LatestCheck result={p.last_probe} error={errors.get(p.id)} locale={locale} />
                   <div className="storage-commands">
                     <button
                       className="adm-link"
@@ -524,14 +533,14 @@ export default function StorageList({
           <p>
             {confirm.kind === 'delete'
               ? en
-                ? `Delete storage policy “${confirm.policy.label}”?`
+                ? `Delete storage policy “${confirmLabel}”?`
                 : `删除存储策略「${confirm.policy.label}」？`
               : confirm.kind === 'disable'
                 ? en
-                  ? `Disable “${confirm.policy.label}”? Uploads to this policy will stop.`
+                  ? `Disable “${confirmLabel}”? Uploads to this policy will stop.`
                   : `禁用「${confirm.policy.label}」后将停止向该策略上传文件。`
                 : en
-                  ? `Use “${confirm.policy.label}” as default? Built-in groups using the old default will also switch.`
+                  ? `Use “${confirmLabel}” as default? Built-in groups using the old default will also switch.`
                   : `切换到「${confirm.policy.label}」？跟随原默认策略的内置用户组也将更新。`}
           </p>
           <ErrorBar message={error} />

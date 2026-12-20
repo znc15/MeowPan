@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { HardDrive, Globe, Server, Eye, EyeOff, Check as Tick } from 'lucide-react';
 import {
   api,
@@ -12,6 +12,8 @@ import {
   type ProbeResultDTO,
 } from '../../lib/api';
 import { useApp } from '../../lib/store';
+import { probeMessage } from '../../lib/i18n/errors';
+import Spinner from '../../components/ui/Spinner';
 import { admin, when, useResource, value, bytes } from './data';
 import { Field, Input, PagedFields, Size, normalizeBytes } from './forms';
 import StorageList from './StorageList';
@@ -19,7 +21,7 @@ import Select from '../../components/ui/Select';
 import { CopyValue } from '../../components/ui/Common';
 import { storageCallback, draftKey, type StorageReturn } from '../../lib/storageCallback';
 import { Badge, ErrorBar, Resource } from './ui';
-import PolicyBatches from './PolicyBatches';
+import { englishDriver, groupName, policyLabel, policyName, policyError } from './storageLabels';
 import alibaba from './brands/alibabacloud.svg';
 import backblaze from './brands/backblaze.svg';
 import box from './brands/box.svg';
@@ -35,6 +37,7 @@ import upyun from './brands/upyun.svg';
 import yandex from './brands/yandex-disk.svg';
 import './storageDrivers.css';
 
+const PolicyBatches = lazy(() => import('./PolicyBatches'));
 const load = () => Promise.all([admin.listPolicies(), api.storage.drivers(), admin.listGroups()]);
 export default function Storages() {
   const source = useResource(load);
@@ -67,13 +70,15 @@ export default function Storages() {
             DriverMark={DriverMark}
           />
           {batches ? (
-            <PolicyBatches
-              policies={batches}
-              close={() => {
-                showBatches(undefined);
-                done();
-              }}
-            />
+            <Suspense fallback={<Spinner />}>
+              <PolicyBatches
+                policies={batches}
+                close={() => {
+                  showBatches(undefined);
+                  done();
+                }}
+              />
+            </Suspense>
           ) : editing !== undefined ? (
             <Wizard
               drivers={drivers}
@@ -96,26 +101,52 @@ export default function Storages() {
   );
 }
 function ConnectionStatus({ result }: { result: ProbeResultDTO }) {
-  const label = result.healthy ? '连接正常' : '连接失败';
+  const { locale } = useApp().state;
+  const en = locale === 'en-US';
+  const label = result.healthy
+    ? en
+      ? 'Connected'
+      : '连接正常'
+    : en
+      ? 'Connection failed'
+      : '连接失败';
   return (
-    <span className="adm-row adm-feedback" role="status" title={when(result.checked_at)}>
+    <span className="adm-row adm-feedback" role="status" title={when(result.checked_at, locale)}>
       <Badge tone={result.healthy ? 'success' : 'error'}>
-        {label} / {result.latency_ms == null ? '暂无数据' : result.latency_ms + ' ms'}
+        {label} /{' '}
+        {result.latency_ms == null ? (en ? 'No data' : '暂无数据') : result.latency_ms + ' ms'}
       </Badge>
-      {result.message && result.message !== label && <small>{result.message}</small>}
+      {!result.healthy && result.message && result.message !== label && (
+        <small>
+          {en && result.message === '连接超时'
+            ? 'Connection timed out.'
+            : en && result.message.startsWith('云盘读写测试失败，请检查授权与目录权限')
+              ? result.message.replace(
+                  '云盘读写测试失败，请检查授权与目录权限',
+                  'Read/write test failed. Check authorization and folder permissions.',
+                )
+              : probeMessage(locale, result.message)}
+        </small>
+      )}
     </span>
   );
 }
 
-const categories = {
-  local_node: '本机与从机节点',
-  object_storage: '对象存储',
-  cloud_drive: '云盘与协议',
-};
-const steps = ['选择存储方式', '连接与授权', '容量与用户组', '确认配置'];
+function optionLabel(field: DriverField, value: string, en: boolean) {
+  if (field.key === 'auth_type') {
+    if (value === 'basic') return en ? 'Basic (username and password)' : 'Basic 用户名和密码';
+    if (value === 'bearer') return en ? 'Bearer token' : 'Bearer 令牌';
+  }
+  return value;
+}
 const top = ['endpoint', 'bucket', 'region', 'secret_ref'] as const;
 type Values = Record<string, string | boolean>;
 const secret = (f: DriverField) => f.secret || f.type === 'password' || f.key === 'secret_ref';
+function reviewValue(field: DriverField, value: string | boolean, en: boolean) {
+  if (secret(field)) return en ? 'Provided' : '已填写';
+  if (typeof value === 'boolean') return value ? (en ? 'On' : '开启') : en ? 'Off' : '关闭';
+  return optionLabel(field, value, en);
+}
 function validEndpoint(raw: string) {
   try {
     const u = new URL(raw);
@@ -175,17 +206,19 @@ function DriverMark({ driver }: { driver: string }) {
 
 function DriverCard({
   driver: d,
+  en,
   selected,
   pick,
 }: {
   driver: StorageDriverDTO;
+  en: boolean;
   selected: boolean;
   pick: () => void;
 }) {
   const badges = [
-    d.capabilities?.multipart && '分片',
+    d.capabilities?.multipart && (en ? 'Multipart' : '分片'),
     d.capabilities?.range && 'Range',
-    d.capabilities?.presign && '直传',
+    d.capabilities?.presign && (en ? 'Direct upload' : '直传'),
     d.oauth_supported && 'OAuth',
   ].filter(Boolean);
   return (
@@ -193,7 +226,9 @@ function DriverCard({
       type="button"
       className="mp-driver"
       aria-pressed={selected}
-      title={d.driver === 'google_drive' ? '选择 Google Drive' : undefined}
+      title={
+        d.driver === 'google_drive' ? (en ? 'Choose Google Drive' : '选择 Google Drive') : undefined
+      }
       onClick={pick}
     >
       <span className="adm-driver-heading">
@@ -201,7 +236,7 @@ function DriverCard({
         <strong>{d.name}</strong>
         <Tick size={16} aria-hidden="true" />
       </span>
-      <small>{d.driver === 's3' ? 'Amazon S3、MinIO、甲骨文 OCI 等' : d.description}</small>
+      <small>{!en && d.driver === 's3' ? 'Amazon S3、MinIO、甲骨文 OCI 等' : d.description}</small>
       <span className="mp-row mt-auto">
         {badges.map((label) => (
           <span key={String(label)} className="mp-pill md-container">
@@ -214,11 +249,13 @@ function DriverCard({
 }
 function DriverInput({
   field: f,
+  en,
   editing,
   current,
   change,
 }: {
   field: DriverField;
+  en: boolean;
   editing: boolean;
   current: string | boolean;
   change: (v: string | boolean) => void;
@@ -226,7 +263,8 @@ function DriverInput({
   const [visible, reveal] = useState(false);
   const isSecret = secret(f);
   const text = String(current ?? '');
-  const label = f.label + (f.required && !editing ? ' *' : '');
+  const required = f.required && !(editing && isSecret);
+  const label = f.label + (required ? ' *' : '');
   if (f.type === 'boolean')
     return (
       <label className="adm-check">
@@ -245,7 +283,7 @@ function DriverInput({
         <Select
           label={f.label}
           value={text}
-          options={Object.fromEntries((f.options ?? []).map((k) => [k, k]))}
+          options={Object.fromEntries((f.options ?? []).map((k) => [k, optionLabel(f, k, en)]))}
           onChange={change}
         />
       </Field>
@@ -258,8 +296,14 @@ function DriverInput({
           id={'storage-' + f.key}
           type={isSecret ? (visible ? 'text' : 'password') : f.type}
           value={text}
-          required={f.required && !(editing && isSecret)}
-          placeholder={editing && isSecret ? '留空保留原值' : f.placeholder}
+          required={required}
+          placeholder={
+            editing && isSecret
+              ? en
+                ? 'Leave blank to keep the current value'
+                : '留空保留原值'
+              : f.placeholder
+          }
           autoComplete={isSecret ? 'new-password' : 'off'}
           onChange={(e) => change(e.target.value)}
         />
@@ -267,7 +311,7 @@ function DriverInput({
           <button
             type="button"
             className="adm-icon"
-            aria-label={(visible ? '隐藏' : '显示') + f.label}
+            aria-label={(en ? (visible ? 'Hide ' : 'Show ') : visible ? '隐藏' : '显示') + f.label}
             aria-pressed={visible}
             onClick={() => reveal(!visible)}
           >
@@ -294,9 +338,26 @@ function Wizard({
   done: () => void;
   close: (probed: boolean) => void;
 }) {
-  const { toast } = useApp();
+  const {
+    toast,
+    state: { locale },
+  } = useApp();
+  const en = locale === 'en-US';
+  const categories = {
+    local_node: en ? 'Local and remote nodes' : '本机与从机节点',
+    object_storage: en ? 'Object storage' : '对象存储',
+    cloud_drive: en ? 'Cloud drives and protocols' : '云盘与协议',
+  };
+  const steps = en
+    ? ['Storage', 'Connect', 'Limits & groups', 'Review']
+    : ['选择存储方式', '连接与授权', '容量与用户组', '确认配置'];
+  const submit = policy ? (en ? 'Save changes' : '确认保存') : en ? 'Create policy' : '确认创建';
+  const catalog = useMemo(
+    () => (en ? drivers.map((x) => englishDriver(x)) : drivers),
+    [drivers, en],
+  );
   const [driver, setDriver] = useState(callback?.driver ?? policy?.driver ?? '');
-  const d = drivers.find((x) => x.driver === driver);
+  const d = catalog.find((x) => x.driver === driver);
   const [{ step, direction }, go] = useState({ step: d ? 1 : 0, direction: '' });
   const [fields, set] = useState<Values>(() => ({
     ...initialValues(d, policy?.driver === driver ? policy : undefined),
@@ -318,7 +379,7 @@ function Wizard({
   );
   const [auth, authorize] = useState(callback);
   const [busy, wait] = useState(false);
-  const [error, fail] = useState(callback?.error ?? '');
+  const [error, fail] = useState<unknown>(callback?.error);
   const [result, display] = useState<ProbeResultDTO>();
   const [probed, setProbed] = useState(false);
   const [enabled, enable] = useState(settings.enabled);
@@ -335,20 +396,46 @@ function Wizard({
   const urlInvalid = available.find(
     (f) => f.type === 'url' && fields[f.key] && !validEndpoint(String(fields[f.key])),
   );
-  const missing = urlInvalid
-    ? '请填写不含凭据和查询参数的 HTTP(S) 端点'
-    : invalid
-      ? '请填写' + invalid.label
-      : driver === 'r2' && !fields.endpoint && !fields.account_id
-        ? '请填写账号 ID 或端点'
-        : d?.oauth_supported &&
-            !editing &&
-            !linked &&
-            !fields.access_token &&
-            !fields.refresh_token &&
-            !fields.secret_ref
-          ? '请先完成 OAuth 授权或提供令牌或凭据引用'
-          : '';
+  let missing = '';
+  if (urlInvalid)
+    missing = en
+      ? 'Enter an HTTP(S) URL without credentials, a query or a fragment.'
+      : '请填写不含凭据和查询参数的 HTTP(S) 端点';
+  else if (invalid) missing = en ? `Required: ${invalid.label}` : '请填写' + invalid.label;
+  else if (
+    driver === 'r2' &&
+    !String(fields.endpoint ?? '').trim() &&
+    !String(fields.account_id ?? '').trim()
+  )
+    missing = en ? 'Enter an account ID or endpoint.' : '请填写账号 ID 或端点';
+  else if (
+    d?.oauth_supported &&
+    !editing &&
+    !linked &&
+    !fields.access_token &&
+    !fields.refresh_token &&
+    !fields.secret_ref
+  )
+    missing = en
+      ? 'Authorize via OAuth or provide a token or credential reference.'
+      : '请先完成 OAuth 授权或提供令牌或凭据引用';
+
+  function errorMessage() {
+    if (!error) return '';
+    if (typeof error === 'string') {
+      if (en && error === callback?.error)
+        return 'OAuth authorization failed. Check the client settings and callback URL, then try again.';
+      return error;
+    }
+    if (en) return policyError(locale, error);
+    const issues =
+      error instanceof ApiError
+        ? Object.entries(error.fieldErrors ?? {}).map(
+            ([k, v]) => (available.find((f) => f.key === k)?.label ?? k) + '：' + v,
+          )
+        : [];
+    return [formatApiErrorMessage(error), ...issues].join(' / ');
+  }
   function next(n: number) {
     fail('');
     go({ step: n, direction: n > step ? 'forward' : 'back' });
@@ -390,23 +477,17 @@ function Wizard({
     try {
       await action();
     } catch (e) {
-      const issues =
-        e instanceof ApiError
-          ? Object.entries(e.fieldErrors ?? {}).map(
-              ([k, v]) => (available.find((f) => f.key === k)?.label ?? k) + '：' + v,
-            )
-          : [];
-      fail([formatApiErrorMessage(e), ...issues].join(' / '));
+      fail(e);
     } finally {
       wait(false);
     }
   }
   function connect() {
     if (!d) return;
+    const client_id = String(fields.client_id ?? '').trim();
+    if (urlInvalid) return fail(en ? 'Check the endpoint URL.' : '请先检查端点地址');
+    if (!client_id) return fail(en ? 'Enter the client ID.' : '请填写 Client ID');
     void run(async () => {
-      if (urlInvalid) throw Error('请先检查端点地址');
-      const client_id = String(fields.client_id ?? '').trim();
-      if (!client_id) throw Error('请填写 Client ID');
       const safe = Object.fromEntries(
         available.filter((f) => !secret(f)).map((f) => [f.key, fields[f.key]]),
       );
@@ -439,7 +520,7 @@ function Wizard({
     void run(async () => {
       const draft = body();
       draft.name ||= driver;
-      draft.label ||= d?.name || driver;
+      draft.label ||= drivers.find((x) => x.driver === driver)?.name || driver;
       display(await admin.testPolicy(draft));
     });
   }
@@ -447,12 +528,21 @@ function Wizard({
     void run(async () => {
       if (policy) await admin.updatePolicy(policy.id, body());
       else await admin.createPolicy(body());
-      toast(policy ? '存储配置已保存' : '存储策略已创建', 'success');
+      toast(
+        policy
+          ? en
+            ? 'Storage settings saved'
+            : '存储配置已保存'
+          : en
+            ? 'Storage policy created'
+            : '存储策略已创建',
+        'success',
+      );
       done();
     });
   }
   function readSettings(data: FormData) {
-    const errors = normalizeBytes(data);
+    const errors = normalizeBytes(data, locale);
     if (Object.keys(errors).length) {
       fail(Object.values(errors)[0]);
       return false;
@@ -460,13 +550,13 @@ function Wizard({
     const name = value(data, 'name'),
       label = value(data, 'label');
     if (!name || !label) {
-      fail('请填写策略名称和显示名称');
+      fail(en ? 'Enter a policy name and display name.' : '请填写策略名称和显示名称');
       return false;
     }
     const quota = value(data, 'quota_total_bytes'),
       max = value(data, 'max_file_size_bytes');
     if (!quota || !max) {
-      fail('请填写容量与单文件上限');
+      fail(en ? 'Enter the capacity and file size limits.' : '请填写容量与单文件上限');
       return false;
     }
     configure({
@@ -487,23 +577,33 @@ function Wizard({
   if (callback?.policyId && !policy)
     return (
       <div>
-        <ErrorBar message="原存储策略已不存在，请返回列表。" />
+        <ErrorBar
+          message={
+            en ? 'The original policy no longer exists.' : '原存储策略已不存在，请返回列表。'
+          }
+        />
         <button className="adm-secondary" onClick={() => close(false)}>
-          返回列表
+          {en ? 'Back to list' : '返回列表'}
         </button>
       </div>
     );
   return (
     <section className="adm-box adm-panel adm-wizard">
       <div className="mp-split">
-        <h2>{policy ? '编辑存储 / ' + policy.label : '添加存储'}</h2>
+        <h2>
+          {policy
+            ? (en ? 'Edit storage / ' : '编辑存储 / ') + policyLabel(policy.id, policy.label, en)
+            : en
+              ? 'Add storage'
+              : '添加存储'}
+        </h2>
         <button type="button" className="adm-link" onClick={() => close(probed)} disabled={busy}>
-          返回列表
+          {en ? 'Back to list' : '返回列表'}
         </button>
       </div>
       <ol className="mp-steps">
         {steps.map((s, i) => (
-          <li key={s} aria-current={step === i ? 'step' : undefined} data-done={i < step}>
+          <li key={i} aria-current={step === i ? 'step' : undefined} data-done={i < step}>
             <b>{i < step ? <Tick size={16} /> : i + 1}</b>
             {s}
           </li>
@@ -529,11 +629,12 @@ function Wizard({
               <section key={k}>
                 <h3 className="mb-3">{label}</h3>
                 <div className="mp-grid" data-category={k}>
-                  {drivers
+                  {catalog
                     .filter((x) => x.category === k)
                     .map((x) => (
                       <DriverCard
                         key={x.driver}
+                        en={en}
                         driver={x}
                         selected={driver === x.driver}
                         pick={() => pick(x)}
@@ -553,21 +654,31 @@ function Wizard({
               </div>
               {d.oci_hint && (
                 <details className="adm-notice mp-status-info">
-                  <summary className="cursor-pointer">甲骨文 OCI 配置提示</summary>
+                  <summary className="cursor-pointer">
+                    {en ? 'Oracle Cloud (OCI) setup' : '甲骨文 OCI 配置提示'}
+                  </summary>
                   {d.oci_hint}
                 </details>
               )}
               {d.oauth_supported && (
                 <div className="mp-panel">
-                  <small>OAuth 回调地址</small>
+                  <small>{en ? 'OAuth callback URL' : 'OAuth 回调地址'}</small>
                   <CopyValue
                     text={window.location.origin + '/oauth/admin/storage/' + driver + '/callback'}
                   />
                   <div className="adm-row">
                     <button type="button" className="adm-primary" onClick={connect}>
-                      {editing || linked ? '重新授权' : '前往 OAuth 授权获取令牌'}
+                      {editing || linked
+                        ? en
+                          ? 'Reauthorize'
+                          : '重新授权'
+                        : en
+                          ? 'Authorize via OAuth'
+                          : '前往 OAuth 授权获取令牌'}
                     </button>
-                    {linked && <Badge tone="success">已完成 OAuth 授权</Badge>}
+                    {linked && (
+                      <Badge tone="success">{en ? 'OAuth authorized' : '已完成 OAuth 授权'}</Badge>
+                    )}
                   </div>
                 </div>
               )}
@@ -576,6 +687,7 @@ function Wizard({
                   <DriverInput
                     key={f.key}
                     field={f}
+                    en={en}
                     editing={editing}
                     current={fields[f.key]}
                     change={(v) => {
@@ -598,7 +710,7 @@ function Wizard({
               </div>
               <div className="adm-row">
                 <button type="button" className="adm-secondary" onClick={test} disabled={!!missing}>
-                  测试连接
+                  {en ? 'Test connection' : '测试连接'}
                 </button>
                 {policy && (
                   <button
@@ -612,7 +724,7 @@ function Wizard({
                       });
                     }}
                   >
-                    测试已保存配置
+                    {en ? 'Test saved settings' : '测试已保存配置'}
                   </button>
                 )}
                 {missing && <small>{missing}</small>}
@@ -622,23 +734,37 @@ function Wizard({
           )}
           {step === 2 && (
             <div className="adm-form">
-              <Input name="name" label="策略内部名称" required defaultValue={settings.name} />
-              <Input name="label" label="显示名称" required defaultValue={settings.label} />
+              <Input
+                name="name"
+                label={en ? 'Internal policy name' : '策略内部名称'}
+                required
+                defaultValue={settings.name}
+              />
+              <Input
+                name="label"
+                label={en ? 'Display name' : '显示名称'}
+                required
+                defaultValue={settings.label}
+              />
               <Size
                 name="quota_total_bytes"
-                label="容量上限"
+                label={en ? 'Capacity limit' : '容量上限'}
                 initial={settings.quota_total_bytes}
               />
               <Size
                 name="max_file_size_bytes"
-                label="单文件上限"
+                label={en ? 'Max file size' : '单文件上限'}
                 initial={settings.max_file_size_bytes}
               />
-              <Input name="prefix" label="路径前缀" defaultValue={settings.prefix} />
+              <Input
+                name="prefix"
+                label={en ? 'Path prefix' : '路径前缀'}
+                defaultValue={settings.prefix}
+              />
               <Input
                 name="mime"
-                label="允许的 MIME 类型"
-                placeholder="例如 image/*, text/plain"
+                label={en ? 'Allowed MIME types' : '允许的 MIME 类型'}
+                placeholder={en ? 'e.g. image/*, text/plain' : '例如 image/*, text/plain'}
                 defaultValue={settings.allowed_mime_types?.join(', ')}
               />
               <label className="adm-check">
@@ -652,7 +778,7 @@ function Wizard({
                     if (!e.target.checked) makeDefault(false);
                   }}
                 />
-                立即启用
+                {en ? 'Enable now' : '立即启用'}
               </label>
               <label className="adm-check">
                 <input
@@ -662,9 +788,11 @@ function Wizard({
                   checked={primary}
                   onChange={(e) => makeDefault(e.target.checked)}
                 />
-                设为默认策略
+                {en ? 'Set as default' : '设为默认策略'}
               </label>
-              <h3 className="wide mp-hairline-t pt-4">设为以下用户组的默认策略</h3>
+              <h3 className="wide mp-hairline-t pt-4">
+                {en ? 'Use as default for these groups' : '设为以下用户组的默认策略'}
+              </h3>
               <div className="adm-row wide">
                 <PagedFields>
                   {groups.map((g) => (
@@ -679,7 +807,7 @@ function Wizard({
                         }
                         disabled={!enabled || policy?.id === g.default_policy_id}
                       />
-                      {g.name}
+                      {groupName(g, en)}
                     </label>
                   ))}
                 </PagedFields>
@@ -688,7 +816,7 @@ function Wizard({
           )}
           {step === 3 && d && (
             <dl className="adm-detail">
-              <dt>存储方式</dt>
+              <dt>{en ? 'Storage type' : '存储方式'}</dt>
               <dd>{d.name}</dd>
               {available.map((f) => {
                 const v = fields[f.key];
@@ -696,48 +824,51 @@ function Wizard({
                 return (
                   <div className="contents" key={f.key}>
                     <dt>{f.label}</dt>
-                    <dd>
-                      {secret(f) ? '已填写' : typeof v === 'boolean' ? (v ? '开启' : '关闭') : v}
-                    </dd>
+                    <dd>{reviewValue(f, v, en)}</dd>
                   </div>
                 );
               })}
               {linked && (
                 <>
-                  <dt>授权状态</dt>
-                  <dd>已完成 OAuth 授权</dd>
+                  <dt>{en ? 'Authorization' : '授权状态'}</dt>
+                  <dd>{en ? 'OAuth authorized' : '已完成 OAuth 授权'}</dd>
                 </>
               )}
-              <dt>策略名称</dt>
+              <dt>{en ? 'Policy name' : '策略名称'}</dt>
               <dd>
-                {settings.name} / {settings.label}
+                {policyName(policy?.id, settings.name ?? '', en)} /{' '}
+                {policyLabel(policy?.id, settings.label ?? '', en)}
               </dd>
-              <dt>容量上限</dt>
-              <dd>{bytes(settings.quota_total_bytes)}</dd>
-              <dt>单文件上限</dt>
-              <dd>{bytes(settings.max_file_size_bytes)}</dd>
-              <dt>路径前缀</dt>
+              <dt>{en ? 'Capacity limit' : '容量上限'}</dt>
+              <dd title={settings.quota_total_bytes + ' B'}>
+                {bytes(settings.quota_total_bytes, locale)}
+              </dd>
+              <dt>{en ? 'Max file size' : '单文件上限'}</dt>
+              <dd title={settings.max_file_size_bytes + ' B'}>
+                {bytes(settings.max_file_size_bytes, locale)}
+              </dd>
+              <dt>{en ? 'Path prefix' : '路径前缀'}</dt>
               <dd>{settings.prefix || '/'}</dd>
-              <dt>MIME 类型</dt>
-              <dd>{settings.allowed_mime_types?.join(', ') || '不限'}</dd>
-              <dt>状态</dt>
+              <dt>{en ? 'MIME types' : 'MIME 类型'}</dt>
+              <dd>{settings.allowed_mime_types?.join(', ') || (en ? 'Any' : '不限')}</dd>
+              <dt>{en ? 'Status' : '状态'}</dt>
               <dd>
-                {enabled ? '启用' : '停用'}
-                {primary ? ' / 默认策略' : ''}
+                {enabled ? (en ? 'Enabled' : '启用') : en ? 'Disabled' : '停用'}
+                {primary && (en ? ' / Default' : ' / 默认策略')}
               </dd>
-              <dt>用户组</dt>
+              <dt>{en ? 'Groups' : '用户组'}</dt>
               <dd>
                 {groups
                   .filter(
                     (g) => settings.group_ids?.includes(g.id) || policy?.id === g.default_policy_id,
                   )
-                  .map((g) => g.name)
-                  .join('、') || '未分配'}
+                  .map((g) => groupName(g, en))
+                  .join(en ? ', ' : '、') || (en ? 'Unassigned' : '未分配')}
               </dd>
             </dl>
           )}
         </fieldset>
-        <ErrorBar message={error} />
+        <ErrorBar message={errorMessage()} />
         <footer className="mp-hairline-t mp-wizard-footer">
           {step === 0 && (
             <strong className="mr-auto" aria-live="polite">
@@ -770,11 +901,11 @@ function Wizard({
                 next(step - 1);
               }}
             >
-              上一步
+              {en ? 'Back' : '上一步'}
             </button>
           )}
           <button className="adm-primary" disabled={busy || !d || (step === 1 && !!missing)}>
-            {busy ? '处理中…' : step === 3 ? (policy ? '确认保存' : '确认创建') : '下一步'}
+            {busy ? (en ? 'Working…' : '处理中…') : step === 3 ? submit : en ? 'Next' : '下一步'}
           </button>
         </footer>
       </form>

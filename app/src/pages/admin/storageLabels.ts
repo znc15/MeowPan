@@ -1,0 +1,140 @@
+import { ApiError, type AdminGroup, type DriverField, type StorageDriverDTO } from '../../lib/api';
+import type { Locale } from '../../lib/i18n';
+import { driverName, formatError } from '../../lib/i18n/errors';
+
+export function policyError(locale: Locale, error: unknown) {
+  if (locale === 'en-US' && error instanceof ApiError) {
+    switch (error.message) {
+      case '策略仍有关联对象或上传任务，无法切换驱动':
+        return 'Move stored objects and finish active uploads before changing drivers.';
+      case '请先更改关联用户组的默认策略':
+        return 'Change the default storage for the affected groups first.';
+      case '默认策略及内置本地策略需保留':
+        return 'The default and built-in local policies must be kept.';
+      case '策略仍被文件、对象、上传会话或用户组使用':
+        return 'Files, objects, uploads or groups still use this policy.';
+      case '请填写有效的 MIME 类型，如 image/* 或 text/plain':
+        return 'Enter valid MIME types, such as image/* or text/plain.';
+      case '授权已失效，请重新授权':
+        return 'Authorization expired. Authorize access again.';
+      case '请重新填写客户端密钥':
+        return 'Enter the client secret again.';
+    }
+    if (error.fieldErrors?.client_id) return 'Check the client ID and tenant ID.';
+    if (error.fieldErrors?.options) return 'Check the driver settings and credentials.';
+    if (error.fieldErrors?.endpoint)
+      return 'Check the endpoint URL and remove credentials, queries and fragments.';
+  }
+  return formatError(locale, error);
+}
+
+// Seeded names are editable. Only localize the original value on its original record.
+export function policyLabel(id: string | undefined, label: string, en: boolean) {
+  if (en && id === 'pol-local' && label === '本地存储 NVMe SSD') return 'Local NVMe SSD';
+  if (en && id === 'pol-s3' && label === 'S3 兼容对象存储') return 'S3-compatible object storage';
+  return label;
+}
+
+export function policyName(id: string | undefined, name: string, en: boolean) {
+  if (en && id === 'pol-local' && name === '本地 SSD') return 'Local SSD';
+  if (en && id === 'pol-s3' && name === 'S3 兼容存储') return 'S3-compatible storage';
+  return name;
+}
+
+export function groupName(g: AdminGroup, en: boolean) {
+  if (en && g.id === 'grp-admin' && g.name === '管理员') return 'Administrators';
+  if (en && g.id === 'grp-user' && g.name === '标准用户') return 'Standard users';
+  return g.name;
+}
+
+const descriptions: Record<string, string> = {
+  local: 'Store files and upload parts on a local disk.',
+  remote: 'Connect to another MeowPan node over signed HTTP.',
+  s3: 'Amazon S3, MinIO, Oracle Cloud (OCI) and more.',
+  r2: 'S3-compatible storage with the region set to auto.',
+  upyun: 'Use an operator name and password with the USS REST API.',
+  webdav: 'Connect to AList, Nextcloud, Jianguoyun or Synology NAS.',
+  onedrive: 'Microsoft Graph with upload sessions and token refresh.',
+};
+
+const fieldNames: Record<string, string> = {
+  endpoint: 'Endpoint',
+  bucket: 'Bucket',
+  secret_ref: 'Credential reference',
+  region: 'Region',
+  force_path_style: 'Use path-style addressing',
+  account_id: 'Account ID',
+  operator: 'Operator',
+  password: 'Password',
+  username: 'Username',
+  auth_type: 'Authentication',
+  access_token: 'Access token',
+  refresh_token: 'Refresh token',
+};
+
+function englishField(f: DriverField, driver: string): DriverField {
+  let label = fieldNames[f.key] ?? f.label;
+  let placeholder = f.placeholder;
+  let description = f.description;
+  if (f.key === 'secret_ref')
+    description = 'Environment variable prefix for _ACCESS_KEY, _SECRET_KEY, _TOKEN or _PASSWORD.';
+  if (f.key === 'endpoint') {
+    if (driver === 'local') {
+      label = 'Storage directory';
+      placeholder = 'Defaults to objects in the data directory';
+    } else if (driver === 'remote') label = 'Node endpoint';
+    else if (driver === 'webdav') label = 'WebDAV endpoint';
+    else if (driver === 'onedrive') label = 'Graph API URL';
+  }
+  if (driver === 'remote' && f.key === 'bucket') label = 'Namespace';
+  if (driver === 'remote' && f.key === 'secret_key') label = 'Signing key';
+  if (driver === 'webdav' && f.key === 'bucket') label = 'Root folder';
+  if (driver === 'upyun' && f.key === 'password') label = 'Operator password';
+  if (driver === 'webdav' && f.key === 'bucket')
+    placeholder = 'Optional subfolder under the WebDAV root';
+  if (driver === 'remote' && (f.key === 'bucket' || f.key === 'access_key'))
+    placeholder = 'Optional';
+  else if (['access_key', 'secret_key', 'password'].includes(f.key))
+    placeholder = 'Leave blank to use the credential reference';
+  if (f.key === 'token') placeholder = 'For bearer authentication';
+  if (driver === 'onedrive') placeholder = graphHints[f.key] ?? placeholder;
+  return { ...f, label, placeholder, description };
+}
+
+const graphHints: Record<string, string> = {
+  access_token: 'Leave blank to use the refresh token',
+  refresh_token: 'Optional',
+  client_id: 'Azure application client ID',
+  client_secret: 'Azure application client secret',
+  drive_id: 'Optional, defaults to /me/drive',
+  site_id: 'Optional SharePoint site ID',
+};
+
+export function englishDriver(d: StorageDriverDTO): StorageDriverDTO {
+  const name = d.driver === 's3' ? 'S3-compatible storage' : driverName('en-US', d.driver);
+  const description =
+    descriptions[d.driver] ??
+    (d.oauth_supported
+      ? 'OAuth with token refresh and a dedicated folder.'
+      : 'S3-compatible object storage.');
+  let guide = 'Enter the bucket, region and credentials, then test the connection.';
+  if (d.oauth_supported)
+    guide = `Register an app with ${name}, add the callback URL and authorize access.`;
+  else if (d.driver === 'local') guide = 'Choose a directory the server can read and write.';
+  else if (d.driver === 'remote')
+    guide = 'Enter the node URL and signing credentials, then test the connection.';
+  else if (d.driver === 'webdav')
+    guide = 'Enter the WebDAV URL, root folder and credentials, then test the connection.';
+  else if (d.driver === 'upyun')
+    guide = 'Enter the bucket and operator credentials, then test the connection.';
+  return {
+    ...d,
+    name,
+    description,
+    setup_guide: guide,
+    oci_hint:
+      d.oci_hint &&
+      'Use https://<namespace>.compat.objectstorage.<region>.oraclecloud.com and a region such as us-ashburn-1. Path-style addressing is recommended.',
+    fields: d.fields.map((f) => englishField(f, d.driver)),
+  };
+}

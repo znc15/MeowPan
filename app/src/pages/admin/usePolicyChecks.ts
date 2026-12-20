@@ -1,15 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import type { AdminPolicy, ProbeResultDTO } from '../../lib/api';
-import { formatError } from '../../lib/i18n/errors';
-import { useApp } from '../../lib/store';
 import { admin } from './data';
 
 interface View {
   source: AdminPolicy[];
   policies: AdminPolicy[];
-  errors: Map<string, string>;
+  errors: Map<string, unknown>;
   checked: Set<string>;
-  refreshError?: string;
+  refreshError?: unknown;
 }
 
 function initial(source: AdminPolicy[]): View {
@@ -23,7 +21,6 @@ interface Progress {
 }
 
 export function usePolicyChecks(source: AdminPolicy[]) {
-  const { locale } = useApp().state;
   const [view, setView] = useState(() => initial(source));
   const [progress, setProgress] = useState<Progress>();
   const running = useRef(false);
@@ -54,7 +51,7 @@ export function usePolicyChecks(source: AdminPolicy[]) {
           results.set(id, await admin.probePolicy(id));
           errors.delete(id);
         } catch (error) {
-          errors.set(id, formatError(locale, error));
+          errors.set(id, error);
         }
         if (!running.current) return;
         setProgress(
@@ -77,7 +74,7 @@ export function usePolicyChecks(source: AdminPolicy[]) {
       const policies = view.policies.map((p) =>
         results.has(p.id) ? { ...p, last_probe: results.get(p.id) } : p,
       );
-      setView({ ...next, policies, refreshError: formatError(locale, error) });
+      setView({ ...next, policies, refreshError: error });
     } finally {
       running.current = false;
       setProgress(undefined);
