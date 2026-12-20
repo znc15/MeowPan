@@ -44,6 +44,7 @@ func (s *Service) registerBilling(mux *http.ServeMux, secure func(http.HandlerFu
 	mux.Handle("POST /api/v1/billing/orders/{id}/cancel", user(200, bill.changeOrder))
 	mux.Handle("POST /api/v1/billing/redeem", user(200, s.redeem))
 	mux.Handle("GET /api/v1/admin/billing/orders", secure(respond(200, s.orders)))
+	mux.Handle("GET /api/v1/admin/billing/orders/export", secure(s.exportOrders))
 	mux.Handle("PATCH /api/v1/admin/billing/orders/{id}", secure(respond(200, bill.changeOrder)))
 	mux.Handle("GET /api/v1/admin/billing/plans", secure(respond(200, s.products)))
 	mux.Handle("POST /api/v1/admin/billing/plans", secure(respond(201, s.products)))
@@ -206,19 +207,7 @@ func (s *Service) orders(r *http.Request) (any, error) {
 	if !strings.Contains(r.Pattern, "/admin/") {
 		return db.Project(r.Context(), s.db, orderSQL+" WHERE user_id=? ORDER BY created_at DESC", domain.PrincipalFromContext(r.Context()).UserID)
 	}
-	var f filters
-	q := r.URL.Query()
-	for _, k := range []string{"user_id", "status", "type", "product_id"} {
-		f.equal(k, q.Get(k))
-	}
-	f.search(q.Get("q"), "order_no", "product_name", "user_name", "user_id")
-	const listing = orderColumns + `,transaction_id,buyer.user_name FROM orders
-		LEFT JOIN (SELECT id AS buyer_id, name AS user_name FROM users) buyer ON buyer.buyer_id=orders.user_id`
-	return paginate(r.Context(), s.db, r, listing, f, "created_at", map[string]string{"amount_cents": "amount_cents", "created_at": "created_at"}, func(sc scanner) (order, error) {
-		var o order
-		e := sc.Scan(&o.ID, &o.Number, &o.User, &o.Type, &o.Product, &o.Name, &o.Cycle, &o.Amount, &o.Status, &o.Payment, &o.Created, &o.Paid, &o.Expires, &o.Version, &o.Refunded, &o.Until, &o.Request, &o.Transaction, &o.UserName)
-		return o, e
-	})
+	return s.adminOrders(r)
 }
 
 func (s *Service) orderByID(ctx context.Context, id string) (map[string]any, error) {

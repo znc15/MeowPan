@@ -68,6 +68,7 @@ func TestAllRoutesEnforceSessionRoleAndCSRF(t *testing.T) {
 		"PATCH announcements/sample",
 		"DELETE announcements/sample",
 		"GET billing/orders",
+		"GET billing/orders/export",
 		"PATCH billing/orders/sample",
 		"GET billing/plans",
 		"POST billing/plans",
