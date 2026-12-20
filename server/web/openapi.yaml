@@ -570,11 +570,11 @@ paths:
         '400':
           $ref: '#/components/responses/ErrorResponse'
         '200':
-          description: 分享列表
+          description: 分享列表。收集链接带 upload_only=true，allow_preview 与 allow_download 为 false。
     post:
       operationId: createShare
       tags: [Shares]
-      summary: 创建单项分享或跨目录分享合集
+      summary: 创建单项分享、收集链接或跨目录分享合集
       description: 传 node_id 分享单项；传 node_ids 创建只读合集，按选择顺序保留未被所选父目录覆盖的成员。提取码仅在创建或重置时返回。
       requestBody:
         required: true
@@ -586,11 +586,16 @@ paths:
                 - required: [node_id]
                   not: { required: [collection_name] }
                 - required: [node_ids]
+                  properties: { upload_only: { const: false } }
               not: { required: [expires_in_days, expires_at] }
               properties:
                 node_id: { type: string }
                 node_ids: { $ref: '#/components/schemas/ShareMemberIds' }
                 collection_name: { type: string, maxLength: 80, default: 分享合集 }
+                upload_only:
+                  type: boolean
+                  default: false
+                  description: 仅用于单个未锁定文件夹。设为 true 时强制关闭列出、预览和下载，登录和匿名提交均进入投稿箱。
                 password: { type: string, writeOnly: true }
                 auto_password: { type: boolean }
                 allow_preview: { type: boolean, default: true }
@@ -607,7 +612,7 @@ paths:
         '400':
           $ref: '#/components/responses/ErrorResponse'
         '201':
-          description: 新创建的分享记录。合集返回 is_collection=true、item_count、虚拟目录 node_id（与分享 ID 相同）和 node_name（合集名称）。
+          description: 新创建的分享记录。收集链接返回 upload_only=true。合集返回 is_collection=true、item_count、虚拟目录 node_id（与分享 ID 相同）和 node_name（合集名称）。
         '404':
           $ref: '#/components/responses/ErrorResponse'
         '403':
@@ -5612,13 +5617,19 @@ paths:
                                   webhook.failed,
                                   report.reviewed,
                                   appeal.reviewed,
+                                  share.submitted,
                                 ]
                             title: { type: string }
                             report_id: { type: string, description: 仅分享处理结果和申诉通知返回 }
+                            share_id:
+                              {
+                                type: string,
+                                description: 投稿通知的收集链接 ID，detail 为目录名。,
+                              }
                             detail:
                               {
                                 type: string,
-                                description: 上传文件名、会员到期时间、失败提示、处理结果（resolved、revoked、accepted、rejected）或空字符串,
+                                description: 上传文件名、投稿目录名、会员到期时间、失败提示、处理结果（resolved、revoked、accepted、rejected）或空字符串,
                               }
                             occurred_at: { type: string, format: date-time }
                             read_at: { type: [string, 'null'], format: date-time }
@@ -6927,6 +6938,21 @@ paths:
       operationId: listShareSubmissions
       tags: [Shares]
       summary: 列出本人的待审核投稿
+      description: 省略参数返回数组。传入任一参数时返回分页对象，total 为匹配数，all_total 为所有待处理投稿数。
+      parameters:
+        - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+        - {
+            in: query,
+            name: limit,
+            schema: { type: integer, minimum: 1, maximum: 100, default: 10 },
+          }
+        - {
+            in: query,
+            name: q,
+            description: 文件名或接收目录名包含的文本,
+            schema: { type: string },
+          }
+        - { in: query, name: share_id, description: 仅列出此链接下的投稿, schema: { type: string } }
       security:
         - sessionCookie: []
         - bearerAuth: []
@@ -6942,18 +6968,21 @@ paths:
                     required: [data]
                     properties:
                       data:
-                        type: array
-                        items:
-                          type: object
-                          required:
-                            [id, share_id, parent_name, display_name, size_bytes, created_at]
-                          properties:
-                            id: { type: string }
-                            share_id: { type: string }
-                            parent_name: { type: string }
-                            display_name: { type: string }
-                            size_bytes: { type: string, pattern: '^[0-9]+$' }
-                            created_at: { type: string, format: date-time }
+                        oneOf:
+                          - type: array
+                            items: { $ref: '#/components/schemas/ShareSubmission' }
+                          - type: object
+                            required: [items, total, page, limit, total_pages, all_total]
+                            properties:
+                              items:
+                                type: array
+                                items: { $ref: '#/components/schemas/ShareSubmission' }
+                              page: { type: integer }
+                              limit: { type: integer }
+                              total_pages: { type: integer }
+                              total: { type: integer }
+                              all_total: { type: integer }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
         '401':
           $ref: '#/components/responses/ErrorResponse'
         '403':
@@ -7006,9 +7035,16 @@ paths:
               required: [approve]
               properties:
                 approve: { type: boolean }
+                conflict:
+                  type: string
+                  enum: [keep_both]
+                  description: 接收时遇到同名文件自动追加编号。省略时冲突返回 409。
+                display_name:
+                  type: string
+                  description: 接收时指定新名称，保留原扩展名，与 conflict 互斥。
       responses:
         '204':
-          description: 批准后写入原目录，拒绝后释放配额
+          description: 接收后使用投稿 ID 作为节点 ID 写入原目录，拒绝后释放配额。
         '400':
           $ref: '#/components/responses/ErrorResponse'
         '401':
@@ -7028,6 +7064,7 @@ paths:
       operationId: writeSharedContent
       tags: [Shares]
       summary: 按分享授权上传文件或替换内容
+      description: 收集链接只允许向根节点上传新文件。每链接每 IP 十分钟最多 20 次提交，每链接最多保留 100 条待处理投稿。
       security:
         - {}
         - sessionCookie: []
@@ -7049,6 +7086,10 @@ paths:
             schema: { type: string },
             description: 当前目标节点的 version，上传时使用父目录版本,
           }
+        - name: Idempotency-Key
+          in: header
+          description: 收集链接支持。每个文件分配一个唯一值；原文件原请求重试使用相同值，成功回执保留 24 小时。
+          schema: { type: string, maxLength: 128 }
         - { in: query, name: parent_id, required: false, schema: { type: string } }
         - { in: query, name: name, required: false, schema: { type: string } }
         - { in: query, name: node_id, required: false, schema: { type: string } }
@@ -7059,7 +7100,7 @@ paths:
             schema: { type: string, format: binary }
       responses:
         '200':
-          description: 上传提供 parent_id 和 name，替换仅提供 node_id。匿名新文件进入待审区，pending 为 true。
+          description: 上传提供 parent_id 和 name，替换仅提供 node_id。收集链接的所有提交和普通分享的匿名新文件进入待审区，pending 为 true。
           content:
             application/json:
               schema:
@@ -7959,6 +8000,32 @@ components:
                     properties:
                       name: { type: string }
                       parent_id: { type: string }
+    ShareSubmission:
+      type: object
+      required:
+        [
+          id,
+          share_id,
+          parent_id,
+          parent_name,
+          display_name,
+          size_bytes,
+          created_at,
+          can_approve,
+          submitter_name,
+        ]
+      properties:
+        id: { type: string }
+        share_id: { type: string }
+        parent_id: { type: string }
+        parent_name: { type: string }
+        display_name: { type: string }
+        size_bytes: { type: string, pattern: '^[0-9]+$' }
+        created_at: { type: string, format: date-time }
+        can_approve:
+          { type: boolean, description: 接收目录可用且仍在原分享范围内，提交时再次检查文件锁。 }
+        submitter_name:
+          { type: string, description: 登录提交人的昵称，匿名或账号已删除时为空字符串。 }
     PublicAccess:
       allOf:
         - { $ref: '#/components/schemas/Envelope' }
@@ -7975,6 +8042,17 @@ components:
                 allow_preview: { type: boolean }
                 allow_download: { type: boolean }
                 is_collection: { type: boolean }
+                upload_only:
+                  {
+                    type: boolean,
+                    description: 收集链接仅提供根目录 create 操作，不返回 children。,
+                  }
+                max_upload_bytes:
+                  {
+                    type: string,
+                    pattern: '^[0-9]+$',
+                    description: 收集链接解锁后返回的单文件上限，实际写入还受用户组、策略和配额限制。,
+                  }
                 item_count: { type: integer, minimum: 0 }
                 children: { type: array, items: { $ref: '#/components/schemas/Node' } }
                 node: { $ref: '#/components/schemas/Node' }
@@ -9223,6 +9301,8 @@ components:
         price_cents: { type: integer, minimum: 0 }
         derived: { type: boolean }
         rule_count: { type: integer }
+        upload_only:
+          { type: boolean, description: 收集链接不提供权限与定价编辑，不可启用预览和下载。 }
         is_collection: { type: boolean }
         item_count: { type: integer, minimum: 0 }
         id: { type: string }

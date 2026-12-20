@@ -122,6 +122,27 @@ GET /api/v1/browse?scope=tree&parent_id=folder-example&extension=zip&updated_fro
 - `GET /auth/me/version-usage` 分列历史用量与其中的回收站历史。`GET/PUT /files/{id}/version-policy` 控制单文件历史保留数量，默认 10，可设 0 至 100。版本下载和还原分别使用 `GET /files/{id}/versions/{version_id}/download`、`POST /files/{id}/versions/{version_id}/restore`。
 - `POST /files/compress` 和 `POST /files/extract` 生成后台任务。ZIP 处理上限为 2,000 项、512 MiB。启用在线 Office 时将 `MEOWPAN_WOPI_URL` 指向启用 WOPI 的 ONLYOFFICE 服务，并确保该服务能通过 HTTPS 回访本站 `/api/v1/wopi/files/`。
 
+## 收集文件
+
+向一个未锁定的文件夹收件时，调用 `POST /shares`，请求示例：
+
+```json
+{
+  "node_id": "folder-example",
+  "upload_only": true,
+  "auto_password": true,
+  "expires_in_days": 7
+}
+```
+
+1. 分享创建和列表响应带 `upload_only: true`。访问 `GET /public/shares/{token}`，按需调用 `POST /public/shares/{token}/unlock`。解锁后只能对根目录执行 `create`。访客看不到目录内容，无法预览、下载、替换、删除或再分享。此类链接不提供 ACL 和定价编辑。
+2. 每个文件单独调用 `PUT /public/shares/{token}/content?parent_id={node.id}&name={文件名}&auth_version={auth_version}`，`If-Match` 传 `node.version`，请求体为原始文件。文件名按查询参数编码。使用会话时要带 CSRF 头。每项生成独立的 `Idempotency-Key`，网络中断后重试同一项时原样复用；成功记录保留 24 小时。新文件即使同名同大小也应使用新键。更换授权版本、名称或长度后复用键返回 409。
+3. 成功返回 `200` 和 `data.pending=true`。匿名和登录访客的文件均先存入投稿箱，计入所有者配额。单文件上限为 100 MiB 和站点上限中的较小值，仍受用户组、策略和可用空间限制。每链接每 IP 十分钟最多 20 次提交，每链接最多 100 条待处理记录。
+4. `GET /share-submissions?page=1&limit=10&share_id={分享ID}&q=月报` 按链接和文件名或目录名筛选。`total` 为匹配数，`all_total` 为全部待处理数。无参数请求继续返回数组。`submitter_name` 显示登录提交人的昵称。单项下载使用 `GET /share-submissions/{id}`。
+5. `POST /share-submissions/{id}` 传 `{"approve":true,"conflict":"keep_both"}` 可自动保留同名文件，或传 `{"approve":true,"display_name":"月报-上海.pdf"}` 指定保留原扩展名的新名称。不选重名策略时遇冲突返回 409，投稿保留。成功后，投稿 ID 即新节点 ID。拒绝用 `{"approve":false}`，成功后释放空间。停止分享后仍可处理原投稿。
+
+`share.submitted` 为仅向收件人发送的站内通知。同一链接的未读提醒合并为一条，`share_id` 用于定位投稿箱，`detail` 是目标目录名。
+
 ## 分享合集
 
 不同目录里的文件和文件夹可共用一个只读链接。`POST /shares` 传 `{"node_ids":["id1","id2"],"collection_name":"项目交付"}`，可同时设置提取码、有效期、预览和下载。原单项分享仍传 `node_id`。合集选择 1 至 100 个不同的项目；选中文件夹后，服务端会去掉同批已被它包含的子项。成员列表按选择顺序排列，文件夹展示当前内容。
