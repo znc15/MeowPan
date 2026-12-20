@@ -8,6 +8,7 @@ import { Notice, Popup, Readout } from '../components/ui/Common';
 import Select from '../components/ui/Select';
 import FolderPicker from '../components/files/FolderPicker';
 import { Ebook, ImageEditor, ModelViewer } from './FileViewers';
+import { fileToolsMessages, localizedApiText } from './fileToolsLocale';
 import './file-apps.css';
 
 type Item = Pick<FileItem, 'id' | 'name'>;
@@ -28,24 +29,19 @@ export function ArchiveDialog({
   extract?: boolean;
 }) {
   const { state, set, refreshJobs, goNav, closeModal } = useApp();
+  const t = fileToolsMessages[state.locale].apps.archive;
   const a = useAction();
   const first = files[0];
-  const en = state.locale === 'en-US';
-  const title = extract
-    ? en
-      ? 'Extract archive'
-      : '在线解压'
-    : en
-      ? 'Create archive'
-      : '在线压缩';
-  const policyLabel = en ? 'Storage policy' : '存储策略';
+  const title = extract ? t.extractTitle : t.createTitle;
   const name =
     files.length > 1
       ? extract
-        ? '解压文件'
-        : '归档'
+        ? t.defaultExtractName
+        : t.defaultArchiveName
       : extract
-        ? first.name.slice(0, -4)
+        ? first.name.length > 4
+          ? first.name.slice(0, -4)
+          : t.defaultExtractName
         : first.name;
   const [target, setTarget] = useState(
     (files.length === 1 ? first.parentId : state.currentFolderId) || 'root',
@@ -57,39 +53,34 @@ export function ArchiveDialog({
         onSubmit={(e) => {
           e.preventDefault();
           const data = new FormData(e.currentTarget);
-          void a.run(
-            async () => {
-              await requestData<{ job_id: string }>(
-                '/api/v1/files/' + (extract ? 'extract' : 'compress'),
-                {
-                  method: 'POST',
-                  body: {
-                    node_ids: files.map((file) => file.id),
-                    name: value(data, 'name'),
-                    parent_id: target,
-                    policy_id: value(data, 'policy'),
-                  },
+          void a.run(async () => {
+            await requestData<{ job_id: string }>(
+              '/api/v1/files/' + (extract ? 'extract' : 'compress'),
+              {
+                method: 'POST',
+                body: {
+                  node_ids: files.map((file) => file.id),
+                  name: value(data, 'name'),
+                  parent_id: target,
+                  policy_id: value(data, 'policy'),
                 },
-              );
-              set('selectedIds', new Set<string>());
-              set('taskFilter', 'all');
-              closeModal();
-              goNav('tasks');
-              await refreshJobs();
-            },
-            en ? 'Added to tasks' : '已加入任务中心',
-          );
+              },
+            );
+            set('selectedIds', new Set<string>());
+            set('taskFilter', 'all');
+            closeModal();
+            goNav('tasks');
+            await refreshJobs();
+          }, t.submitted);
         }}
       >
         <div className="mp-row">
           {extract ? <PackageOpen size={18} /> : <Archive size={18} />}
           <span className="min-w-0 flex-1 select-text [overflow-wrap:anywhere]">{first.name}</span>
-          {files.length > 1 && (
-            <small>{en ? 'Items: ' + files.length : '共 ' + files.length + ' 项'}</small>
-          )}
+          {files.length > 1 && <small>{t.items(files.length)}</small>}
         </div>
         <label className="mp-field">
-          {extract ? (en ? 'New folder name' : '新文件夹名称') : en ? 'Archive name' : '压缩包名称'}
+          {extract ? t.folderName : t.archiveName}
           <input
             name="name"
             required
@@ -100,17 +91,17 @@ export function ArchiveDialog({
           />
         </label>
         <div className="mp-field">
-          {en ? 'Save to' : '保存到'}
+          {t.saveTo}
           <FolderPicker value={target} onChange={setTarget} disabled={a.busy} />
         </div>
         <label className="mp-field">
-          {policyLabel}
+          {t.policy}
           <Select
             name="policy"
-            label={policyLabel}
+            label={t.policy}
             defaultValue=""
             options={{
-              '': en ? 'Automatic' : '自动选择',
+              '': t.automatic,
               ...Object.fromEntries(
                 state.policies.filter((p) => p.enabled && p.id).map((p) => [p.id, p.label]),
               ),
@@ -120,10 +111,10 @@ export function ArchiveDialog({
         <Notice error={a.error} />
         <div className="mp-end">
           <button type="button" className="mp-text" onClick={closeModal}>
-            {en ? 'Cancel' : '取消'}
+            {t.cancel}
           </button>
           <button className="mp-button" disabled={a.busy}>
-            {extract ? (en ? 'Extract' : '解压') : en ? 'Compress' : '压缩'}
+            {extract ? t.extract : t.compress}
           </button>
         </div>
       </form>
@@ -133,13 +124,14 @@ export function ArchiveDialog({
 
 function ArchivePreview({ file }: FileProps) {
   const { openModal, state } = useApp();
-  const en = state.locale === 'en-US';
+  const locale = state.locale;
+  const t = fileToolsMessages[locale].apps.archive;
   const [query, search] = useState('');
   const source = useResource(
     useCallback(() => requestData<ArchiveContents>(filePath(file) + '/archive'), [file]),
   );
   return (
-    <Popup title={en ? 'Archive contents' : '压缩包内容'}>
+    <Popup title={t.previewTitle}>
       <div className="select-text font-semibold [overflow-wrap:anywhere]">{file.name}</div>
       <Readout source={source}>
         {(data) => {
@@ -152,8 +144,8 @@ function ArchivePreview({ file }: FileProps) {
                 <input
                   type="search"
                   className="mp-input"
-                  aria-label={en ? 'Search archive' : '查找压缩包内容'}
-                  placeholder={en ? 'Find files or folders' : '查找文件或文件夹'}
+                  aria-label={t.searchLabel}
+                  placeholder={t.searchPlaceholder}
                   value={query}
                   onChange={(e) => search(e.target.value)}
                 />
@@ -166,33 +158,19 @@ function ArchivePreview({ file }: FileProps) {
                       {e.path}
                     </span>
                     {!e.folder && (
-                      <small className="shrink-0 tabular-nums">{bytes(e.size_bytes)}</small>
+                      <small className="shrink-0 tabular-nums">{bytes(e.size_bytes, locale)}</small>
                     )}
                   </li>
                 ))}
-                {!matches.length && (
-                  <li className="mp-empty">
-                    {query
-                      ? en
-                        ? 'No matches'
-                        : '没有匹配项'
-                      : en
-                        ? 'Empty archive'
-                        : '压缩包为空'}
-                  </li>
-                )}
+                {!matches.length && <li className="mp-empty">{query ? t.noMatches : t.empty}</li>}
               </ul>
               <div className="mp-split">
-                <small>
-                  {en
-                    ? `Items: ${data.entries.length} / Extracted: ${bytes(data.total_bytes)}`
-                    : `共 ${data.entries.length} 项 / 解压后 ${bytes(data.total_bytes)}`}
-                </small>
+                <small>{t.summary(data.entries.length, bytes(data.total_bytes, locale))}</small>
                 <button
                   className="mp-button"
                   onClick={() => openModal(<ArchiveDialog files={[file]} extract />)}
                 >
-                  {en ? 'Extract to…' : '解压到…'}
+                  {t.extractTo}
                 </button>
               </div>
             </>
@@ -228,7 +206,7 @@ function OfficeFrame({ session, file }: { session: OfficeSession; file: Item }) 
       </form>
       <iframe
         name="meowpan-office"
-        title={state.locale === 'en-US' ? 'Office Online' : '在线 Office'}
+        title={fileToolsMessages[state.locale].apps.office.title}
         className="mp-office-frame"
         referrerPolicy="no-referrer"
         allow="clipboard-read; clipboard-write; fullscreen"
@@ -240,7 +218,7 @@ function OfficeFrame({ session, file }: { session: OfficeSession; file: Item }) 
 
 function OfficeLaunch({ file, options }: { file: Item; options: OfficeOptions }) {
   const { openModal, state } = useApp();
-  const en = state.locale === 'en-US';
+  const t = fileToolsMessages[state.locale].apps.office;
   const a = useAction();
   function launch(mode: 'view' | 'edit') {
     void a.run(async () => {
@@ -252,11 +230,11 @@ function OfficeLaunch({ file, options }: { file: Item; options: OfficeOptions })
     }, '');
   }
   return (
-    <Popup title={en ? 'Office Online' : '在线 Office'}>
+    <Popup title={t.title}>
       <div>
-        {en ? 'Allow ' : '允许 '}
-        <strong>{options.host}</strong>
-        {en ? ` to open “${file.name}”?` : ` 打开「${file.name}」？`}
+        {t.allowBefore}
+        <strong className="break-all">{options.host}</strong>
+        {t.allowAfter(file.name)}
       </div>
       <Notice error={a.error} />
       <div className="mp-end">
@@ -266,12 +244,12 @@ function OfficeLaunch({ file, options }: { file: Item; options: OfficeOptions })
             disabled={a.busy}
             onClick={() => launch('view')}
           >
-            {en ? 'Open read-only' : '只读打开'}
+            {t.readOnly}
           </button>
         )}
         {options.can_write && (
           <button className="mp-button" disabled={a.busy} onClick={() => launch('edit')}>
-            {en ? 'Edit together' : '协作编辑'}
+            {t.edit}
           </button>
         )}
       </div>
@@ -295,7 +273,7 @@ function OfficeEntry({ file }: { file: Item }) {
       onClick={() => openModal(<OfficeLaunch file={file} options={options} />)}
     >
       <FilePenLine size={16} />
-      {state.locale === 'en-US' ? 'Office Online' : '在线 Office'}
+      {fileToolsMessages[state.locale].apps.actions.office}
     </button>
   ) : null;
 }
@@ -318,26 +296,30 @@ function duration(seconds: number) {
     .join(':');
 }
 function Media({ file }: FileProps) {
-  const { openModal } = useApp();
+  const { openModal, state } = useApp();
+  const locale = state.locale;
+  const t = fileToolsMessages[locale].apps.media;
   const path = filePath(file) + '/media';
   const info = useResource(useCallback(() => requestData<Metadata>(path), [path]));
   const [playback, setPlayback] = useState<Partial<Metadata>>({});
   const meta = { ...playback, ...info.data };
+  const errorDetail = info.error ? localizedApiText(locale, info.error, '') : '';
   const detail = [
     meta.format?.toUpperCase(),
     meta.width && meta.height ? meta.width + ' × ' + meta.height : null,
     meta.duration_seconds != null ? duration(meta.duration_seconds) : null,
     meta.codec,
     meta.sample_rate ? meta.sample_rate / 1000 + ' kHz' : null,
-    meta.channels ? meta.channels + ' 声道' : null,
+    meta.channels ? t.channels(meta.channels) : null,
   ].filter(Boolean);
-  const edit = info.data && /\.(png|jpe?g)$/i.test(file.name) && !file.locked;
+  const edit = file.type === 'image' && /\.(png|jpe?g)$/i.test(file.name) && !file.locked;
   return (
     <div className="mp-stack !gap-2">
       {file.type === 'video' &&
         (info.error || (info.data && info.data.duration_seconds == null)) && (
           <video
             hidden
+            muted
             preload="metadata"
             crossOrigin="use-credentials"
             src={api.files.previewUrl(file.id)}
@@ -352,6 +334,21 @@ function Media({ file }: FileProps) {
           />
         )}
       {detail.length > 0 && <div className="mp-sub tabular-nums">{detail.join(' / ')}</div>}
+      {info.error && (
+        <div role="alert" className="flex flex-wrap items-center gap-2 text-[12px] md-text-variant">
+          <span className="min-w-0 break-words">
+            {t.loadError}
+            {errorDetail && <span className="block break-words">{errorDetail}</span>}
+          </span>
+          <button
+            type="button"
+            className="md-btn-text rounded-lg px-2 py-1 text-[12px] font-semibold whitespace-nowrap"
+            onClick={info.reload}
+          >
+            {fileToolsMessages[locale].common.retry}
+          </button>
+        </div>
+      )}
       {edit && (
         <button
           className="mp-tonal justify-self-start"
@@ -359,7 +356,7 @@ function Media({ file }: FileProps) {
           onClick={() => openModal(<ImageEditor file={file} />)}
         >
           <ImagePlus size={16} />
-          编辑图片
+          {t.editImage}
         </button>
       )}
     </div>
@@ -368,7 +365,7 @@ function Media({ file }: FileProps) {
 
 export default function FileApps({ file }: FileProps) {
   const { openModal, state } = useApp();
-  const en = state.locale === 'en-US';
+  const t = fileToolsMessages[state.locale].apps;
   if (file.type === 'folder') return null;
   if (isZip(file))
     return (
@@ -377,12 +374,12 @@ export default function FileApps({ file }: FileProps) {
           className="md-btn-filled"
           data-action="preview"
           data-id={file.id}
-          title={en ? 'Preview ZIP' : '预览压缩包'}
+          title={t.actions.previewZip}
           type="button"
           onClick={() => openModal(<ArchivePreview file={file} />)}
         >
           <Archive size={16} aria-hidden="true" />
-          {en ? 'View contents' : '查看内容'}
+          {t.actions.viewZip}
         </button>
         <button
           className="md-btn-tonal"
@@ -390,7 +387,7 @@ export default function FileApps({ file }: FileProps) {
           onClick={() => openModal(<ArchiveDialog files={[file]} extract />)}
         >
           <PackageOpen size={16} aria-hidden="true" />
-          {en ? 'Extract to…' : '解压到…'}
+          {t.actions.extractTo}
         </button>
       </div>
     );
@@ -398,7 +395,7 @@ export default function FileApps({ file }: FileProps) {
     return (
       <button className="mp-tonal" type="button" onClick={() => openModal(<Ebook file={file} />)}>
         <BookOpen size={16} />
-        {en ? 'Read book' : '阅读电子书'}
+        {t.actions.readBook}
       </button>
     );
   if (/\.obj$/i.test(file.name) && file.size <= 8 * 1024 * 1024)
@@ -409,11 +406,10 @@ export default function FileApps({ file }: FileProps) {
         onClick={() => openModal(<ModelViewer file={file} />)}
       >
         <Box size={16} />
-        {en ? 'View 3D model' : '预览 3D 模型'}
+        {t.actions.viewModel}
       </button>
     );
-  if (officeFile.test(file.name))
-    return state.features.download_enabled ? <OfficeButton key={file.etag} file={file} /> : null;
+  if (officeFile.test(file.name)) return <OfficeButton key={file.etag} file={file} />;
   if (file.type === 'image' || file.type === 'video')
     return <Media key={file.id + file.version} file={file} />;
   return null;

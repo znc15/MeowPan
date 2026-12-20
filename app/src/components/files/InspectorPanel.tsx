@@ -13,22 +13,21 @@ import {
   type NodeDTO,
 } from '../../lib/api';
 import { useAction, useResource } from '../../lib/resources';
-import { Confirm, Notice, Popup } from '../ui/Common';
+import { Notice, Popup } from '../ui/Common';
 import Pagination, { usePagination } from '../ui/Pagination';
 import Spinner from '../ui/Spinner';
 import { useApp } from '../../lib/store';
 import { folderPath } from '../../lib/browse';
-import { messages, type Locale } from '../../lib/i18n';
+import { messages } from '../../lib/i18n';
 import { formatBytes, getFileMeta } from '../../lib/format';
 import { FOLDER_COLORS, FOLDER_EMOJIS } from '../../lib/fixtures';
 import { Icon } from '../ui/Icon';
 import { getFolderVisual, useFileActions, useOperationFeedback } from './fileUtils';
 import { FileImagePreview, PreviewDialog, RenameDialog, ShareDialog } from './FileDialogs';
 import './inspector-panel.css';
+import { inspectorCopy, presetTags } from './inspectorLocale';
 
 type InspectorTabId = 'details' | 'versions' | 'activity';
-
-const presetTags = ['置顶', '重要', '归档', '公开'];
 
 interface FileDetail extends FileDetailDTO {
   policy?: VersionPolicy;
@@ -42,8 +41,8 @@ function formatTime(iso?: string | null): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-function formatGBDecimal(bytes: number): string {
-  if (!Number.isFinite(bytes)) return '暂无数据';
+function formatGBDecimal(bytes: number, noData: string): string {
+  if (!Number.isFinite(bytes)) return noData;
   return `${(bytes / 1e9).toFixed(2)} GB`;
 }
 
@@ -87,13 +86,15 @@ async function copyText(value: string): Promise<boolean> {
 }
 
 export default function InspectorPanel() {
-  const { downloadZip } = useFileActions();
+  const { downloadFile, downloadZip } = useFileActions();
   const { state, set, toast, openModal, refreshFiles } = useApp();
   const notify = useOperationFeedback();
   const isWide = useIsWide();
   const en = state.locale === 'en-US';
-  const t = messages[state.locale];
-  const closeLabel = en ? 'Close details' : '关闭详情面板';
+  const locale = state.locale;
+  const t = messages[locale];
+  const copy = inspectorCopy[locale];
+  const closeLabel = copy.closeDetails;
   const item = state.files.find((f) => f.id === state.inspectedId) || null;
   const inspectedId = state.inspectedId;
   const [loaded, setDetail] = useState<FileDetail | null>(null);
@@ -134,12 +135,8 @@ export default function InspectorPanel() {
             if (!current)
               setDetailError(
                 policy
-                  ? en
-                    ? 'Version changed. Refresh to continue.'
-                    : '版本已变化，请刷新'
-                  : en
-                    ? 'Could not load version settings'
-                    : '读取版本设置失败',
+                  ? inspectorCopy[locale].versionChanged
+                  : inspectorCopy[locale].policyLoadError,
               );
           }
         } catch (err) {
@@ -156,7 +153,7 @@ export default function InspectorPanel() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [inspectedId, detailReload, item?.version, en]);
+  }, [inspectedId, detailReload, item?.version, locale]);
 
   const expires = detail?.policy?.dav_locked_until;
   useEffect(() => {
@@ -197,6 +194,7 @@ export default function InspectorPanel() {
 
   // ---- No-item / non-file-page overview -------------------------------------------------
   if (!item || !detailNav) {
+    const noData = messages[state.locale].noData;
     const totalSize = state.files.reduce((acc, f) => acc + (f.size || 0), 0);
     const pageName =
       state.nav === 'files' && state.currentFolderId !== 'root'
@@ -204,13 +202,13 @@ export default function InspectorPanel() {
         : messages[state.locale].nav[state.nav];
 
     const content = (
-      <>
+      <div data-inspector-overview>
         <div className="mb-4 flex h-9 items-center justify-between">
-          <span className="text-[15px] font-semibold md-text">页面概览</span>
+          <span className="text-[15px] font-semibold md-text">{copy.overview}</span>
           <button
             type="button"
             onClick={() => set('inspectorOpen', false)}
-            aria-label={closeLabel}
+            aria-label={copy.closeOverview}
             className="md-btn-text md-ripple flex h-8 w-8 items-center justify-center rounded-[9px]"
           >
             <Icon name="x" className="h-4 w-4" />
@@ -226,39 +224,42 @@ export default function InspectorPanel() {
           >
             <Icon name="hard-drive" className="h-6 w-6" />
           </div>
-          <div className="text-[15px] font-semibold md-text">{pageName}</div>
+          <div className="min-w-0 text-[15px] font-semibold [overflow-wrap:anywhere] md-text">
+            {pageName}
+          </div>
           {detailNav ? (
             <div className="tabular-nums mt-1 text-[12px] md-text-variant">
               {state.filePage
-                ? `共 ${state.filePage.total} 项 / 本页 ${totalSize ? formatBytes(totalSize) : '0 B'}`
-                : '暂无数据'}
+                ? copy.pageSummary(state.filePage.total, totalSize ? formatBytes(totalSize) : '0 B')
+                : noData}
             </div>
           ) : null}
         </div>
         <div className="md-container space-y-2.5 rounded-[16px] p-4 text-[13px]">
           <div className="flex justify-between gap-2">
-            <span className="md-text-variant">默认存储节点</span>
+            <span className="md-text-variant">{copy.defaultPolicy}</span>
             <span className="min-w-0 text-right [overflow-wrap:anywhere] font-semibold md-text">
               {state.defaultPolicy}
             </span>
           </div>
           <div className="flex justify-between gap-2">
-            <span className="md-text-variant">存储用量</span>
-            <span className="tabular-nums font-semibold md-text">
-              {formatGBDecimal(state.quotaUsedBytes)} / {formatGBDecimal(state.quotaLimitBytes)}
+            <span className="md-text-variant">{copy.storageUsage}</span>
+            <span className="tabular-nums text-right font-semibold md-text">
+              {formatGBDecimal(state.quotaUsedBytes, noData)} /{' '}
+              {formatGBDecimal(state.quotaLimitBytes, noData)}
             </span>
           </div>
           {state.authenticated && state.inspectorOpen ? (
             <HistoryUsage key={state.quotaUsedBytes} />
           ) : null}
           <div className="flex justify-between gap-2">
-            <span className="md-text-variant">可用存储策略</span>
+            <span className="md-text-variant">{copy.availablePolicies}</span>
             <span className="font-semibold md-text">
-              {state.policies.filter((p) => p.enabled !== false).length} 个
+              {copy.policyCount(state.policies.filter((p) => p.enabled !== false).length)}
             </span>
           </div>
         </div>
-      </>
+      </div>
     );
 
     if (isWide) return content;
@@ -268,7 +269,7 @@ export default function InspectorPanel() {
         className="fixed inset-0 z-40 xl:hidden"
         role="dialog"
         aria-modal="true"
-        aria-label="页面概览"
+        aria-label={copy.overview}
       >
         <div
           className="mp-backdrop-fade absolute inset-0 bg-black/40"
@@ -285,58 +286,40 @@ export default function InspectorPanel() {
   const fv = item.type === 'folder' ? getFolderVisual(item) : null;
   const node = detail?.node;
   const tags = item.tags ?? [];
-  const customTags = tags.filter((tag) => !presetTags.includes(tag));
+  const customTags = tags.filter((tag) => !presetTags.some((preset) => preset.value === tag));
   const customMeta = item.customMeta || {};
-  const etag = node?.etag ?? item.etag;
+  const etag = item.etag ?? node?.etag;
   const sha256 = detail?.node.sha256 || (item.hash && item.hash !== '—' ? item.hash : '');
   const policyName = node?.policy_name || item.policy;
   const displaySize = node?.size_bytes ?? String(item.size);
   const mimeType = node?.mime_type || item.mimeType;
   const folder = item.type === 'folder';
   const zip = isZip(item);
-  const title = folder ? (en ? 'Folder details' : '文件夹详情') : en ? 'File details' : '文件详情';
+  const title = folder ? copy.folderDetails : copy.fileDetails;
   const locked = node ? node.locked : Boolean(item.locked);
   const starred = node ? node.starred : Boolean(item.starred);
-  const starLabel = starred ? (en ? 'Unstar' : '取消星标') : en ? 'Star' : '加星标';
-  const lockedText = en ? 'Locked' : '已锁定';
-  const unlockedText = en ? 'Unlocked' : '正常';
-  const davText = en ? 'WebDAV lock' : 'WebDAV 已锁定';
+  const starLabel = starred ? copy.unstar : copy.star;
+  const lockedText = copy.locked;
+  const unlockedText = copy.unlocked;
+  const davText = copy.davLocked;
   const lockLabel = expires
-    ? (en ? 'WebDAV locked until ' : 'WebDAV 锁定至 ') + formatTime(expires)
+    ? copy.lockUntil(formatTime(expires))
     : locked
-      ? en
-        ? 'Unlock'
-        : '解除锁定'
-      : en
-        ? 'Lock'
-        : '锁定文件';
-  const typeLabel = zip
-    ? en
-      ? 'ZIP archive'
-      : 'ZIP 压缩包'
-    : en
-      ? {
-          folder: 'Folder',
-          image: 'Image',
-          pdf: 'PDF',
-          doc: 'Document',
-          code: 'Code / config',
-          video: 'Media',
-          archive: 'Archive',
-        }[item.type]
-      : meta.label;
+      ? copy.unlock
+      : copy.lockFile;
+  const typeLabel = copy.typeLabels[zip ? 'zip' : item.type] ?? copy.typeLabels.file;
 
   const versions = detail
     ? detail.versions.slice().sort((a, b) => b.version_no - a.version_no)
     : [];
 
   const tabs: Array<{ id: InspectorTabId; label: string }> = [
-    { id: 'details', label: en ? 'Properties' : '属性' },
+    { id: 'details', label: copy.tabProperties },
     {
       id: 'versions',
-      label: (en ? 'Versions' : '版本') + (detail ? ' (' + versions.length + ')' : ''),
+      label: copy.tabVersions + (detail ? ' (' + versions.length + ')' : ''),
     },
-    { id: 'activity', label: en ? 'Activity' : '动态' },
+    { id: 'activity', label: copy.tabActivity },
   ];
 
   const patchItem = async (body: Parameters<typeof api.files.patch>[1], okMessage?: string) => {
@@ -356,11 +339,11 @@ export default function InspectorPanel() {
     }
   };
 
-  const toggleTag = async (tag: string) => {
+  const toggleTag = async (tag: string, label = tag) => {
     const next = tags.includes(tag) ? tags.filter((t) => t !== tag) : [...tags, tag];
     await patchItem(
       { tags: next },
-      tags.includes(tag) ? `已移除标签：${tag}` : `已添加标签：${tag}`,
+      tags.includes(tag) ? copy.tagRemoved(label) : copy.tagAdded(label),
     );
   };
 
@@ -372,14 +355,14 @@ export default function InspectorPanel() {
       setNewTag('');
       return;
     }
-    const ok = await patchItem({ tags: [...tags, tag] }, `已添加标签：${tag}`);
+    const ok = await patchItem({ tags: [...tags, tag] }, copy.tagAdded(tag));
     if (ok) setNewTag('');
   };
 
   const removeMeta = async (key: string) => {
     const next = { ...customMeta };
     delete next[key];
-    await patchItem({ custom_meta: next }, '已删除自定义属性');
+    await patchItem({ custom_meta: next }, copy.metaRemoved);
   };
 
   const chooseFolderColor = async (colorId: string) => {
@@ -392,33 +375,18 @@ export default function InspectorPanel() {
 
   const toggleLock = async () => {
     const next = !locked;
-    await patchItem(
-      { locked: next },
-      next ? (en ? 'Locked' : '已锁定文件') : en ? 'Unlocked' : '已解除锁定',
-    );
+    await patchItem({ locked: next }, next ? copy.lockedDone : copy.unlockedDone);
   };
 
   const toggleStar = async () => {
     const next = !starred;
-    await patchItem(
-      { starred: next },
-      next ? (en ? 'Starred' : '已加星标') : en ? 'Unstarred' : '已取消星标',
-    );
+    await patchItem({ starred: next }, next ? copy.starredDone : copy.unstarredDone);
   };
 
   const handleCopyHash = async () => {
     if (!sha256) return;
     const ok = await copyText(sha256);
-    toast(
-      ok
-        ? en
-          ? 'SHA-256 copied'
-          : '已复制 SHA-256'
-        : en
-          ? 'Copy failed. Select the value to copy it.'
-          : '复制失败，请手动选择复制',
-      ok ? 'success' : 'error',
-    );
+    toast(ok ? copy.hashCopied : copy.hashCopyFailed, ok ? 'success' : 'error');
   };
 
   const goIntoFolder = (folderId: string) => {
@@ -453,8 +421,8 @@ export default function InspectorPanel() {
           type="button"
           data-action="rename"
           data-id={item.id}
-          title={en ? 'Rename' : '重命名'}
-          aria-label={en ? 'Rename' : '重命名'}
+          title={copy.rename}
+          aria-label={copy.rename}
           onClick={() => openModal(<RenameDialog file={item} />)}
         >
           <Icon name="pencil" />
@@ -495,7 +463,7 @@ export default function InspectorPanel() {
         {folder ? (
           <button type="button" data-open-folder={item.id} onClick={() => goIntoFolder(item.id)}>
             <Icon name="folder-open" />
-            {en ? 'Open' : '打开目录'}
+            {copy.openFolder}
           </button>
         ) : (
           !zip && (
@@ -506,18 +474,25 @@ export default function InspectorPanel() {
               onClick={() => openModal(<PreviewDialog file={item} />)}
             >
               <Icon name="eye" />
-              {en ? 'Preview' : '预览'}
+              {copy.preview}
             </button>
           )
         )}
         {folder && state.features.download_enabled && (
           <button type="button" data-download-folder={item.id} onClick={() => downloadZip([item])}>
             <Icon name="download-cloud" />
-            {en ? 'Download ZIP' : '打包下载'}
+            {copy.downloadZip}
           </button>
         )}
         {!folder && state.features.download_enabled && (
-          <a href={api.files.downloadUrl(item.id)} download={item.name}>
+          <a
+            href={api.files.downloadUrl(item.id)}
+            download={item.name}
+            onClick={(event) => {
+              event.preventDefault();
+              downloadFile(item);
+            }}
+          >
             <Icon name="download" />
             {t.home.download}
           </a>
@@ -529,14 +504,19 @@ export default function InspectorPanel() {
           onClick={() => openModal(<ShareDialog file={item} />)}
         >
           <Icon name="share-2" />
-          {en ? 'Share' : '分享'}
+          {copy.share}
         </button>
         {folder ? (
           <DirectoryLinks file={item} />
         ) : (
-          <button type="button" onClick={() => openModal(<DirectLinks file={item} />)}>
+          <button
+            type="button"
+            data-action="direct-link"
+            data-id={item.id}
+            onClick={() => openModal(<DirectLinks file={item} />)}
+          >
             <Icon name="link-2" />
-            {en ? 'Direct link' : '获取直链'}
+            {copy.directLink}
           </button>
         )}
       </div>
@@ -568,7 +548,7 @@ export default function InspectorPanel() {
             onClick={() => setDetailReload((n) => n + 1)}
             className="shrink-0 rounded-[7px] px-2 py-1 text-[12px] font-semibold underline"
           >
-            {en ? 'Retry' : '重试'}
+            {copy.retry}
           </button>
         </div>
       ) : null}
@@ -580,17 +560,17 @@ export default function InspectorPanel() {
             <div className="mp-inspector-properties">
               <dl>
                 <div>
-                  <dt>{en ? 'Storage policy' : '存储策略'}</dt>
-                  <dd>{policyName}</dd>
+                  <dt>{copy.storagePolicy}</dt>
+                  <dd>{policyName || '—'}</dd>
                 </div>
                 {mimeType && (
                   <div>
-                    <dt>{en ? 'MIME type' : 'MIME 类型'}</dt>
+                    <dt>{copy.mimeType}</dt>
                     <dd>{mimeType}</dd>
                   </div>
                 )}
                 <div>
-                  <dt>{en ? 'Status' : '文件状态'}</dt>
+                  <dt>{copy.status}</dt>
                   <dd>
                     <button
                       type="button"
@@ -615,7 +595,7 @@ export default function InspectorPanel() {
                   </dd>
                 </div>
                 <div>
-                  <dt>{en ? 'Created' : '创建时间'}</dt>
+                  <dt>{copy.created}</dt>
                   <dd>
                     <FileTime iso={node?.created_at} fallback={item.createdAt} />
                   </dd>
@@ -637,15 +617,15 @@ export default function InspectorPanel() {
                         data-copy-hash={sha256}
                         onClick={() => void handleCopyHash()}
                         className="md-btn-text"
-                        aria-label={en ? 'Copy SHA-256' : '复制 SHA-256'}
+                        aria-label={copy.copyHashAria}
                       >
                         <Icon name="copy" className="h-3.5 w-3.5" />
-                        {en ? 'Copy' : '复制'}
+                        {copy.copy}
                       </button>
                     </>
                   ) : (
-                    <div className="flex justify-between py-2 md-text-variant">
-                      SHA-256 <span>{en ? 'Pending' : '待计算'}</span>
+                    <div className="mp-inspector-hash-pending flex justify-between py-2 md-text-variant">
+                      SHA-256 <span>{copy.hashPending}</span>
                     </div>
                   )}
                 </div>
@@ -654,9 +634,9 @@ export default function InspectorPanel() {
             <PolicyActions file={item} />
 
             {item.type === 'folder' ? (
-              <div className="mt-4">
+              <div className="mt-4" data-inspector-section="folder-visual">
                 <div className="mb-2 text-[12px] font-semibold md-text-variant">
-                  {en ? 'Folder color and icon' : '目录配色与图标'}
+                  {copy.folderVisualTitle}
                 </div>
                 <div className="mb-2 flex flex-wrap items-center gap-1.5">
                   {FOLDER_COLORS.map((c) => (
@@ -666,7 +646,7 @@ export default function InspectorPanel() {
                       data-folder-color={c.id}
                       data-id={item.id}
                       disabled={busy}
-                      aria-label={en ? 'Folder color: ' + c.id : `目录配色 ${c.label}`}
+                      aria-label={copy.folderColorAria(c.id, c.label)}
                       onClick={() => void chooseFolderColor(c.id)}
                       className={`flex h-7 w-7 items-center justify-center rounded-[8px] border-[0.5px] disabled:opacity-60 ${
                         (item.folderColor || 'amber') === c.id
@@ -686,13 +666,7 @@ export default function InspectorPanel() {
                       data-folder-emoji={em}
                       data-id={item.id}
                       disabled={busy}
-                      aria-label={
-                        em
-                          ? (en ? 'Folder icon ' : '目录图标 ') + em
-                          : en
-                            ? 'Default folder icon'
-                            : '默认文件夹图标'
-                      }
+                      aria-label={em ? copy.folderIconAria(em) : copy.defaultFolderIcon}
                       onClick={() => void chooseFolderEmoji(em)}
                       className={`md-chip flex h-7 w-7 items-center justify-center rounded-[8px] text-[13px] disabled:opacity-60 ${
                         (item.folderEmoji || '') === em ? 'active' : ''
@@ -705,57 +679,54 @@ export default function InspectorPanel() {
               </div>
             ) : null}
 
-            <div className="mt-4">
-              <div className="mb-2 text-[12px] font-semibold md-text-variant">
-                {en ? 'Tags' : '标签'}
-              </div>
-              <div className="flex flex-wrap gap-1.5">
+            <div className="mt-4" data-inspector-section="tags">
+              <div className="mb-2 text-[12px] font-semibold md-text-variant">{copy.tagsTitle}</div>
+              <div className="mp-inspector-tags">
                 {presetTags.map((tag) => {
-                  const has = tags.includes(tag);
+                  const has = tags.includes(tag.value);
+                  const label = en ? tag.en : tag.zh;
                   return (
                     <button
-                      key={tag}
+                      key={tag.value}
                       type="button"
-                      data-toggle-tag={tag}
+                      data-toggle-tag={tag.value}
                       data-id={item.id}
                       disabled={busy}
-                      onClick={() => void toggleTag(tag)}
-                      className={`md-chip rounded-[8px] px-2.5 py-1 text-[12px] font-medium disabled:opacity-60 ${
+                      aria-pressed={has}
+                      onClick={() => void toggleTag(tag.value, label)}
+                      className={`mp-inspector-tag md-chip rounded-[8px] disabled:opacity-60 ${
                         has ? 'active' : ''
                       }`}
                     >
                       {has ? '✓ ' : '+ '}
-                      {tag}
+                      {label}
                     </button>
                   );
                 })}
               </div>
               {customTags.length > 0 ? (
-                <div className="mt-2 flex flex-wrap gap-1.5">
+                <div className="mp-inspector-tags mt-2">
                   {customTags.map((tag) => (
                     <button
                       key={tag}
                       type="button"
                       disabled={busy}
                       onClick={() => void toggleTag(tag)}
-                      className="md-chip active rounded-[8px] px-2.5 py-1 text-[12px] font-medium disabled:opacity-60"
-                      aria-label={(en ? 'Remove tag ' : '移除标签 ') + tag}
+                      className="mp-inspector-tag md-chip active rounded-[8px] disabled:opacity-60"
+                      aria-label={copy.removeTagAria(tag)}
                     >
                       {tag} ×
                     </button>
                   ))}
                 </div>
               ) : null}
-              <form
-                onSubmit={(e) => void handleAddTag(e)}
-                className="mt-2 flex items-center gap-1.5"
-              >
+              <form onSubmit={(e) => void handleAddTag(e)} className="mt-2 flex items-center gap-2">
                 <input
                   type="text"
                   value={newTag}
                   onChange={(e) => setNewTag(e.target.value)}
-                  placeholder={en ? 'Add a tag' : '添加自定义标签'}
-                  aria-label={en ? 'Add a tag' : '添加自定义标签'}
+                  placeholder={copy.addTagPlaceholder}
+                  aria-label={copy.addTagPlaceholder}
                   className="mp-hairline md-container-low md-text h-9 min-w-0 flex-1 rounded-[8px] px-2.5 text-[12px]"
                 />
                 <button
@@ -763,15 +734,15 @@ export default function InspectorPanel() {
                   disabled={busy || !newTag.trim()}
                   className="md-btn-tonal h-9 shrink-0 rounded-[8px] px-3 text-[12px] font-semibold disabled:opacity-50"
                 >
-                  {en ? 'Add' : '添加'}
+                  {copy.add}
                 </button>
               </form>
             </div>
 
-            <div className="mt-4">
-              <div className="mb-2 flex items-center justify-between">
+            <div className="mt-4" data-inspector-section="meta">
+              <div className="mb-2 flex items-center justify-between gap-2">
                 <span className="text-[12px] font-semibold md-text-variant">
-                  {en ? 'Custom properties' : '自定义属性'}
+                  {copy.customProperties}
                 </span>
                 <button
                   type="button"
@@ -781,10 +752,10 @@ export default function InspectorPanel() {
                       <AddMetaDialog fileId={item.id} etag={etag} customMeta={customMeta} />,
                     )
                   }
-                  className="text-[12px] font-semibold hover:underline"
+                  className="shrink-0 text-[12px] font-semibold hover:underline"
                   style={{ color: 'var(--md-primary)' }}
                 >
-                  {en ? '+ Add property' : '+ 添加属性'}
+                  {copy.addProperty}
                 </button>
               </div>
               <div className="space-y-1.5">
@@ -797,23 +768,27 @@ export default function InspectorPanel() {
                       <button
                         type="button"
                         data-search-meta={mv}
-                        title={en ? 'Search by value' : '点击按此属性值搜索'}
+                        title={copy.searchMetaTitle}
                         onClick={() => {
                           set('search', mv);
-                          toast(`已按属性值筛选：${mv}`);
+                          toast(copy.filterMeta(mv));
                         }}
-                        className="grid min-w-0 gap-0.5 text-left hover:underline"
+                        className="grid min-w-0 flex-1 gap-0.5 text-left hover:underline"
                       >
-                        <span className="text-[12px] md-text-variant">{mk}:</span>
-                        <span className="font-semibold md-text">{mv}</span>
+                        <span className="min-w-0 text-[12px] [overflow-wrap:anywhere] md-text-variant">
+                          {mk}:
+                        </span>
+                        <span className="min-w-0 font-semibold [overflow-wrap:anywhere] md-text">
+                          {mv}
+                        </span>
                       </button>
                       <button
                         type="button"
                         data-del-meta-key={mk}
                         data-id={item.id}
                         disabled={busy}
-                        title={en ? 'Delete property' : '删除属性'}
-                        aria-label={(en ? 'Delete property ' : '删除属性 ') + mk}
+                        title={copy.deletePropertyTitle}
+                        aria-label={copy.deletePropertyAria(mk)}
                         onClick={() => void removeMeta(mk)}
                         className="md-text-variant flex h-8 w-8 shrink-0 items-center justify-center hover:text-[var(--rx-red-11)] disabled:opacity-50"
                       >
@@ -822,9 +797,7 @@ export default function InspectorPanel() {
                     </div>
                   ))
                 ) : (
-                  <div className="text-[12px] md-text-variant">
-                    {en ? 'No custom properties' : '暂无自定义属性'}
-                  </div>
+                  <div className="text-[12px] md-text-variant">{copy.noCustomProperties}</div>
                 )}
               </div>
             </div>
@@ -867,14 +840,14 @@ export default function InspectorPanel() {
 
 function ActivityHistory({ initial }: { initial: FileDetail }) {
   const { state } = useApp();
-  const en = state.locale === 'en-US';
+  const copy = inspectorCopy[state.locale];
   const [selection, setSelection] = useState<{ initial: FileDetail; data: FileDetailDTO }>();
   const history = selection?.initial === initial ? selection.data : initial;
   const action = useAction();
   if (!history.activities.length)
     return (
       <div className="md-container rounded-[12px] p-4 text-center text-[12px] md-text-variant">
-        {en ? 'No activity' : '暂无动态记录'}
+        {copy.noActivity}
       </div>
     );
   return (
@@ -921,7 +894,7 @@ function ActivityHistory({ initial }: { initial: FileDetail }) {
           </div>
           <div className="min-w-0 flex-1">
             <div className="break-words font-medium leading-snug md-text">
-              {versionActions[act.action]?.[state.locale] ?? act.action}
+              {copy.activityActions[act.action] ?? act.action}
             </div>
             <div className="mt-0.5 tabular-nums text-[12px] md-text-variant">
               {formatTime(act.occurred_at)} {act.actor_role || ''}
@@ -952,24 +925,6 @@ interface VersionPolicy {
   dav_locked_until: string | null;
 }
 
-const versionActions: Record<string, Record<Locale, string>> = {
-  'file.rename': { 'zh-CN': '重命名', 'en-US': 'Renamed' },
-  'file.move': { 'zh-CN': '移动', 'en-US': 'Moved' },
-  'file.undo': { 'zh-CN': '撤销更改', 'en-US': 'Change undone' },
-  'file.update': { 'zh-CN': '更新属性', 'en-US': 'Properties updated' },
-  'file.upload': { 'zh-CN': '上传文件', 'en-US': 'Uploaded' },
-  'file.copy': { 'zh-CN': '复制文件', 'en-US': 'Copied' },
-  'file.trash': { 'zh-CN': '移至回收站', 'en-US': 'Moved to trash' },
-  'trash.restore': { 'zh-CN': '还原文件', 'en-US': 'Restored' },
-  'folder.create': { 'zh-CN': '创建文件夹', 'en-US': 'Folder created' },
-  'file.markdown.create': { 'zh-CN': '创建文档', 'en-US': 'Document created' },
-  'file.edit': { 'zh-CN': '编辑文件', 'en-US': 'Edited' },
-  'file.restore_version': { 'zh-CN': '恢复历史版本', 'en-US': 'Version restored' },
-  'file.version_policy': { 'zh-CN': '更新历史版本保留设置', 'en-US': 'Version retention updated' },
-  'file.dav_lock': { 'zh-CN': 'WebDAV 锁定', 'en-US': 'Locked via WebDAV' },
-  'file.dav_unlock': { 'zh-CN': 'WebDAV 解锁', 'en-US': 'Unlocked via WebDAV' },
-};
-
 function versionSize(raw: string) {
   const size = Number(raw);
   return size < 1024 ? size + ' B' : formatBytes(size);
@@ -979,13 +934,15 @@ const loadHistoryUsage = () =>
   requestData<{ history_bytes: string; history_count: number }>('/api/v1/auth/me/version-usage');
 
 function HistoryUsage() {
+  const { state } = useApp();
+  const copy = inspectorCopy[state.locale];
   const usage = useResource(loadHistoryUsage);
   return (
     <div className="flex justify-between gap-2">
-      <span className="md-text-variant">其中历史版本</span>
+      <span className="md-text-variant">{copy.historyUsage}</span>
       {usage.error ? (
         <button type="button" onClick={usage.reload} className="md-btn-text">
-          重试
+          {copy.retry}
         </button>
       ) : (
         <span className="tabular-nums font-semibold md-text">
@@ -1007,7 +964,8 @@ function RetentionDialog({
   limit: number;
   save: (next: number) => Promise<void>;
 }) {
-  const { closeModal } = useApp();
+  const { state, closeModal } = useApp();
+  const copy = inspectorCopy[state.locale];
   const [value, setValue] = useState(String(limit));
   const next = Number(value);
   const valid = value !== '' && Number.isInteger(next) && next >= 0 && next <= 100;
@@ -1015,52 +973,92 @@ function RetentionDialog({
   const released = expired.reduce((sum, row) => sum + Number(row.size_bytes), 0);
   const action = useAction();
   return (
-    <Popup title="历史版本保留设置">
+    <Popup title={copy.retentionTitle}>
       <form
         className="space-y-4 text-[13px]"
         onSubmit={(event) => {
           event.preventDefault();
           if (valid && next !== limit)
-            void action.run(() => save(next), '已更新保留设置', closeModal);
+            void action.run(() => save(next), copy.retentionSaved, closeModal);
         }}
       >
         <p className="break-all font-semibold md-text">{name}</p>
-        <label className="flex items-center justify-between gap-2">
-          保留最近的历史版本
-          <span className="flex items-center gap-2">
+        <label className="mp-inspector-retention-row">
+          <span className="min-w-0">{copy.retentionLabel}</span>
+          <span className="flex shrink-0 items-center gap-2">
             <input
-              aria-label="保留数量"
+              aria-label={copy.retentionAria}
               type="number"
-              className="md-container md-text h-9 w-20 rounded-[8px] px-3"
+              className="md-container md-text h-9 w-20 rounded-[8px] px-3 tabular-nums"
               min={0}
               max={100}
               required
               value={value}
               onChange={(e) => setValue(e.target.value)}
             />
-            个
+            <span className="md-text-variant">{copy.retentionSuffix}</span>
           </span>
         </label>
-        {valid && next === 0 ? <p className="md-text-variant">以后仅保留当前版本。</p> : null}
+        {value !== '' && !valid ? (
+          <p role="alert" className="text-[12px] text-[var(--rx-red-11)]">
+            {copy.retentionInvalid}
+          </p>
+        ) : null}
+        {valid && next === 0 ? (
+          <p className="text-[12px] md-text-variant">{copy.retentionZero}</p>
+        ) : null}
         {expired.length ? (
-          <p role="status" className="text-[var(--rx-amber-11)]">
-            将永久删除最早的 {expired.length} 个历史版本，释放 {versionSize(String(released))}。
+          <p role="status" className="text-[12px] text-[var(--rx-amber-11)]">
+            {copy.retentionWarning(expired.length, versionSize(String(released)))}
           </p>
         ) : null}
         <Notice error={action.error} />
         <div className="mp-end">
           <button type="button" className="mp-text" onClick={closeModal}>
-            取消
+            {copy.cancel}
           </button>
           <button
             type="submit"
             disabled={!valid || action.busy || next === limit}
             className={expired.length ? 'mp-danger' : 'md-btn-filled h-9 rounded-[10px] px-4'}
           >
-            {action.busy ? '保存中…' : expired.length ? '确认删除并保存' : '保存'}
+            {action.busy ? copy.saving : expired.length ? copy.deleteAndSave : copy.save}
           </button>
         </div>
       </form>
+    </Popup>
+  );
+}
+
+function RestoreConfirm({
+  title,
+  detail,
+  onConfirm,
+}: {
+  title: string;
+  detail: string;
+  onConfirm: () => Promise<void>;
+}) {
+  const { state, closeModal } = useApp();
+  const copy = inspectorCopy[state.locale];
+  const action = useAction();
+  return (
+    <Popup title={title}>
+      <p className="min-w-0 break-words">{detail}</p>
+      <Notice error={action.error} />
+      <div className="mp-end">
+        <button type="button" className="mp-text" onClick={closeModal}>
+          {copy.cancel}
+        </button>
+        <button
+          type="button"
+          className="mp-danger"
+          disabled={action.busy}
+          onClick={() => void action.run(onConfirm, '', closeModal)}
+        >
+          {action.busy ? copy.saving : copy.restore}
+        </button>
+      </div>
     </Popup>
   );
 }
@@ -1075,7 +1073,7 @@ function VersionHistory({
   reload: () => void;
 }) {
   const { state, openModal, refreshFiles, refreshUser, toast } = useApp();
-  const en = state.locale === 'en-US';
+  const copy = inspectorCopy[state.locale];
   const { node, policy } = detail;
   const versionPage = usePagination(versions, 5, node.id);
   const base = '/api/v1/files/' + encodeURIComponent(node.id);
@@ -1106,32 +1104,28 @@ function VersionHistory({
   const restore = (v: FileDetail['versions'][number]) => {
     if (!policy) return;
     const trimmed = Math.max(0, versions.length - policy.history_limit);
-    const warning = trimmed ? '将永久删除最早的 ' + trimmed + ' 个历史版本。' : '';
     openModal(
-      <Confirm
-        title={'恢复 v' + v.version_no}
-        detail={'“' + node.display_name + '”将使用此版本的内容创建新版本。' + warning}
-        action={async () => {
+      <RestoreConfirm
+        title={copy.restoreTitle(v.version_no)}
+        detail={copy.restoreDetail(node.display_name, v.version_no, trimmed)}
+        onConfirm={async () => {
           const restored = await requestData<NodeDTO>(
             base + '/versions/' + encodeURIComponent(v.id) + '/restore',
             { method: 'POST', headers },
           );
           versionPage.setPage(1);
           await refresh();
-          toast('已恢复为 v' + restored.version, 'success');
+          toast(copy.restoredToast(restored.version), 'success');
         }}
       />,
     );
   };
   return (
-    <div className="space-y-3 text-[12px]">
+    <div className="mp-inspector-versions space-y-3 text-[12px]">
       {policy ? (
-        <div className="flex items-center justify-between gap-2">
-          <span className="md-text-variant">
-            {en
-              ? 'Previous versions: ' + policy.history_count + ' / '
-              : policy.history_count + ' 个历史版本，'}
-            {versionSize(policy.history_bytes)}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="min-w-0 md-text-variant">
+            {copy.versionsSummary(policy.history_count, versionSize(policy.history_bytes))}
           </span>
           <button
             type="button"
@@ -1139,47 +1133,39 @@ function VersionHistory({
             onClick={configure}
             disabled={!writable}
           >
-            {policy.history_limit
-              ? en
-                ? 'Keep ' + policy.history_limit
-                : '保留 ' + policy.history_limit + ' 个'
-              : en
-                ? 'Current only'
-                : '仅保留当前'}
+            {policy.history_limit ? copy.keepLimit(policy.history_limit) : copy.keepCurrent}
           </button>
         </div>
       ) : null}
       {policy?.dav_locked_until || node.locked ? (
-        <div className="mp-status-warn flex items-center justify-between gap-2 rounded-[8px] px-3 py-2">
-          <span>
+        <div className="mp-status-warn flex flex-wrap items-center justify-between gap-2 rounded-[8px] px-3 py-2">
+          <span className="min-w-0">
             {policy?.dav_locked_until
-              ? (en ? 'WebDAV locked until ' : 'WebDAV 锁定至 ') +
-                formatTime(policy.dav_locked_until)
-              : en
-                ? 'File locked'
-                : '文件已锁定'}
+              ? copy.davLockedUntil(formatTime(policy.dav_locked_until))
+              : copy.fileLocked}
           </span>
           <button type="button" className="font-semibold" onClick={reload}>
-            {en ? 'Refresh' : '刷新'}
+            {copy.refresh}
           </button>
         </div>
       ) : null}
-      {versions.length === 0 ? (
-        <p className="md-text-variant">{en ? 'No versions' : '暂无版本记录'}</p>
-      ) : null}
+      {versions.length === 0 ? <p className="md-text-variant">{copy.noVersions}</p> : null}
       <Pagination
         page={versionPage.page}
         pages={versionPage.pages}
         onChange={versionPage.setPage}
       />
       {versionPage.items.map((v) => (
-        <section key={v.id} className="md-container space-y-2 rounded-[12px] p-3">
-          <div className="flex items-center justify-between gap-2">
+        <section
+          key={v.id}
+          className="mp-inspector-version md-container space-y-2 rounded-[12px] p-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="flex min-w-0 items-center gap-2 font-semibold md-text">
               <span className="font-mono">v{v.version_no}</span>
               {v.id === versions[0].id ? (
                 <span className="rounded-[6px] bg-[var(--md-primary-container)] px-1.5 py-0.5 text-[var(--md-on-primary-container)]">
-                  {en ? 'Current' : '当前版本'}
+                  {copy.currentVersion}
                 </span>
               ) : null}
             </span>
@@ -1188,10 +1174,7 @@ function VersionHistory({
           <div className="flex flex-wrap items-center justify-between gap-1 tabular-nums md-text-variant">
             <time dateTime={v.created_at}>{formatTime(v.created_at)}</time>
             {v.note.startsWith('restore:') ? (
-              <span>
-                {en ? 'Restored from v' : '恢复自 v'}
-                {v.note.slice(8)}
-              </span>
+              <span>{copy.restoredFrom(v.note.slice(8))}</span>
             ) : null}
           </div>
           <div className="flex items-start justify-between gap-1">
@@ -1208,9 +1191,9 @@ function VersionHistory({
                 className="md-btn-text inline-flex h-8 shrink-0 items-center rounded-[8px] px-2 font-semibold"
                 href={apiUrl(base + '/versions/' + encodeURIComponent(v.id) + '/download')}
                 download={node.display_name}
-                aria-label={(en ? 'Download v' : '下载 v') + v.version_no}
+                aria-label={copy.downloadAria(v.version_no)}
               >
-                {messages[state.locale].home.download}
+                {copy.download}
               </a>
             ) : null}
             {v.id !== versions[0].id ? (
@@ -1219,9 +1202,9 @@ function VersionHistory({
                 className="md-btn-tonal h-8 shrink-0 rounded-[8px] px-3 font-semibold disabled:opacity-50"
                 disabled={!writable}
                 onClick={() => restore(v)}
-                aria-label={(en ? 'Restore v' : '恢复 v') + v.version_no}
+                aria-label={copy.restoreAria(v.version_no)}
               >
-                {en ? 'Restore' : '恢复'}
+                {copy.restore}
               </button>
             ) : null}
           </div>
@@ -1240,7 +1223,8 @@ function AddMetaDialog({
   etag?: string;
   customMeta: Record<string, string>;
 }) {
-  const { closeModal, toast, refreshFiles } = useApp();
+  const { state, closeModal, toast, refreshFiles } = useApp();
+  const copy = inspectorCopy[state.locale];
   const [keyName, setKeyName] = useState('');
   const [value, setValue] = useState('');
   const [error, setError] = useState('');
@@ -1252,7 +1236,7 @@ function AddMetaDialog({
     const k = keyName.trim();
     const v = value.trim();
     if (!k || !v) {
-      setError('请填写属性名和属性值');
+      setError(copy.metaRequired);
       return;
     }
     setSubmitting(true);
@@ -1261,7 +1245,7 @@ function AddMetaDialog({
       await api.files.patch(fileId, { custom_meta: { ...customMeta, [k]: v } }, etag);
       await refreshFiles();
       closeModal();
-      toast(`已添加属性 ${k}: ${v}`, 'success');
+      toast(copy.metaSaved(k, v), 'success');
     } catch (err) {
       setError(formatApiErrorMessage(err));
     } finally {
@@ -1272,13 +1256,13 @@ function AddMetaDialog({
   return (
     <>
       <div className="flex items-center justify-between px-6 pt-5 pb-3">
-        <div className="text-[16px] font-bold md-text">添加自定义属性</div>
+        <div className="min-w-0 break-words text-[16px] font-bold md-text">{copy.addMetaTitle}</div>
         <button
           type="button"
           data-close-modal
-          aria-label="关闭"
+          aria-label={copy.close}
           onClick={closeModal}
-          className="md-btn-text flex h-8 w-8 items-center justify-center rounded-[8px]"
+          className="md-btn-text flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px]"
         >
           <Icon name="x" className="h-5 w-5" />
         </button>
@@ -1286,12 +1270,12 @@ function AddMetaDialog({
       <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3 px-6 pb-6">
         <div>
           <label htmlFor="meta-k-in" className="mb-1 block text-[12px] font-medium md-text-variant">
-            属性名
+            {copy.propertyName}
           </label>
           <input
             id="meta-k-in"
             required
-            placeholder="例如：project / client"
+            placeholder={copy.propertyNamePlaceholder}
             value={keyName}
             onChange={(e) => setKeyName(e.target.value)}
             className="md-container md-text h-10 w-full rounded-[10px] px-3 text-[13px]"
@@ -1299,19 +1283,19 @@ function AddMetaDialog({
         </div>
         <div>
           <label htmlFor="meta-v-in" className="mb-1 block text-[12px] font-medium md-text-variant">
-            属性值
+            {copy.propertyValue}
           </label>
           <input
             id="meta-v-in"
             required
-            placeholder="例如：Q4-Launch"
+            placeholder={copy.propertyValuePlaceholder}
             value={value}
             onChange={(e) => setValue(e.target.value)}
             className="md-container md-text h-10 w-full rounded-[10px] px-3 text-[13px]"
           />
         </div>
         {error ? (
-          <div role="alert" className="text-[12px]" style={{ color: 'var(--rx-red-11)' }}>
+          <div role="alert" className="text-[12px] text-[var(--rx-red-11)]">
             {error}
           </div>
         ) : null}
@@ -1322,14 +1306,14 @@ function AddMetaDialog({
             className="md-btn-text h-9 rounded-[10px] px-4 text-[13px] font-semibold"
             onClick={closeModal}
           >
-            取消
+            {copy.cancel}
           </button>
           <button
             type="submit"
             disabled={submitting}
             className="md-btn-filled md-ripple h-9 rounded-[10px] px-4 text-[13px] font-semibold disabled:opacity-60"
           >
-            {submitting ? '保存中...' : '保存属性'}
+            {submitting ? copy.saving : copy.saveMeta}
           </button>
         </div>
       </form>

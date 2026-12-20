@@ -3,13 +3,8 @@ import Select from '../components/ui/Select';
 import { useAction, bytes } from '../lib/resources';
 import { useApp } from '../lib/store';
 import type { FileItem } from '../lib/types';
-import {
-  describePolicy,
-  policyApi,
-  statusLabels,
-  usePolicyBatch,
-  usePolicyHint,
-} from './policyApi';
+import { policyApi, usePolicyBatch, usePolicyHint } from './policyApi';
+import { fileToolsMessages, localizedApiText } from './fileToolsLocale';
 
 export default function PolicyActions({ file }: { file: FileItem }) {
   return <PolicyEditor key={file.id} file={file} />;
@@ -17,6 +12,8 @@ export default function PolicyActions({ file }: { file: FileItem }) {
 
 function PolicyEditor({ file }: { file: FileItem }) {
   const { state, refreshFiles } = useApp();
+  const locale = state.locale;
+  const t = fileToolsMessages[locale].policy;
   const { hint, error } = usePolicyHint(file.id);
   const action = useAction();
   const { batch, show, pending, error: batchError } = usePolicyBatch();
@@ -32,43 +29,70 @@ function PolicyEditor({ file }: { file: FileItem }) {
   useEffect(() => {
     if (batch?.status === 'succeeded') void refreshFiles();
   }, [batch?.status, refreshFiles]);
-  if (error) return <p className="text-[12px] md-text-variant">{error}</p>;
+  if (error) {
+    return (
+      <section className="mp-hairline-t mt-3 min-w-0 py-3 text-[13px] md-text">
+        <div role="alert" className="flex flex-wrap items-center gap-2 text-[12px] md-text-variant">
+          <span className="min-w-0 break-words">
+            {localizedApiText(locale, error, t.loadError)}
+          </span>
+          <button
+            type="button"
+            className="md-btn-text rounded-lg px-2 py-1 text-[12px] font-semibold whitespace-nowrap"
+            onClick={() => window.dispatchEvent(new Event('policy-change'))}
+          >
+            {t.retry}
+          </button>
+        </div>
+      </section>
+    );
+  }
   if (
     !hint ||
     file.locked ||
     (!folder && (!hint.can_migrate || (!Object.keys(options).length && !batch)))
   )
     return null;
+  const policyName = state.policies.find((p) => p.id === hint.effective_policy_id)?.label;
+  const description =
+    hint.source === 'weighted'
+      ? t.weighted
+      : !policyName
+        ? t.automatic
+        : hint.source === 'ancestor'
+          ? `${policyName} / ${t.inheritFrom(hint.folder_name)}`
+          : hint.source === 'folder'
+            ? `${policyName} / ${t.folderSource}`
+            : `${policyName} / ${t.groupDefault}`;
   const pendingItems =
     batch?.items.filter((i) => i.status === 'pending' || i.status === 'failed') ?? [];
   return (
-    <section className="mp-hairline-t mt-3 py-3 space-y-2 text-[13px] md-text [&_.mp-select]:w-full">
+    <section
+      data-policy-actions
+      className="mp-hairline-t mt-3 min-w-0 space-y-2 py-3 text-[13px] md-text [&_.mp-select]:w-full"
+    >
       {folder ? (
         <>
-          <h3 className="font-semibold">新文件存储位置</h3>
+          <h3 className="font-semibold">{t.folderTitle}</h3>
           <Select
-            label="目录首选存储"
-            options={{ '': '继承上级', ...options }}
+            label={t.folderLabel}
+            options={{ '': t.inherit, ...options }}
             value={hint.policy_id}
             disabled={action.busy}
-            onChange={(id) =>
-              void action.run(() => policyApi.save(file.id, id), '已更新目录首选存储')
-            }
+            onChange={(id) => void action.run(() => policyApi.save(file.id, id), t.saveDone)}
           />
           {!hint.policy_id && (
-            <p className="text-[12px] md-text-variant break-words">
-              {describePolicy(hint, state.policies)}
-            </p>
+            <p className="text-[12px] break-words md-text-variant">{description}</p>
           )}
         </>
       ) : (
         <>
-          <h3 className="font-semibold">迁移文件与历史版本</h3>
+          <h3 className="font-semibold">{t.fileTitle}</h3>
           {!batch ? (
-            <div className="space-y-2">
+            <div className="min-w-0 space-y-2">
               <Select
-                label="目标存储"
-                options={{ '': '选择目标存储', ...options }}
+                label={t.targetLabel}
+                options={{ '': t.chooseTarget, ...options }}
                 value={target}
                 onChange={choose}
                 disabled={action.busy}
@@ -77,14 +101,14 @@ function PolicyEditor({ file }: { file: FileItem }) {
                 <input
                   value={reason}
                   onChange={(e) => change(e.target.value)}
-                  className="md-ctrl md-container-high w-full p-2"
-                  aria-label="操作理由"
+                  className="md-ctrl md-container-high w-full min-w-0 p-2"
+                  aria-label={t.reasonLabel}
                   maxLength={500}
-                  placeholder="操作理由"
+                  placeholder={t.reasonLabel}
                 />
               )}
               <button
-                className="md-btn-text px-2 py-1.5 disabled:opacity-50"
+                className="md-btn-text rounded-lg px-2 py-1.5 text-[12px] font-semibold whitespace-nowrap disabled:opacity-50"
                 disabled={!target || action.busy || (admin && !reason.trim())}
                 type="button"
                 onClick={() =>
@@ -102,46 +126,56 @@ function PolicyEditor({ file }: { file: FileItem }) {
                   )
                 }
               >
-                预览迁移
+                {t.preview}
               </button>
             </div>
           ) : (
             <>
-              <p>
-                {state.policies.find((p) => p.id === batch.target_id)?.label} /{' '}
-                {statusLabels[batch.status]}
+              <p className="min-w-0 break-words">
+                {state.policies.find((p) => p.id === batch.target_id)?.label || t.unknownTarget} /{' '}
+                {t.status[batch.status] || batch.status}
               </p>
-              <ul className="max-h-48 overflow-auto text-[12px] md-text-variant">
+              <ul className="max-h-48 space-y-1 overflow-auto text-[12px] md-text-variant">
                 {batch.items.map((i) => (
-                  <li className="flex justify-between gap-2 py-1" key={i.position}>
-                    <span>
-                      版本 {i.version_no || '当前'} / {bytes(i.size_bytes)}
+                  <li
+                    className="flex flex-wrap justify-between gap-x-2 gap-y-1 py-1"
+                    key={i.position}
+                  >
+                    <span className="min-w-0 break-words">
+                      {t.version(i.version_no ? String(i.version_no) : t.current)} /{' '}
+                      {bytes(i.size_bytes, locale)}
                     </span>
-                    <span>{i.message || statusLabels[i.status]}</span>
+                    <span className="min-w-0 break-words text-end">
+                      {localizedApiText(
+                        locale,
+                        i.message || t.status[i.status] || i.status,
+                        t.actionError,
+                      )}
+                    </span>
                   </li>
                 ))}
               </ul>
               {!pending && (
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                   {!!pendingItems.length && (
                     <button
-                      className="md-btn-filled px-3 py-2"
+                      className="md-btn-filled rounded-lg px-3 py-2 text-[12px] font-semibold whitespace-nowrap"
                       type="button"
                       disabled={action.busy}
                       onClick={() =>
                         void action.run(async () => show(await policyApi.run(batch.id)), '')
                       }
                     >
-                      {batch.status === 'preview' ? '确认迁移' : '重试'}
+                      {batch.status === 'preview' ? t.confirm : t.retry}
                     </button>
                   )}
                   <button
-                    className="md-btn-text px-2 py-1.5"
+                    className="md-btn-text rounded-lg px-2 py-1.5 text-[12px] font-semibold whitespace-nowrap"
                     type="button"
                     disabled={action.busy}
                     onClick={() => show(undefined)}
                   >
-                    关闭
+                    {t.close}
                   </button>
                 </div>
               )}
@@ -150,15 +184,20 @@ function PolicyEditor({ file }: { file: FileItem }) {
         </>
       )}
       {(action.error || batchError) && (
-        <p role="alert" className="text-[12px] text-[var(--rx-red-11)]">
-          {action.error || batchError}
+        <p
+          role="alert"
+          className="flex flex-wrap items-center gap-2 text-[12px] text-[var(--rx-red-11)]"
+        >
+          <span className="min-w-0 break-words">
+            {localizedApiText(locale, action.error || batchError || '', t.actionError)}
+          </span>
           {batchError && batch && (
             <button
               type="button"
-              className="md-btn-text ml-2"
+              className="md-btn-text shrink-0 rounded-lg px-2 py-1 text-[12px] font-semibold whitespace-nowrap"
               onClick={() => void action.run(async () => show(await policyApi.load(batch.id)), '')}
             >
-              刷新
+              {t.refresh}
             </button>
           )}
         </p>

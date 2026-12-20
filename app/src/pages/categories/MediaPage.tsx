@@ -3,16 +3,20 @@ import { selectionClass } from '../../lib/select';
 import type { CSSProperties, MouseEvent as ReactMouseEvent } from 'react';
 import { Icon } from '../../components/ui/Icon';
 import { PreviewDialog, ShareDialog, useFileContextMenu } from '../../components/files/FileDialogs';
-import { triggerDownload } from '../../components/files/fileUtils';
+import { useFileActions } from '../../components/files/fileUtils';
 import { api } from '../../lib/api';
 import { formatBytes } from '../../lib/format';
 import { BrowseName, FileLocation, usePageSelection } from '../../components/files/BrowseItems';
 import { useApp } from '../../lib/store';
 import type { FileItem } from '../../lib/types';
 import EmptyFileList from '../../components/files/EmptyFileList';
+import { categoryMessages, errorDetailText } from './locale';
 
 export default function MediaPage() {
   const { state, openModal, refreshFiles } = useApp();
+  const locale = state.locale;
+  const t = categoryMessages[locale];
+  const { downloadFile } = useFileActions();
   const selection = usePageSelection();
   const openFileMenu = useFileContextMenu();
   const openPreview = (file: FileItem) => openModal(<PreviewDialog file={file} />);
@@ -36,14 +40,16 @@ export default function MediaPage() {
         <div className="mp-status-error mb-4 flex h-16 w-16 items-center justify-center rounded-3xl">
           <Icon name="alert-circle" className="h-8 w-8" />
         </div>
-        <p className="text-base font-semibold md-text">影音列表加载失败</p>
-        <p className="mt-1 max-w-md text-sm md-text-variant">{state.filesError}</p>
+        <p className="text-base font-semibold md-text">{t.media.loadError}</p>
+        <p className="mt-1 max-w-md break-words text-sm md-text-variant">
+          {errorDetailText(locale, state.filesError, t.common.errorDetail)}
+        </p>
         <button
           type="button"
           onClick={() => void refreshFiles()}
-          className="md-btn-filled md-ripple mt-5 rounded-[10px] px-4 py-2 text-[12px] font-semibold"
+          className="md-btn-filled md-ripple mt-5 rounded-[10px] px-4 py-2 text-[12px] font-semibold whitespace-nowrap"
         >
-          重试
+          {t.common.retry}
         </button>
       </div>
     );
@@ -58,13 +64,14 @@ export default function MediaPage() {
         const isSelected = state.selectedIds.has(f.id);
         const previewUrl = api.files.previewUrl(f.id);
         const audioCover = 'var(--rx-blue-12)';
+        const controlsList = state.features.download_enabled ? undefined : 'nodownload';
         return (
           <div
             key={f.id}
             data-file-id={f.id}
             tabIndex={0}
             role="group"
-            aria-label={`${f.name} ${isAudio ? '音频' : '视频'}`}
+            aria-label={isAudio ? t.media.audioFile(f.name) : t.media.videoFile(f.name)}
             style={{ '--i': Math.min(idx, 10) } as CSSProperties}
             className={`md-block-card ${animCls} group cursor-pointer overflow-hidden p-3 ${
               isSelected ? 'selected' : ''
@@ -90,16 +97,16 @@ export default function MediaPage() {
                   data-no-open="true"
                   onClick={(e) => e.stopPropagation()}
                 >
-                  <span className="rounded-[7px] bg-black/45 px-2.5 py-0.5 text-[12px] backdrop-blur-sm">
-                    音频
+                  <span className="shrink-0 rounded-[7px] bg-black/45 px-2.5 py-0.5 text-[12px] backdrop-blur-sm">
+                    {t.media.audio}
                   </span>
-                  <div className="flex items-center gap-1">
+                  <div className="flex shrink-0 items-center gap-1">
                     <label className="mp-check-wrap flex h-8 w-8 cursor-pointer items-center justify-center rounded-[8px] bg-black/55">
                       <input
                         type="checkbox"
                         data-select-id={f.id}
                         checked={isSelected}
-                        aria-label={`选择 ${f.name}`}
+                        aria-label={t.media.select(f.name)}
                         className={selectionClass(isSelected, state.selectedIds.size)}
                         onClick={(e) => e.stopPropagation()}
                         onChange={(e) =>
@@ -115,8 +122,8 @@ export default function MediaPage() {
                       type="button"
                       data-action="more"
                       data-id={f.id}
-                      title="更多操作"
-                      aria-label="更多操作"
+                      title={t.media.more}
+                      aria-label={t.media.more}
                       onClick={(e) => openMoreMenu(e, f)}
                       className="flex h-8 w-8 items-center justify-center rounded-[8px] bg-black/55 text-white hover:bg-black/70"
                     >
@@ -134,6 +141,8 @@ export default function MediaPage() {
                   preload="none"
                   src={previewUrl}
                   data-no-open="true"
+                  aria-label={f.name}
+                  controlsList={controlsList}
                   className="relative z-10 w-full"
                   onClick={(e) => e.stopPropagation()}
                 />
@@ -147,24 +156,26 @@ export default function MediaPage() {
                   controls
                   preload="none"
                   src={previewUrl}
+                  aria-label={f.name}
+                  controlsList={controlsList}
                   className="absolute inset-0 h-full w-full object-cover"
                   onClick={(e) => e.stopPropagation()}
                 />
                 <div
-                  className="pointer-events-none absolute left-2 right-2 top-2 z-10 flex items-center justify-between"
+                  className="pointer-events-none absolute left-2 right-2 top-2 z-10 flex items-center justify-between gap-2"
                   data-no-open="true"
                   onClick={(e) => e.stopPropagation()}
                 >
-                  <span className="pointer-events-auto rounded-[7px] bg-black/55 px-2.5 py-0.5 text-[12px] text-white backdrop-blur-sm">
-                    视频
+                  <span className="pointer-events-auto shrink-0 rounded-[7px] bg-black/55 px-2.5 py-0.5 text-[12px] text-white backdrop-blur-sm">
+                    {t.media.video}
                   </span>
-                  <div className="pointer-events-auto flex items-center gap-1">
+                  <div className="pointer-events-auto flex shrink-0 items-center gap-1">
                     <label className="mp-check-wrap flex h-8 w-8 cursor-pointer items-center justify-center rounded-[8px] bg-black/55">
                       <input
                         type="checkbox"
                         data-select-id={f.id}
                         checked={isSelected}
-                        aria-label={`选择 ${f.name}`}
+                        aria-label={t.media.select(f.name)}
                         className={selectionClass(isSelected, state.selectedIds.size)}
                         onClick={(e) => e.stopPropagation()}
                         onChange={(e) =>
@@ -180,8 +191,8 @@ export default function MediaPage() {
                       type="button"
                       data-action="more"
                       data-id={f.id}
-                      title="更多操作"
-                      aria-label="更多操作"
+                      title={t.media.more}
+                      aria-label={t.media.more}
                       onClick={(e) => openMoreMenu(e, f)}
                       className="flex h-8 w-8 items-center justify-center rounded-[8px] bg-black/55 text-white hover:bg-black/70"
                     >
@@ -192,14 +203,16 @@ export default function MediaPage() {
               </div>
             )}
             <div className="mt-3 flex items-center justify-between gap-2 px-1">
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1">
                 <div className="text-[13px] font-semibold md-text">
                   <BrowseName file={f} />
                 </div>
                 <FileLocation file={f} />
                 <div className="tabular-nums mt-0.5 flex items-center gap-2 text-[12px] md-text-variant">
-                  <span>{f.size === 0 ? '0 B' : formatBytes(f.size)}</span>
-                  <span className="truncate">{f.updatedAt}</span>
+                  <span className="shrink-0 whitespace-nowrap">
+                    {f.size === 0 ? '0 B' : formatBytes(f.size)}
+                  </span>
+                  <span className="min-w-0 truncate">{f.updatedAt || '—'}</span>
                 </div>
               </div>
               <div
@@ -207,35 +220,39 @@ export default function MediaPage() {
                 data-no-open="true"
                 onClick={(e) => e.stopPropagation()}
               >
-                <button
-                  type="button"
-                  data-action="share"
-                  data-id={f.id}
-                  className="md-btn-text shrink-0 rounded-[10px] p-2"
-                  title="分享"
-                  aria-label={`分享 ${f.name}`}
-                  onClick={() => openModal(<ShareDialog file={f} />)}
-                >
-                  <Icon name="share-2" className="h-4 w-4" />
-                </button>
-                <button
-                  type="button"
-                  data-action="download"
-                  data-id={f.id}
-                  className="md-btn-text shrink-0 rounded-[10px] p-2"
-                  title="下载"
-                  aria-label={`下载 ${f.name}`}
-                  onClick={() => triggerDownload(f.id)}
-                >
-                  <Icon name="download" className="h-4 w-4" />
-                </button>
+                {state.features.public_share_enabled !== false && (
+                  <button
+                    type="button"
+                    data-action="share"
+                    data-id={f.id}
+                    className="md-btn-text shrink-0 rounded-[10px] p-2"
+                    title={t.media.share}
+                    aria-label={t.media.shareFile(f.name)}
+                    onClick={() => openModal(<ShareDialog file={f} />)}
+                  >
+                    <Icon name="share-2" className="h-4 w-4" />
+                  </button>
+                )}
+                {state.features.download_enabled && (
+                  <button
+                    type="button"
+                    data-action="download"
+                    data-id={f.id}
+                    className="md-btn-text shrink-0 rounded-[10px] p-2"
+                    title={t.media.download}
+                    aria-label={t.media.downloadFile(f.name)}
+                    onClick={() => downloadFile(f)}
+                  >
+                    <Icon name="download" className="h-4 w-4" />
+                  </button>
+                )}
                 <button
                   type="button"
                   data-action="preview"
                   data-id={f.id}
                   className="md-btn-text shrink-0 rounded-[10px] p-2"
-                  title="播放预览"
-                  aria-label={`播放预览 ${f.name}`}
+                  title={t.media.play}
+                  aria-label={t.media.playFile(f.name)}
                   onClick={() => openPreview(f)}
                 >
                   <Icon name="play-circle" className="h-4 w-4" />

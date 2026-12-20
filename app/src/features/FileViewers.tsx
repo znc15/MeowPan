@@ -6,6 +6,7 @@ import { useAction, useResource } from '../lib/resources';
 import type { FileItem } from '../lib/types';
 import { Popup, Readout, Notice } from '../components/ui/Common';
 import Select from '../components/ui/Select';
+import { fileToolsMessages } from './fileToolsLocale';
 
 interface Props {
   file: FileItem;
@@ -18,66 +19,78 @@ interface Book {
   chapters: { title: string; text: string }[];
 }
 export function Ebook({ file }: Props) {
+  const locale = useApp().state.locale;
+  const t = fileToolsMessages[locale].viewer.ebook;
   const source = useResource(useCallback(() => requestData<Book>(url(file) + '/ebook'), [file]));
   const [index, show] = useState(0);
   return (
     <Popup title={source.data?.title || file.name}>
       <Readout source={source}>
-        {(book) => (
-          <>
-            {book.author && <div className="mp-sub">{book.author}</div>}
-            <Select
-              label="章节"
-              value={String(index)}
-              options={Object.fromEntries(
-                book.chapters.map((c, i) => [
-                  i,
-                  i + 1 + ' / ' + (c.title || '第 ' + (i + 1) + ' 章'),
-                ]),
-              )}
-              onChange={(v) => show(Number(v))}
-            />
-            <article
-              className="mp-book whitespace-pre-wrap break-words max-h-[58dvh] overflow-auto text-[16px] leading-loose"
-              key={index}
-              tabIndex={0}
-            >
-              {book.chapters[index].text}
-            </article>
-            <div className="mp-split">
-              <button className="mp-tonal" disabled={!index} onClick={() => show(index - 1)}>
-                上一章
-              </button>
-              <small>
-                {index + 1} / {book.chapters.length}
-              </small>
-              <button
-                className="mp-tonal"
-                disabled={index + 1 >= book.chapters.length}
-                onClick={() => show(index + 1)}
+        {(book) => {
+          if (!book.chapters.length)
+            return (
+              <div role="status" className="mp-empty">
+                {t.empty}
+              </div>
+            );
+          const current = Math.min(index, book.chapters.length - 1);
+          return (
+            <>
+              {book.author && <div className="mp-sub">{book.author}</div>}
+              <Select
+                label={t.chapters}
+                value={String(current)}
+                options={Object.fromEntries(
+                  book.chapters.map((c, i) => [
+                    i,
+                    i + 1 + ' / ' + (c.title || t.chapterFallback(i + 1)),
+                  ]),
+                )}
+                onChange={(v) => show(Number(v))}
+              />
+              <article
+                className="mp-book whitespace-pre-wrap break-words max-h-[58dvh] overflow-auto text-[16px] leading-loose"
+                key={current}
+                tabIndex={0}
               >
-                下一章
-              </button>
-            </div>
-          </>
-        )}
+                {book.chapters[current].text}
+              </article>
+              <div className="mp-split">
+                <button className="mp-tonal" disabled={!current} onClick={() => show(current - 1)}>
+                  {t.previous}
+                </button>
+                <small>
+                  {current + 1} / {book.chapters.length}
+                </small>
+                <button
+                  className="mp-tonal"
+                  disabled={current + 1 >= book.chapters.length}
+                  onClick={() => show(current + 1)}
+                >
+                  {t.next}
+                </button>
+              </div>
+            </>
+          );
+        }}
       </Readout>
     </Popup>
   );
 }
 
-async function readFile(file: FileItem, max: number) {
+async function readFile(file: FileItem, max: number, tooLarge: string) {
   const res = await requestRaw<Response>(url(file) + '/preview', { stream: true });
   if (Number(res.headers.get('Content-Length')) > max) {
     await res.body?.cancel();
-    throw Error('文件过大，请下载后打开');
+    throw Error(tooLarge);
   }
   return res;
 }
 
 export function ImageEditor({ file }: Props) {
   const a = useAction();
-  const { refreshFiles, refreshUser, closeModal } = useApp();
+  const { state, refreshFiles, refreshUser, closeModal } = useApp();
+  const t = fileToolsMessages[state.locale].viewer.image;
   const canvas = useRef<HTMLCanvasElement>(null);
   const [rotation, rotate] = useState(0);
   const [flip, mirror] = useState(false);
@@ -85,9 +98,9 @@ export function ImageEditor({ file }: Props) {
   const changed = Boolean(rotation || flip || crop);
   const source = useResource(
     useCallback(async () => {
-      const res = await readFile(file, 32 << 20);
+      const res = await readFile(file, 32 << 20, t.tooLarge);
       return createImageBitmap(await res.blob());
-    }, [file]),
+    }, [file, t.tooLarge]),
   );
   const pic = source.data;
   useEffect(() => {
@@ -107,7 +120,7 @@ export function ImageEditor({ file }: Props) {
   }, [pic, crop, rotation, flip]);
   useEffect(() => () => pic?.close(), [pic]);
   return (
-    <Popup title="编辑图片">
+    <Popup title={t.title}>
       <Readout source={source}>
         {() => (
           <>
@@ -123,7 +136,7 @@ export function ImageEditor({ file }: Props) {
                 onClick={() => rotate((rotation + 1) % 4)}
               >
                 <RotateCw size={16} />
-                旋转
+                {t.rotate}
               </button>
               <button
                 className={flip ? 'mp-tonal' : 'mp-text'}
@@ -132,7 +145,7 @@ export function ImageEditor({ file }: Props) {
                 onClick={() => mirror(!flip)}
               >
                 <FlipHorizontal size={16} />
-                镜像
+                {t.flip}
               </button>
               {pic?.width !== pic?.height && (
                 <button
@@ -142,7 +155,7 @@ export function ImageEditor({ file }: Props) {
                   onClick={() => square(!crop)}
                 >
                   <Square size={16} />
-                  裁方
+                  {t.cropSquare}
                 </button>
               )}
               <button
@@ -155,34 +168,36 @@ export function ImageEditor({ file }: Props) {
                 }}
               >
                 <Undo2 size={16} />
-                重置
+                {t.reset}
               </button>
             </div>
             <Notice error={a.error} />
             <div className="mp-end">
               <button
                 className="mp-button"
-                disabled={a.busy || !changed}
+                disabled={a.busy || !changed || file.locked}
                 onClick={() =>
                   void a.run(async () => {
                     const target = canvas.current;
-                    if (!target) throw Error('请重新打开图片');
+                    if (!target) throw Error(t.reopen);
                     const type = /\.png$/i.test(file.name) ? 'image/png' : 'image/jpeg';
                     const part = await new Promise<Blob | null>((resolve) =>
                       target.toBlob(resolve, type, 0.94),
                     );
-                    if (!part) throw Error('导出图片失败');
+                    if (!part) throw Error(t.exportFailed);
                     await requestData(url(file) + '/image', {
                       method: 'POST',
                       rawBody: part,
-                      headers: { 'If-Match': file.etag || String(file.version) },
+                      headers: {
+                        'If-Match': file.version != null ? String(file.version) : file.etag || '',
+                      },
                     });
                     closeModal();
                     await Promise.all([refreshFiles(), refreshUser()]);
-                  }, '已保存新版本')
+                  }, t.saved)
                 }
               >
-                保存为新版本
+                {t.save}
               </button>
             </div>
           </>
@@ -193,7 +208,12 @@ export function ImageEditor({ file }: Props) {
 }
 
 type Point = [number, number, number];
-function parseObj(text: string) {
+interface ModelMessages {
+  invalidVertex: string;
+  tooLarge: string;
+  noGeometry: string;
+}
+function parseObj(text: string, messages: ModelMessages) {
   const points: Point[] = [];
   const edges: [number, number][] = [];
   const low = [Infinity, Infinity, Infinity],
@@ -202,7 +222,7 @@ function parseObj(text: string) {
     const [kind, ...args] = raw.split('#', 1)[0].trim().split(/\s+/);
     if (kind === 'v') {
       const xyz = args.slice(0, 3).map(Number);
-      if (xyz.length !== 3 || !xyz.every(Number.isFinite)) throw Error('模型顶点无效');
+      if (xyz.length !== 3 || !xyz.every(Number.isFinite)) throw Error(messages.invalidVertex);
       xyz.forEach((n, i) => {
         low[i] = Math.min(n, low[i]);
         high[i] = Math.max(n, high[i]);
@@ -216,18 +236,23 @@ function parseObj(text: string) {
       if (kind === 'f') path.push(path[0]);
       for (let i = 1; i < path.length; i++) edges.push([path[i - 1], path[i]]);
     }
-    if (points.length > 50000 || edges.length > 120000) throw Error('模型过大，请下载后打开');
+    if (points.length > 50000 || edges.length > 120000) throw Error(messages.tooLarge);
   }
   if (!edges.length || edges.some(([a, b]) => !points[a] || !points[b]))
-    throw Error('未找到可显示的 OBJ 线条或面');
+    throw Error(messages.noGeometry);
   const span = Math.max(...high.map((x, i) => x - low[i])) || 1;
   for (const p of points) for (let i = 0; i < 3; i++) p[i] = (p[i] - (high[i] + low[i]) / 2) / span;
   return { points, edges };
 }
 
 export function ModelViewer({ file }: Props) {
+  const locale = useApp().state.locale;
+  const t = fileToolsMessages[locale].viewer.model;
   const source = useResource(
-    useCallback(async () => parseObj(await (await readFile(file, 8 << 20)).text()), [file]),
+    useCallback(
+      async () => parseObj(await (await readFile(file, 8 << 20, t.tooLarge)).text(), t),
+      [file, t],
+    ),
   );
   const canvas = useRef<HTMLCanvasElement>(null);
   const [yaw, turn] = useState(25);
@@ -265,11 +290,11 @@ export function ModelViewer({ file }: Props) {
               className="mp-obj w-full max-h-[50dvh] object-contain"
               width={960}
               height={720}
-              aria-label="OBJ 线框模型"
+              aria-label={t.aria}
             />
-            <small>{m.points.length} 个顶点</small>
+            <small>{t.vertices(m.points.length)}</small>
             <label className="grid grid-cols-[4rem_1fr]">
-              旋转
+              {t.rotate}
               <input
                 type="range"
                 min={-180}
@@ -279,7 +304,7 @@ export function ModelViewer({ file }: Props) {
               />
             </label>
             <label className="grid grid-cols-[4rem_1fr]">
-              俯仰
+              {t.pitch}
               <input
                 type="range"
                 min={-90}
@@ -289,7 +314,7 @@ export function ModelViewer({ file }: Props) {
               />
             </label>
             <label className="grid grid-cols-[4rem_1fr]">
-              缩放
+              {t.zoom}
               <input
                 type="range"
                 min={25}
