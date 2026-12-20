@@ -8,10 +8,39 @@ import {
   type ReactNode,
   type InputHTMLAttributes,
 } from 'react';
-import { ApiError, formatApiErrorMessage } from '../../lib/api';
+import { ApiError } from '../../lib/api';
+import type { Locale } from '../../lib/i18n';
+import { resourceError } from '../../lib/resources';
 import { useApp } from '../../lib/store';
 import { ErrorBar, Modal } from './ui';
 import { value } from './data';
+
+const fieldMessages: Record<string, string> = {
+  邮箱已被使用: 'This email address is already in use.',
+  请输入有效的邮箱地址: 'Enter a valid email address.',
+  '名称长度应为 1 至 120 个字符': 'Use 1 to 120 characters.',
+  '密码至少需要 8 个字符': 'Use at least 8 characters.',
+  '新密码至少需要 8 个字符': 'Use at least 8 characters.',
+  个人简介过长: 'Shorten the bio.',
+  请保留当前管理员账户及其管理权限: 'Keep this account active and retain administrator access.',
+  用户组不存在: 'Choose an existing group.',
+  '保留天数应为 0 至 36500': 'Enter a value from 0 to 36500 days.',
+  '权重范围为 0 至 10000': 'Enter a weight between 0 and 10000.',
+  请选择已启用的存储策略: 'Select an enabled storage policy.',
+  默认策略须在可用范围内: 'Select a default from the available policies.',
+  请在所选区域内设置至少一个正权重: 'Assign a positive weight to a policy in the selected region.',
+  限速值超出范围: 'The speed limit is out of range.',
+  文件名称无效: 'Enter a valid file name.',
+  目标目录位于当前目录内: 'Choose a destination outside this folder.',
+  请选择同一用户的有效目录: 'Choose a folder belonging to the same user.',
+  '请检查名称、容量、价格和有效期': 'Check the name, capacity, price and duration.',
+  '请检查生成数量、使用次数及天数': 'Check the number of codes, usage limit and duration.',
+  套餐请选择普通用户组: 'Choose a non-administrator group for this plan.',
+  '请填写 1 至 1000 字处理理由': 'Enter a reason between 1 and 1,000 characters.',
+  '请填写 1 至 1000 字处理意见': 'Enter a decision between 1 and 1,000 characters.',
+  请输入正整数: 'Enter a positive integer.',
+  不能为空: 'Fill in this field.',
+};
 
 const Errors = createContext<Record<string, string>>({});
 
@@ -66,7 +95,7 @@ const units = {
 };
 type Unit = keyof typeof units;
 
-export function normalizeBytes(data: FormData) {
+export function normalizeBytes(data: FormData, locale: Locale = 'zh-CN') {
   const errors: Record<string, string> = {};
   for (const [field, unit] of data) {
     if (!field.startsWith('unit:')) continue;
@@ -74,14 +103,17 @@ export function normalizeBytes(data: FormData) {
     const raw = value(data, name);
     if (!raw) continue;
     if (!/^\d+(?:\.\d+)?$/.test(raw)) {
-      errors[name] = '请输入非负数';
+      errors[name] = locale === 'en-US' ? 'Enter a non-negative number.' : '请输入非负数';
       continue;
     }
     const [whole, fraction = ''] = raw.split('.');
     const factor = 10n ** BigInt(fraction.length);
     const n = BigInt(whole + fraction) * units[unit as Unit];
     if (n % factor !== 0n || n / factor > 9223372036854775807n)
-      errors[name] = '请填写有效的整数字节数';
+      errors[name] =
+        locale === 'en-US'
+          ? 'Enter a whole number of bytes within the supported range.'
+          : '请填写有效的整数字节数';
     else data.set(name, String(n / factor));
   }
   return errors;
@@ -92,8 +124,8 @@ export function Editor({
   close,
   save,
   done,
-  message = '已保存',
-  submit = '保存',
+  message,
+  submit,
   danger = false,
 }: {
   title?: string;
@@ -105,7 +137,11 @@ export function Editor({
   submit?: string;
   danger?: boolean;
 }) {
-  const { toast } = useApp();
+  const {
+    toast,
+    state: { locale },
+  } = useApp();
+  const en = locale === 'en-US';
   const [busy, setBusy] = useState(false);
   const [fields, setFields] = useState<Record<string, string>>({});
   const [error, setError] = useState('');
@@ -120,7 +156,7 @@ export function Editor({
         setFields({});
         setBusy(true);
         try {
-          const invalid = normalizeBytes(data);
+          const invalid = normalizeBytes(data, locale);
           if (Object.keys(invalid).length) {
             setFields(invalid);
             const input = form.elements.namedItem(Object.keys(invalid)[0]);
@@ -129,22 +165,34 @@ export function Editor({
           }
           const result = await save(data);
           if (result === false) return;
-          if (message) toast(message, 'success');
+          if (message !== '') toast(message ?? (en ? 'Saved' : '已保存'), 'success');
           close?.();
           done();
         } catch (e) {
           const issues = e instanceof ApiError ? (e.fieldErrors ?? {}) : {};
-          setFields(issues);
-          let focused = false;
-          const other: string[] = [];
-          for (const [name, msg] of Object.entries(issues)) {
+          const inline: Record<string, string> = {};
+          const other = new Set<string>();
+          let first: HTMLElement | null = null;
+          for (const [name, message] of Object.entries(issues)) {
+            const text = en
+              ? (fieldMessages[message] ??
+                (/\p{Script=Han}/u.test(message) ? 'Check the value you entered.' : message))
+              : message;
             const input = form.elements.namedItem(name);
-            if (input instanceof HTMLElement) {
-              if (!focused) requestAnimationFrame(() => input.focus());
-              focused = true;
-            } else other.push(msg);
+            if (!(input instanceof HTMLElement) || !input.closest('.adm-field,.adm-check')) {
+              other.add(text);
+              continue;
+            }
+            inline[name] = text;
+            first ??=
+              input instanceof HTMLInputElement && input.type === 'hidden'
+                ? (input.closest('label')?.querySelector('button') ?? null)
+                : input;
           }
-          setError([...new Set([formatApiErrorMessage(e), ...other])].join(' / '));
+          setFields(inline);
+          if (first) requestAnimationFrame(() => first?.focus());
+          if (!Object.keys(issues).length) other.add(resourceError(locale, e));
+          setError([...other].join(' / '));
         } finally {
           setBusy(false);
         }
@@ -159,11 +207,11 @@ export function Editor({
       <footer>
         {close && (
           <button type="button" className="adm-secondary" onClick={close} disabled={busy}>
-            取消
+            {en ? 'Cancel' : '取消'}
           </button>
         )}
         <button type="submit" className={danger ? 'adm-danger' : 'adm-primary'} disabled={busy}>
-          {busy ? '处理中…' : submit}
+          {busy ? (en ? 'Working…' : '处理中…') : (submit ?? (en ? 'Save' : '保存'))}
         </button>
       </footer>
     </form>
@@ -267,6 +315,7 @@ export function Size({
   onUnitChange?: () => void;
   required?: boolean;
 }) {
+  const en = useApp().state.locale === 'en-US';
   const n = BigInt(initial || 0);
   const keys = Object.keys(units) as Unit[];
   const unit =
@@ -284,7 +333,7 @@ export function Size({
           name={name}
           inputMode="decimal"
           pattern="[0-9]+([.][0-9]+)?"
-          title="请输入非负数"
+          title={en ? 'Enter a non-negative number' : '请输入非负数'}
           maxLength={32}
           placeholder={placeholder}
           required={required}
@@ -292,7 +341,7 @@ export function Size({
         />
         <Select
           name={'unit:' + name}
-          label={label + '单位'}
+          label={label + (en ? ' unit' : '单位')}
           defaultValue={unit}
           onChange={onUnitChange}
           options={Object.fromEntries(keys.map((k) => [k, k]))}

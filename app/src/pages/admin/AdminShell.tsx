@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import {
   Cloud,
   PanelLeftClose,
   PanelLeftOpen,
   Menu,
   LogOut,
+  UserRound,
+  Settings,
   ChevronDown,
   ArrowLeft,
   ChevronRight,
@@ -13,36 +15,28 @@ import {
 import { useApp } from '../../lib/store';
 import ThemeButton from '../../components/ui/ThemeButton';
 import { groups, modules, route, type Section } from './adminTheme';
-import Overview from './Overview';
-import Users from './Users';
-import Groups from './Groups';
-import Storages from './Storages';
-import Files from './Files';
-import Shares from './Shares';
-import Trash from './Trash';
-import Settings from './Settings';
-import Billing from './Billing';
-import Tasks from './Tasks';
-import Logs from './Logs';
-import Reports from './Reports';
-import Announcements from './Announcements';
+import { messages } from '../../lib/i18n';
+import { LanguageButton } from '../../lib/i18n/AppearanceButtons';
+import Spinner from '../../components/ui/Spinner';
+import AdminSearch from './AdminSearch';
 import './motion.css';
 
 const pages = {
-  overview: Overview,
-  users: Users,
-  groups: Groups,
-  storages: Storages,
-  files: Files,
-  shares: Shares,
-  trash: Trash,
-  settings: Settings,
-  billing: Billing,
-  tasks: Tasks,
-  logs: Logs,
-  reports: Reports,
-  announcements: Announcements,
-};
+  overview: lazy(() => import('./Overview')),
+  users: lazy(() => import('./Users')),
+  groups: lazy(() => import('./Groups')),
+  storages: lazy(() => import('./Storages')),
+  files: lazy(() => import('./Files')),
+  shares: lazy(() => import('./Shares')),
+  reports: lazy(() => import('./Reports')),
+  announcements: lazy(() => import('./Announcements')),
+  trash: lazy(() => import('./Trash')),
+  settings: lazy(() => import('./Settings')),
+  billing: lazy(() => import('./Billing')),
+  tasks: lazy(() => import('./Tasks')),
+  logs: lazy(() => import('./Logs')),
+} satisfies Record<Section, React.ComponentType>;
+
 function Navigation({
   current,
   rail,
@@ -53,6 +47,11 @@ function Navigation({
   close?: () => void;
 }) {
   const { state, goAdmin, goNav } = useApp();
+  const en = state.locale === 'en-US';
+  const activeLink = useRef<HTMLAnchorElement>(null);
+  useEffect(() => {
+    activeLink.current?.scrollIntoView({ block: 'nearest' });
+  }, [current]);
   const [folded, setFolded] = useState<string[]>([]);
   const [last, setLast] = useState(current);
   if (last !== current) {
@@ -67,34 +66,42 @@ function Navigation({
         <Cloud size={26} aria-hidden="true" />
         <strong aria-hidden={rail}>{state.brand}</strong>
         {close && (
-          <button className="adm-icon ml-auto" onClick={close} aria-label="关闭导航">
+          <button
+            className="adm-icon ml-auto"
+            onClick={close}
+            aria-label={en ? 'Close navigation' : '关闭导航'}
+          >
             <X size={20} />
           </button>
         )}
       </div>
-      <nav aria-label="后台导航">
+      <nav aria-label={en ? 'Admin navigation' : '后台导航'}>
         {groups.map((g) => {
           const hidden = !rail && folded.includes(g.name);
           return (
             <section key={g.name}>
-              <button
-                className="adm-group"
-                inert={rail}
-                aria-expanded={!hidden}
-                onClick={() =>
-                  setFolded(hidden ? folded.filter((x) => x !== g.name) : [...folded, g.name])
-                }
-              >
-                {g.name}
-                <ChevronDown size={15} />
-              </button>
+              {g.name && (
+                <button
+                  className="adm-group"
+                  inert={rail}
+                  aria-expanded={!hidden}
+                  onClick={() =>
+                    setFolded(hidden ? folded.filter((x) => x !== g.name) : [...folded, g.name])
+                  }
+                >
+                  {en ? g.en : g.name}
+                  <ChevronDown size={15} />
+                </button>
+              )}
               <div className="adm-collapse" inert={hidden}>
                 <div>
                   {g.items.map((key) => {
-                    const { name, icon: Icon } = modules[key];
+                    const { icon: Icon } = modules[key];
+                    const name = en ? modules[key].en : modules[key].name;
                     return (
                       <a
                         key={key}
+                        ref={key === current ? activeLink : undefined}
                         href={route(key)}
                         aria-label={name}
                         title={rail ? name : undefined}
@@ -119,28 +126,41 @@ function Navigation({
       </nav>
       <button
         className="adm-back mp-hairline-t"
-        aria-label="返回网盘"
-        title="返回网盘"
+        aria-label={en ? 'Back to drive' : '返回网盘'}
+        title={en ? 'Back to drive' : '返回网盘'}
         onClick={() => goNav('files')}
       >
         <ArrowLeft size={18} />
-        <span>返回网盘</span>
+        <span>{en ? 'Back to drive' : '返回网盘'}</span>
       </button>
     </aside>
   );
 }
 
 export default function AdminShell() {
-  const { state, logout, goNav } = useApp();
+  const { state, logout, goNav, set } = useApp();
+  const en = state.locale === 'en-US';
   const [rail, setRail] = useState(false);
   const drawer = useRef<HTMLDialogElement>(null);
   const path = state.adminPath.split('?')[0].split('/')[2];
   const section = Object.hasOwn(modules, path) ? (path as Section) : 'overview';
-  const { name, icon: Icon } = modules[section];
+  const { icon: Icon } = modules[section];
+  const name = en ? modules[section].en : modules[section].name;
   const Page = pages[section];
+  const nav = messages[state.locale].nav;
+  const group = groups.find((g) => g.items.includes(section));
+  const category = en ? group?.en : group?.name;
   useEffect(() => {
     drawer.current?.close();
   }, [section]);
+  useEffect(() => {
+    const desktop = window.matchMedia('(min-width: 1000px)');
+    const resize = () => {
+      if (desktop.matches) drawer.current?.close();
+    };
+    desktop.addEventListener('change', resize);
+    return () => desktop.removeEventListener('change', resize);
+  }, []);
   return (
     <div className="adm adm-shell">
       <div className={rail ? 'adm-desktop rail' : 'adm-desktop'}>
@@ -148,7 +168,7 @@ export default function AdminShell() {
       </div>
       <dialog
         className="adm-drawer"
-        aria-label="后台导航"
+        aria-label={en ? 'Admin navigation' : '后台导航'}
         ref={drawer}
         onClick={(e) => {
           if (e.target === e.currentTarget) drawer.current?.close();
@@ -160,7 +180,15 @@ export default function AdminShell() {
         <header className="adm-top">
           <button
             className="adm-icon adm-desktop"
-            aria-label={rail ? '展开侧边栏' : '收起侧边栏'}
+            aria-label={
+              en
+                ? rail
+                  ? 'Expand sidebar'
+                  : 'Collapse sidebar'
+                : rail
+                  ? '展开侧边栏'
+                  : '收起侧边栏'
+            }
             aria-expanded={!rail}
             onClick={() => setRail(!rail)}
           >
@@ -168,41 +196,73 @@ export default function AdminShell() {
           </button>
           <button
             className="adm-icon adm-mobile"
-            aria-label="打开导航"
+            aria-label={en ? 'Open navigation' : '打开导航'}
             onClick={() => drawer.current?.showModal()}
           >
             <Menu size={20} />
           </button>
-          <button className="adm-crumb" onClick={() => goNav('admin')}>
-            后台管理
+          <button className="adm-home" onClick={() => goNav('admin')}>
+            {nav.admin}
           </button>
-          <ChevronRight size={15} className="adm-crumb" />
-          <span>{name}</span>
+          {category && (
+            <>
+              <ChevronRight size={15} className="adm-crumb" />
+              <span className="adm-crumb">{category}</span>
+            </>
+          )}
           <span className="flex-1" />
+          <AdminSearch />
           <button
             className="adm-icon adm-mobile"
-            title="返回网盘"
-            aria-label="返回网盘"
+            title={en ? 'Back to drive' : '返回网盘'}
+            aria-label={en ? 'Back to drive' : '返回网盘'}
             onClick={() => goNav('files')}
           >
             <ArrowLeft size={19} />
           </button>
+          <LanguageButton
+            locale={state.locale}
+            onChange={(locale) => set('locale', locale)}
+            className="adm-icon"
+          />
           <ThemeButton id="admin-theme-btn" className="adm-icon" />
-          <div className="adm-account" title={state.user.email}>
-            <span>{state.user.avatarText}</span>
-            <div>
+          <button
+            type="button"
+            className="adm-avatar"
+            aria-label={en ? 'Account menu' : '账号菜单'}
+            title={state.user.name}
+            popoverTarget="admin-account-menu"
+          >
+            {state.user.avatarText}
+          </button>
+          <div id="admin-account-menu" popover="auto" className="adm-account-menu">
+            <div className="mp-hairline-b">
               <strong>{state.user.name}</strong>
               <small>{state.user.email}</small>
             </div>
+            <button type="button" onClick={() => goNav('files')}>
+              <ArrowLeft size={17} />
+              {en ? 'Back to drive' : '返回网盘'}
+            </button>
+            <button type="button" onClick={() => goNav('profile')}>
+              <UserRound size={17} />
+              {nav.profile}
+            </button>
+            <button type="button" onClick={() => goNav('settings')}>
+              <Settings size={17} />
+              {nav.settings}
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.currentTarget.parentElement?.hidePopover();
+                void logout();
+              }}
+            >
+              <LogOut size={17} />
+              {en ? 'Sign out' : '退出登录'}
+            </button>
           </div>
-          <button
-            className="adm-icon"
-            title="退出登录"
-            aria-label="退出登录"
-            onClick={() => void logout()}
-          >
-            <LogOut size={18} />
-          </button>
         </header>
         <main key={section} className="adm-scroll" data-tone={section}>
           <div className="adm-page">
@@ -210,7 +270,9 @@ export default function AdminShell() {
               <Icon size={24} aria-hidden="true" />
               <h1>{name}</h1>
             </div>
-            <Page key={state.adminPath} />
+            <Suspense fallback={<Spinner label={en ? 'Loading' : '加载中'} className="flex-1" />}>
+              <Page key={state.adminPath} />
+            </Suspense>
           </div>
         </main>
       </div>

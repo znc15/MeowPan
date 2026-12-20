@@ -52,6 +52,9 @@
   }
 }
 
+.adm-account-menu:popover-open,
+.adm-jump[open],
+.adm-jump[open]::backdrop,
 .adm-dialog[open],
 .adm-dialog[open]::backdrop,
 .adm-table td > .adm-detail,

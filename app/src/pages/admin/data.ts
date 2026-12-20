@@ -7,6 +7,8 @@ export function useQuery(initial: Query = {}) {
   const [params, setParams] = useState<Query>(initial);
   const change = (name: string, value: string) =>
     setParams((prev) => {
+      if ((prev[name] ?? '') === value && (name === 'page' || !prev.page || prev.page === '1'))
+        return prev;
       const next = { ...prev, [name]: value };
       if (name !== 'page') delete next.page;
       return next;

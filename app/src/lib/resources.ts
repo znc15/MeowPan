@@ -1,10 +1,21 @@
 import { useCallback, useEffect, useState } from 'react';
 import { ApiError, formatApiErrorMessage, type AdminQuery } from './api';
 import { useApp } from './store';
+import { messages, type Locale } from './i18n';
+import { formatError } from './i18n/errors';
+
+export function resourceError(locale: Locale, error: unknown) {
+  if (locale === 'zh-CN') return formatApiErrorMessage(error);
+  if (error instanceof Error && !(error instanceof TypeError || error instanceof ApiError))
+    return error.message;
+  return formatError(locale, error);
+}
+
 export function useResource<T>(load: (params: AdminQuery) => Promise<T>, params?: AdminQuery) {
+  const { locale } = useApp().state;
   const [version, setVersion] = useState(0);
   const reload = useCallback(() => setVersion((v) => v + 1), []);
-  const [result, setResult] = useState<{ key: string; data?: T; error?: string }>();
+  const [result, setResult] = useState<{ key: string; data?: T; error?: unknown }>();
   const key = JSON.stringify([version, params]);
   useEffect(() => {
     let active = true;
@@ -13,7 +24,7 @@ export function useResource<T>(load: (params: AdminQuery) => Promise<T>, params?
         if (active) setResult({ key, data });
       })
       .catch((e) => {
-        if (active) setResult({ key, error: formatApiErrorMessage(e) });
+        if (active) setResult({ key, error: e });
       });
     return () => {
       active = false;
@@ -21,13 +32,17 @@ export function useResource<T>(load: (params: AdminQuery) => Promise<T>, params?
   }, [key, load, params]);
   return {
     data: key === result?.key ? result.data : undefined,
-    error: key === result?.key ? result.error : undefined,
+    error:
+      key === result?.key && 'error' in result ? resourceError(locale, result.error) : undefined,
     reload,
   };
 }
 
 export function useAction() {
-  const { toast } = useApp();
+  const {
+    toast,
+    state: { locale },
+  } = useApp();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   async function run(action: () => Promise<unknown>, message: string, done?: () => void) {
@@ -40,27 +55,36 @@ export function useAction() {
       done?.();
     } catch (e) {
       const fields = e instanceof ApiError ? Object.values(e.fieldErrors ?? {}) : [];
-      setError(fields.length ? fields.join(' / ') : formatApiErrorMessage(e));
+      setError(locale === 'zh-CN' && fields.length ? fields.join(' / ') : resourceError(locale, e));
     } finally {
       setBusy(false);
     }
   }
   return { busy, error, run };
 }
-export function when(raw?: string | null) {
-  if (!raw) return '暂无数据';
-  return new Date(raw).toLocaleString('zh-CN', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
-  });
+function formatters(locale: Locale) {
+  return {
+    time: new Intl.DateTimeFormat(locale, {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    }),
+    size: new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }),
+    price: new Intl.NumberFormat(locale, { style: 'currency', currency: 'CNY' }),
+  };
 }
-export function bytes(raw?: string | null) {
-  if (raw == null || raw === '') return '暂无数据';
+const formats = { 'zh-CN': formatters('zh-CN'), 'en-US': formatters('en-US') };
+
+export function when(raw?: string | null, locale: Locale = 'zh-CN') {
+  const time = raw ? Date.parse(raw) : NaN;
+  return Number.isNaN(time) ? messages[locale].noData : formats[locale].time.format(time);
+}
+export function bytes(raw?: string | null, locale: Locale = 'zh-CN') {
+  if (raw == null || raw === '') return messages[locale].noData;
   let n = Number(raw),
     i = 0;
   const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB', 'EB'];
@@ -68,13 +92,13 @@ export function bytes(raw?: string | null) {
     n /= 1000;
     i++;
   }
-  return n.toLocaleString('zh-CN', { maximumFractionDigits: 2 }) + ' ' + units[i];
+  return formats[locale].size.format(n) + ' ' + units[i];
 }
 
 export const value = (form: FormData, key: string) => String(form.get(key) ?? '').trim();
 
-export const money = (cents: number) =>
-  new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY' }).format(cents / 100);
+export const money = (cents: number, locale: Locale = 'zh-CN') =>
+  formats[locale].price.format(cents / 100);
 export const taskNames: Record<string, string> = {
   file_copy: '文件复制',
   share_save: '分享转存',
