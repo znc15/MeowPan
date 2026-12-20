@@ -3,6 +3,7 @@ import { FolderOpen, Pause, Play, RotateCcw, Trash2, X } from 'lucide-react';
 import type { JobDTO } from '../../lib/api';
 import { isActive, transferInfo } from '../../lib/transferJob';
 import type { JobAction } from '../../lib/useJobAction';
+import { JobDetails } from './TransferDetails';
 
 type Props = {
   job: JobDTO;
@@ -121,6 +122,7 @@ export default function TransferJobRow({ job, en, onAction, dismiss }: Props) {
           />
         </div>
       )}
+      <JobDetails job={job} name={name} en={en} />
       {failure && (
         <div className="mt-1.5 select-text text-[12px] text-[var(--rx-red-11)]">{failure}</div>
       )}

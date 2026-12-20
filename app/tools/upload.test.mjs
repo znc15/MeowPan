@@ -233,6 +233,21 @@ try {
   await page.goto(origin + '/files', { waitUntil: 'domcontentloaded' });
   await upload('pause-one.txt');
   await expectHeld('pause-one.txt');
+  await click('详情', 'pause-one.txt');
+  await rowText('pause-one.txt', '分片 2/3');
+  const details = () => page.$eval('.transfer-detail-panel:not([hidden])', (e) => e.innerText);
+  const active = await details();
+  for (const field of [
+    '我的文件',
+    '本地存储',
+    '服务器中转',
+    '分片大小',
+    '并发上限',
+    '传输用时',
+    '续传截止',
+  ]) {
+    assert.ok(active.includes(field), field);
+  }
   await click('暂停上传', 'pause-one.txt');
   await rowText('pause-one.txt', '已暂停');
   assert.doesNotMatch(await page.$eval('#transfer-list', (el) => el.textContent), /剩余|B\/s/);
@@ -242,6 +257,9 @@ try {
   assert.equal(await reserved(), 3072);
   await click('继续上传', 'pause-one.txt');
   await rowText('pause-one.txt', '100%');
+  await rowText('pause-one.txt', '分片 3/3');
+  assert.doesNotMatch(await details(), /续传截止/);
+  await click('详情', 'pause-one.txt');
   assert.equal(await parts(), '1223');
   assert.equal(await reserved(), 0);
 
@@ -412,8 +430,13 @@ try {
   );
   await upload('direct.txt');
   await rowText('direct.txt', '100%');
+  await click('详情', 'direct.txt');
+  assert.match(await details(), /浏览器直传/);
+  await click('详情', 'direct.txt');
   await upload('fallback.txt');
   await rowText('fallback.txt', '100%');
+  await click('详情', 'fallback.txt');
+  assert.match(await details(), /已切换为中转/);
   const { direct, parts: puts, creates } = await page.evaluate(() => window.trace);
   assert.deepEqual(direct, [
     ['omit', 3, 0],

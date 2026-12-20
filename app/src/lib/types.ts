@@ -150,8 +150,26 @@ export interface UploadConflict {
   history_limit: number;
 }
 
+export interface UploadProgress {
+  policyId: string;
+  chunkSize: number;
+  confirmedParts: number;
+  totalParts: number;
+  parallelParts: number;
+  route: 'direct' | 'proxy' | 'fallback';
+  expiresAt: string;
+}
+
 export interface Transfer {
   id: string;
+  startedAt?: number;
+  runningSince?: number;
+  elapsedMs?: number;
+  destination?: string;
+  policyId?: string;
+  upload?: UploadProgress;
+  nodeId?: string;
+  version?: number;
   batchId?: string;
   conflict?: UploadConflict;
   directory?: boolean;

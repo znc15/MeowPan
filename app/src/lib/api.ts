@@ -1,4 +1,5 @@
 /* Unified MeowPan API v1 Client (Section 4.3 Contract) */
+import type { UploadProgress } from './types';
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/+$/, '');
 
@@ -493,6 +494,7 @@ export interface UploadSessionDTO {
   total_size_bytes?: string | number;
   result_node_id?: string;
   direct_upload?: boolean;
+  parallel_parts?: number;
   chunk_size_bytes: string | number;
   expires_at: string;
   policy_id: string;
@@ -1362,7 +1364,12 @@ export const api = {
         resolution?: UploadResolution;
         idemKey?: string;
         signal?: AbortSignal;
-        onProgress?: (confirmedBytes: number, totalBytes: number, speedBps: number) => void;
+        onProgress?: (
+          confirmedBytes: number,
+          totalBytes: number,
+          speedBps: number,
+          upload: UploadProgress,
+        ) => void;
         onCreateAttempt?: (key: string) => void;
         onSessionCreated?: (uploadId: string) => void;
         onCompleting?: () => void;
@@ -1429,21 +1436,36 @@ export const api = {
           confirmed += size;
         }
       }
-      opts.onProgress?.(confirmed, file.size, 0);
       const startedAt = Date.now();
       const resumedBytes = confirmed;
-      let direct = session.direct_upload;
+      const parallelParts = session.parallel_parts ?? 3;
+      const { policy_id: policyId, expires_at: expiresAt } = session;
+      let route: UploadProgress['route'] = session.direct_upload ? 'direct' : 'proxy';
+      function report() {
+        const seconds = Math.max(0.1, (Date.now() - startedAt) / 1000);
+        opts.onProgress?.(confirmed, file.size, (confirmed - resumedBytes) / seconds, {
+          policyId,
+          chunkSize,
+          confirmedParts: received.size,
+          totalParts,
+          parallelParts,
+          route,
+          expiresAt,
+        });
+      }
+      report();
       let next = 1;
       let stopped = false;
       async function send(partNo: number, blob: Blob) {
-        if (direct) {
+        if (route === 'direct') {
           try {
             return await api.uploads.directPart(id, partNo, blob, signal);
           } catch (err) {
             signal?.throwIfAborted();
             if (err instanceof ApiError && [401, 403, 429].includes(err.status)) throw err;
             if (navigator.onLine === false) throw err;
-            direct = false;
+            route = 'fallback';
+            report();
           }
         }
         return api.uploads.uploadPart(id, partNo, blob, signal);
@@ -1459,9 +1481,9 @@ export const api = {
             const receipt = await send(partNo, blob);
             if (Number(receipt.size_bytes) !== blob.size) throw new Error('分片写入不完整');
             // Concurrent replies may arrive out of order. Count each acknowledged part once.
+            received.add(partNo);
             confirmed += blob.size;
-            const seconds = Math.max(0.1, (Date.now() - startedAt) / 1000);
-            opts.onProgress?.(confirmed, file.size, (confirmed - resumedBytes) / seconds);
+            report();
           } catch (err) {
             stopped = true;
             throw err;
@@ -1469,7 +1491,7 @@ export const api = {
         }
       }
       const results = await Promise.allSettled(
-        Array.from({ length: Math.min(3, totalParts - received.size) }, worker),
+        Array.from({ length: Math.min(parallelParts, totalParts - received.size) }, worker),
       );
       signal?.throwIfAborted();
       for (const result of results) if (result.status === 'rejected') throw result.reason;

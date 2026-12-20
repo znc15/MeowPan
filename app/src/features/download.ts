@@ -3,6 +3,7 @@ import type { SetState } from '../lib/store';
 import type { Transfer } from '../lib/types';
 
 type SavePicker = (options: { suggestedName: string }) => Promise<{
+  name: string;
   createWritable: () => Promise<WritableStream<Uint8Array>>;
 }>;
 
@@ -48,6 +49,8 @@ export async function downloadArchive(
   try {
     const destination = await picker?.call(window, { suggestedName: name });
     signal.throwIfAborted();
+    transfer.destination = destination?.name;
+    transfer.startedAt = transfer.runningSince = Date.now();
     started = true;
     set('transfers', (rows) => [transfer, ...rows.filter((t) => t.id !== id)]);
     set('transferMinimized', false);
@@ -91,6 +94,8 @@ export async function downloadArchive(
     }
     update({
       status: 'done',
+      elapsedMs: Date.now() - transfer.startedAt,
+      runningSince: undefined,
       confirmedBytes: bytes,
       size: bytes,
       progress: 100,
@@ -110,6 +115,8 @@ export async function downloadArchive(
           ? 'Could not save ZIP. Try again.'
           : '压缩包未保存，请重试';
     const patch: Partial<Transfer> = {
+      elapsedMs: transfer.startedAt ? Date.now() - transfer.startedAt : undefined,
+      runningSince: undefined,
       status: canceled ? 'canceled' : 'failed',
       errorMessage,
       rate: undefined,

@@ -28,6 +28,7 @@ import type { JobDTO } from '../../lib/api';
 import { useJobAction } from '../../lib/useJobAction';
 import UploadConflictAction from '../../features/UploadConflictAction';
 import TransferJobRow from './TransferJobRow';
+import TransferDetails from './TransferDetails';
 import TransferGroupCard from './TransferGroupCard';
 import { groupTransfers, type TransferGroup } from './transferGroups';
 import type { Transfer } from '../../lib/types';
@@ -632,7 +633,7 @@ export default function TransferWidget() {
         <div className="flex items-center gap-2">
           <span className="mp-transfer-name min-w-0 flex-1" title={t.name}>
             {dir ? (
-              <span className="mp-transfer-path" title={t.name}>
+              <span className="sr-only" title={t.name}>
                 {dir}
               </span>
             ) : null}
@@ -837,6 +838,7 @@ export default function TransferWidget() {
             </div>
           </>
         )}
+        <TransferDetails item={t} en={english} />
         {!conflict && message ? (
           <div className="mt-1.5 flex items-center justify-between gap-2">
             <span

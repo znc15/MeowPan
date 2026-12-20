@@ -4,7 +4,8 @@ import type { Locale } from '../lib/i18n';
 import { classify } from '../lib/categories';
 import { useCallback, useEffect, useMemo } from 'react';
 import { api, ApiError, formatApiErrorMessage, type UploadResolution } from '../lib/api';
-import { findChildFolder } from '../lib/browse';
+import { findChildFolder, folderPath } from '../lib/browse';
+import { transferTiming } from '../lib/transferTiming';
 import { useApp, type SetState } from '../lib/store';
 import type { Transfer } from '../lib/types';
 
@@ -87,6 +88,7 @@ function patchTransfer(id: string, partial: Partial<Transfer>): void {
 // Update the scheduler synchronously, then publish the whole batch in one store update.
 function transition(ids: string[], status: Transfer['status'], patch?: Partial<Transfer>) {
   if (!ids.length) return;
+  const now = Date.now();
   const changed = new Set(ids);
   for (const id of changed) {
     const record = uploadRecords.get(id);
@@ -97,6 +99,7 @@ function transition(ids: string[], status: Transfer['status'], patch?: Partial<T
       changed.has(t.id)
         ? {
             ...t,
+            ...transferTiming(t, status, now),
             status,
             rate: undefined,
             errorMessage: undefined,
@@ -131,7 +134,7 @@ async function release(id: string, record: UploadRecord) {
       const session = await api.uploads.get(record.uploadId).catch(() => undefined);
       if (!uploadRecords.has(id)) return;
       if (session?.status === 'completed') {
-        finishTransfer(id, record);
+        finishTransfer(id, record, session.result_node_id);
         void runtime?.refreshFiles();
         void runtime?.refreshUser();
         return;
@@ -164,18 +167,22 @@ async function release(id: string, record: UploadRecord) {
       progress: 0,
       confirmedBytes: 0,
       uploadId: undefined,
+      upload: undefined,
+      elapsedMs: undefined,
+      startedAt: undefined,
     });
   }
   if (hadSession && !running.size) void runtime?.refreshUser();
 }
 
-function finishTransfer(id: string, record: UploadRecord) {
+function finishTransfer(id: string, record: UploadRecord, nodeId?: string) {
   if (!uploadRecords.has(id)) return;
   forgetSession(record);
   if (record.cancel === 'remove') removeTransfer(id);
   else {
     uploadRecords.delete(id);
     transition([id], 'done', {
+      nodeId,
       progress: 100,
       confirmedBytes: record.file?.size ?? 0,
       uploadId: undefined,
@@ -210,7 +217,12 @@ async function runUpload(id: string, record: UploadRecord) {
             record.uploadId = undefined;
             record.idemKey = key;
             saveSession(record);
-            patchTransfer(id, { uploadId: undefined, confirmedBytes: 0, progress: 0 });
+            patchTransfer(id, {
+              uploadId: undefined,
+              upload: undefined,
+              confirmedBytes: 0,
+              progress: 0,
+            });
           },
           onSessionCreated(uploadId) {
             if (!uploadRecords.has(id)) return;
@@ -219,11 +231,12 @@ async function runUpload(id: string, record: UploadRecord) {
             saveSession(record);
             patchTransfer(id, { uploadId });
           },
-          onProgress(confirmedBytes, totalBytes, speedBps) {
+          onProgress(confirmedBytes, totalBytes, speedBps, upload) {
             if (signal.aborted) return;
             // The first receipt describes the parts already present before this attempt.
             baseline ??= { bytes: confirmedBytes, at: performance.now() };
             patchTransfer(id, {
+              upload,
               confirmedBytes,
               progress: totalBytes
                 ? Math.min(99, Math.round((confirmedBytes / totalBytes) * 100))
@@ -258,7 +271,7 @@ async function runUpload(id: string, record: UploadRecord) {
         }
       }
     }
-    finishTransfer(id, record);
+    finishTransfer(id, record, node.id);
   } catch (err) {
     // Pause, resume and offline events already chose the next state, even if
     // the aborted request settles after the user has pressed Resume.
@@ -547,6 +560,14 @@ export function useUploadQueue() {
     (files: UploadSource[]): void => {
       if (!files.length || state.user.id !== owner) return;
       const targetFolderId = state.nav === 'files' ? state.currentFolderId : 'root';
+      const folders = folderPath(targetFolderId, state.filePage);
+      const destination =
+        folders.at(-1)?.id === targetFolderId
+          ? folders
+              .slice(1)
+              .map((folder) => folder.name)
+              .join('/')
+          : undefined;
       const policyId = state.manualPolicyId || undefined;
       const startedAt = Date.now();
       const batchId =
@@ -651,6 +672,8 @@ export function useUploadQueue() {
         items.push({
           id,
           name,
+          destination,
+          policyId,
           batchId: group,
           uploadId: saved?.uploadId,
           directory: !file,
@@ -669,6 +692,7 @@ export function useUploadQueue() {
     [
       state.nav,
       state.files,
+      state.filePage,
       state.currentFolderId,
       state.manualPolicyId,
       state.user.id,

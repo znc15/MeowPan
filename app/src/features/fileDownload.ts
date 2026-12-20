@@ -2,6 +2,7 @@ import { api, ApiError } from '../lib/api';
 import type { SetState } from '../lib/store';
 import type { FileItem, Transfer } from '../lib/types';
 import { formatError } from '../lib/i18n/errors';
+import { transferTiming } from '../lib/transferTiming';
 
 type Picker = (opts: { suggestedName: string }) => Promise<FileSystemFileHandle>;
 type Status = Transfer['status'];
@@ -65,6 +66,10 @@ class FileDownload {
       name,
       size,
       downloadId,
+      destination: this.target?.name,
+      policyId: this.file.policyId,
+      version: this.version,
+      nodeId: downloadId,
       status: 'queued',
       confirmedBytes: 0,
       progress: 0,
@@ -76,6 +81,7 @@ class FileDownload {
   }
 
   private update(status: Status, fields: Partial<Transfer> = {}) {
+    const now = Date.now();
     this.status = status;
     const confirmedBytes = this.offset;
     const progress =
@@ -87,6 +93,7 @@ class FileDownload {
         t.id === this.id
           ? {
               ...t,
+              ...transferTiming(t, status, now),
               status,
               confirmedBytes,
               progress,

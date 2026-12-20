@@ -43,6 +43,7 @@ await withTestDrive(async ({ page, errors }) => {
       const state = (downloads[name] = { written: 0, aborted: false, closed: false });
       const sink = await file.createWritable();
       return {
+        name: file.name,
         createWritable: () =>
           new WritableStream({
             async write(data) {
@@ -140,6 +141,10 @@ await withTestDrive(async ({ page, errors }) => {
     document.querySelector('#transfer-list')?.innerText.includes('等待网络'),
   );
   await page.setViewport({ width: 375, height: 770 });
+  await click(row(b) + ' [data-transfer-details]');
+  const detail = await page.$eval(row(b) + ' .transfer-detail-panel', (el) => el.innerText);
+  assert.ok(detail.includes('文件版本') && detail.includes(b.name));
+  assert.ok(!detail.includes('分片大小'));
   await shot('mobile');
   const offset = await page.evaluate((name) => window.downloads[name].written, b.name);
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
