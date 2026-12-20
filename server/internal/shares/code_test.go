@@ -291,7 +291,7 @@ func TestShareCodeStatesCollectionUploadOnlyAndDerived(t *testing.T) {
 
 func TestShareCodeSessionOnlyWithRealAuthMiddleware(t *testing.T) {
 	ctx := context.Background()
-	database, err := db.Open(":memory:")
+	database, err := db.Open(sharesTestDB)
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}

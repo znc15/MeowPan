@@ -208,9 +208,12 @@ type sharesHarness struct {
 	driver  *diskStorage
 }
 
+// A previous copy worker may still hold its connection as the next fixture starts.
+const sharesTestDB = "file::memory:?cache=private&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)"
+
 func newSharesHarness(t *testing.T) *sharesHarness {
 	t.Helper()
-	database, err := db.Open(":memory:")
+	database, err := db.Open(sharesTestDB)
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
