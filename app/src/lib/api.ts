@@ -452,6 +452,9 @@ export interface TrashItemDTO {
   purge_at: string | null;
 }
 
+export type UploadResolution =
+  { conflict: 'keep_both' } | { conflict: 'replace'; target_id: string; target_version: number };
+
 export interface UploadSessionDTO {
   upload_id: string;
   status?: 'open' | 'completed' | 'expired' | 'canceled';
@@ -1160,6 +1163,7 @@ export const api = {
         total_size_bytes: string;
         mime_type: string;
         policy_id?: string;
+        allow_conflict?: boolean;
       },
       idemKey?: string,
     ) {
@@ -1187,10 +1191,11 @@ export const api = {
         signal,
       });
     },
-    complete(uploadId: string, batchId?: string) {
+    complete(uploadId: string, batchId?: string, resolution?: UploadResolution) {
       return requestData<NodeDTO>(`/api/v1/uploads/${encodeURIComponent(uploadId)}/complete`, {
         method: 'POST',
         headers: batchId ? { 'X-Upload-Batch': batchId } : undefined,
+        body: resolution,
       });
     },
     cancel(uploadId: string) {
@@ -1232,6 +1237,7 @@ export const api = {
         policyId?: string;
         uploadId?: string;
         batchId?: string;
+        resolution?: UploadResolution;
         idemKey?: string;
         signal?: AbortSignal;
         onProgress?: (confirmedBytes: number, totalBytes: number, speedBps: number) => void;
@@ -1279,6 +1285,7 @@ export const api = {
             total_size_bytes: String(file.size),
             mime_type: file.type || 'application/octet-stream',
             policy_id: opts.policyId,
+            allow_conflict: opts.resolution ? true : undefined,
           },
           key,
         );
@@ -1345,7 +1352,7 @@ export const api = {
       signal?.throwIfAborted();
       for (const result of results) if (result.status === 'rejected') throw result.reason;
       opts.onCompleting?.();
-      return api.uploads.complete(id, opts.batchId);
+      return api.uploads.complete(id, opts.batchId, opts.resolution);
     },
   },
 

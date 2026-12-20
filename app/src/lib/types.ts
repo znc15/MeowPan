@@ -142,8 +142,18 @@ export interface UserProfile {
   lastIp: string;
 }
 
+export interface UploadConflict {
+  changed?: boolean;
+  target_id: string;
+  target_version: number;
+  can_replace: boolean;
+  history_limit: number;
+}
+
 export interface Transfer {
   id: string;
+  batchId?: string;
+  conflict?: UploadConflict;
   directory?: boolean;
   uploadId?: string;
   archiveIds?: string[];

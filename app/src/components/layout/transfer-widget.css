@@ -66,6 +66,7 @@
 }
 .mp-transfer-filterbar {
   display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   flex: none;
   gap: 7px;
   padding: 8px var(--queue-gap);
@@ -74,9 +75,11 @@
 }
 .mp-transfer-search {
   display: flex;
+  grid-column: 1;
   align-items: center;
   gap: 6px;
   min-height: 36px;
+  min-width: 0;
   padding-inline: 10px;
   border: 0.5px solid var(--md-outline-variant);
   border-radius: var(--md-radius-inner);
@@ -121,6 +124,7 @@
   color: var(--md-on-surface);
 }
 .mp-chip-strip.mp-transfer-filters {
+  grid-column: 1 / -1;
   flex-wrap: wrap;
   overflow: visible;
   gap: 4px;

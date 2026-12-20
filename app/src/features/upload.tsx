@@ -3,7 +3,7 @@ import { formatError } from '../lib/i18n/errors';
 import type { Locale } from '../lib/i18n';
 import { classify } from '../lib/categories';
 import { useCallback, useEffect, useMemo } from 'react';
-import { api, ApiError, formatApiErrorMessage } from '../lib/api';
+import { api, ApiError, formatApiErrorMessage, type UploadResolution } from '../lib/api';
 import { findChildFolder } from '../lib/browse';
 import { useApp, type SetState } from '../lib/store';
 import type { Transfer } from '../lib/types';
@@ -30,6 +30,8 @@ interface UploadRecord {
   source: string;
   uploadId?: string;
   batchId?: string;
+  resolution?: UploadResolution;
+  conflict?: Transfer['conflict'];
   idemKey?: string;
   status: Transfer['status'];
   controller?: AbortController;
@@ -47,7 +49,7 @@ const uploadRecords = new Map<string, UploadRecord>();
 // to reselect the source file before sending any bytes.
 function readSession(
   source: string,
-): Pick<UploadRecord, 'uploadId' | 'batchId' | 'idemKey' | 'parentId'> | null {
+): Pick<UploadRecord, 'uploadId' | 'batchId' | 'idemKey' | 'parentId' | 'resolution'> | null {
   try {
     return JSON.parse(sessionStorage.getItem(source) || 'null');
   } catch {
@@ -56,10 +58,13 @@ function readSession(
 }
 
 function saveSession(record: UploadRecord) {
-  const { source, parentId, uploadId, batchId, idemKey } = record;
+  const { source, parentId, uploadId, batchId, idemKey, resolution } = record;
   try {
     if (uploadId || idemKey) {
-      sessionStorage.setItem(source, JSON.stringify({ parentId, uploadId, batchId, idemKey }));
+      sessionStorage.setItem(
+        source,
+        JSON.stringify({ parentId, uploadId, batchId, idemKey, resolution }),
+      );
     } else {
       sessionStorage.removeItem(source);
     }
@@ -96,6 +101,7 @@ function transition(ids: string[], status: Transfer['status'], patch?: Partial<T
             rate: undefined,
             errorMessage: undefined,
             errorCode: undefined,
+            conflict: undefined,
             ...patch,
           }
         : t,
@@ -198,6 +204,7 @@ async function runUpload(id: string, record: UploadRecord) {
           uploadId: record.uploadId,
           idemKey: record.idemKey,
           batchId: record.batchId,
+          resolution: record.resolution,
           signal,
           onCreateAttempt(key) {
             record.uploadId = undefined;
@@ -229,6 +236,14 @@ async function runUpload(id: string, record: UploadRecord) {
           },
         })
       : { id: record.parentId };
+    if (record.file && 'display_name' in node && node.display_name !== record.file.name) {
+      const actual = node.display_name;
+      runtime?.set('transfers', (prev) =>
+        prev.map((t) =>
+          t.id === id ? { ...t, name: t.name.slice(0, t.name.lastIndexOf('/') + 1) + actual } : t,
+        ),
+      );
+    }
     if (record.categoryId && uploadRecords.has(id)) {
       try {
         await classify(record.categoryId, [node.id]);
@@ -253,11 +268,40 @@ async function runUpload(id: string, record: UploadRecord) {
       return;
     }
     if (!record.uploadId && err instanceof ApiError && err.status < 500) forgetSession(record);
+    if (
+      err instanceof ApiError &&
+      (err.code === 'NAME_CONFLICT' || err.code === 'VERSION_CONFLICT')
+    ) {
+      const changed = record.resolution?.conflict === 'replace';
+      record.resolution = undefined;
+      if (record.uploadId) saveSession(record);
+      const target = err.params;
+      if (
+        err.code === 'NAME_CONFLICT' &&
+        record.file &&
+        !record.resolveParent &&
+        typeof target?.target_id === 'string' &&
+        typeof target.target_version === 'number'
+      ) {
+        record.conflict = {
+          changed,
+          target_id: target.target_id,
+          target_version: target.target_version,
+          can_replace: target.can_replace === true,
+          history_limit: typeof target.history_limit === 'number' ? target.history_limit : 0,
+        };
+      }
+    }
     record.retryOnReconnect = err instanceof TypeError;
     transition([id], 'failed', {
+      conflict: record.conflict,
       errorCode:
         err instanceof ApiError ? err.code : record.retryOnReconnect ? 'NETWORK' : undefined,
-      errorMessage: record.retryOnReconnect ? '网络连接中断，请重试' : formatApiErrorMessage(err),
+      errorMessage: record.conflict
+        ? undefined
+        : record.retryOnReconnect
+          ? '网络连接中断，请重试'
+          : formatApiErrorMessage(err),
     });
     runtime?.set('transferForceVisible', true);
   } finally {
@@ -351,6 +395,11 @@ export function cancelUpload(id: string, remove = false): void {
     return;
   }
   record.cancel = remove ? 'remove' : 'keep';
+  record.conflict = undefined;
+  if (record.resolution) {
+    record.resolution = undefined;
+    saveSession(record);
+  }
   record.controller?.abort();
   transition([id], 'canceling', { cancelPending: true });
   void release(id, record);
@@ -366,11 +415,48 @@ export function cancelOrphanUploads(activeIds: Set<string>): void {
   }
 }
 
+export function resolveUploadConflicts(
+  items: Transfer[],
+  choice: UploadResolution['conflict'] | 'skip',
+) {
+  const ids: string[] = [];
+  for (const { id, conflict } of items) {
+    const record = uploadRecords.get(id);
+    if (
+      !record ||
+      !conflict ||
+      record.conflict !== conflict ||
+      record.status !== 'failed' ||
+      record.cancel
+    )
+      continue;
+    if (choice === 'replace' && !conflict.can_replace) continue;
+    ids.push(id);
+    if (choice === 'skip') continue;
+    record.resolution =
+      choice === 'keep_both'
+        ? { conflict: choice }
+        : {
+            conflict: choice,
+            target_id: conflict.target_id,
+            target_version: conflict.target_version,
+          };
+    record.conflict = undefined;
+    if (record.uploadId) saveSession(record);
+  }
+  if (choice === 'skip') dismissUploads(ids);
+  else {
+    enqueue(ids);
+    pump();
+  }
+}
+
 export function retryUploads(ids: string[]) {
   const ready: string[] = [];
   for (const id of ids) {
     const record = uploadRecords.get(id);
-    if (!record || (record.status !== 'failed' && record.status !== 'canceled')) continue;
+    if (!record || record.conflict || (record.status !== 'failed' && record.status !== 'canceled'))
+      continue;
     if (record.cancel) cancelUpload(id, record.cancel === 'remove');
     else ready.push(id);
   }
@@ -534,6 +620,7 @@ export function useUploadQueue() {
             record &&
             !record.controller &&
             !record.cancel &&
+            !record.conflict &&
             (record.status === 'failed' || record.status === 'canceled')
           ) {
             record.file = file;
@@ -547,6 +634,7 @@ export function useUploadQueue() {
         const saved = file ? readSession(source) : null;
         existing.set(source, id);
         const status = navigator.onLine ? 'queued' : 'waiting';
+        const group = saved?.batchId ?? batchId;
         uploadRecords.set(id, {
           categoryId: state.category?.id,
           file,
@@ -555,13 +643,15 @@ export function useUploadQueue() {
           parentId: saved?.parentId || targetFolderId,
           uploadId: saved?.uploadId,
           idemKey: saved?.idemKey,
-          batchId: saved ? saved.batchId : batchId,
+          batchId: group,
+          resolution: saved?.resolution,
           policyId,
           resolveParent: !saved && parts.length ? (signal) => resolve(parts, signal) : undefined,
         });
         items.push({
           id,
           name,
+          batchId: group,
           uploadId: saved?.uploadId,
           directory: !file,
           size: file?.size ?? 0,

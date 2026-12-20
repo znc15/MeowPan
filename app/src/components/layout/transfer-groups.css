@@ -1,0 +1,184 @@
+.mp-transfer-group {
+  margin-inline: var(--queue-gap);
+  padding: 9px 0 11px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.mp-transfer-group + .mp-transfer-group,
+.mp-transfer-group + .mp-transfer-item,
+.mp-transfer-item + .mp-transfer-group {
+  border-top: 0.5px solid var(--md-outline-variant);
+}
+.mp-transfer-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.mp-transfer-group-open {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 30px;
+  padding: 0 4px 0 0;
+  border-radius: 8px;
+  color: var(--md-on-surface);
+  text-align: left;
+}
+.mp-transfer-group-open:hover {
+  color: var(--md-primary);
+}
+.mp-transfer-group-icon {
+  flex: none;
+  color: var(--md-primary);
+}
+.mp-transfer-group-open:hover .mp-transfer-group-icon {
+  color: currentColor;
+}
+.mp-transfer-group-name {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mp-transfer-group-items {
+  flex: none;
+  color: var(--md-on-surface-variant);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.mp-transfer-group-chevron {
+  flex: none;
+  margin-left: -2px;
+  color: var(--md-on-surface-variant);
+}
+.mp-transfer-group-open:hover .mp-transfer-group-chevron {
+  color: currentColor;
+}
+.mp-transfer-group-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  margin-top: 6px;
+  color: var(--md-on-surface-variant);
+  font-size: 12px;
+}
+.mp-transfer-group-percent {
+  margin-left: auto;
+  color: var(--md-on-surface);
+  font-weight: 600;
+}
+.mp-transfer-group-rate {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-top: 4px;
+  color: var(--md-on-surface-variant);
+  font-size: 12px;
+}
+.mp-transfer-group-notes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  margin-top: 4px;
+  font-size: 12px;
+}
+.mp-transfer-group-note-warn {
+  color: var(--rx-amber-11);
+}
+.mp-transfer-group-note-error {
+  color: var(--rx-red-11);
+}
+.mp-transfer-group-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 8px;
+}
+.mp-transfer-group-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 32px;
+  padding-inline: 8px;
+  border-radius: 8px;
+  color: var(--md-primary);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.mp-transfer-group-actions button:hover {
+  background: var(--md-ripple);
+}
+.mp-transfer-group-actions .mp-transfer-group-cancel {
+  color: var(--rx-red-11);
+}
+.mp-transfer-group-actions .mp-transfer-group-cancel:hover {
+  background: var(--rx-red-3);
+}
+.mp-transfer-view-toggle {
+  display: inline-flex;
+  grid-column: 2;
+  align-self: center;
+  overflow: hidden;
+  border: 0.5px solid var(--md-outline-variant);
+  border-radius: 8px;
+  background: var(--md-surface-container-low);
+}
+.mp-transfer-view-toggle button {
+  min-height: 32px;
+  padding-inline: 8px;
+  color: var(--md-on-surface-variant);
+  font-size: 12px;
+  font-weight: 550;
+  white-space: nowrap;
+}
+.mp-transfer-view-toggle button + button {
+  border-left: 0.5px solid var(--md-outline-variant);
+}
+.mp-transfer-view-toggle button:hover {
+  color: var(--md-on-surface);
+}
+.mp-transfer-view-toggle button[aria-pressed='true'] {
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+  font-weight: 600;
+}
+.mp-transfer-heading .mp-transfer-back {
+  min-width: 28px;
+  width: 28px;
+  height: 28px;
+  margin-left: -4px;
+  padding: 0;
+  color: inherit;
+}
+@media (max-width: 480px) {
+  .mp-transfer-view-toggle button {
+    padding-inline: 6px;
+  }
+}
+@media (pointer: coarse) {
+  .mp-transfer-group-open {
+    min-height: 40px;
+  }
+  .mp-transfer-group-actions button {
+    min-height: 40px;
+  }
+  .mp-transfer-view-toggle button {
+    min-height: 40px;
+  }
+  .mp-transfer-heading .mp-transfer-back {
+    min-width: 36px;
+    width: 36px;
+    height: 36px;
+  }
+}

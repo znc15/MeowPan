@@ -1,6 +1,16 @@
 import { cancelArchive, downloadArchive } from '../../features/download';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Folder, Pause, Play, RotateCcw, Search, Trash2, X, type LucideIcon } from 'lucide-react';
+import {
+  ChevronLeft,
+  Folder,
+  Pause,
+  Play,
+  RotateCcw,
+  Search,
+  Trash2,
+  X,
+  type LucideIcon,
+} from 'lucide-react';
 import { Icon } from '../ui/Icon';
 import Pagination, { usePagination } from '../ui/Pagination';
 import { useApp } from '../../lib/store';
@@ -8,7 +18,10 @@ import { formatBytes } from '../../lib/format';
 import { messages } from '../../lib/i18n';
 import type { JobDTO } from '../../lib/api';
 import { useJobAction } from '../../lib/useJobAction';
+import UploadConflictAction from '../../features/UploadConflictAction';
 import TransferJobRow from './TransferJobRow';
+import TransferGroupCard from './TransferGroupCard';
+import { groupTransfers, type TransferGroup } from './transferGroups';
 import type { Transfer } from '../../lib/types';
 import {
   cancelOrphanUploads,
@@ -56,6 +69,11 @@ const zh = {
   retryCancel: '重试取消',
   retry: '重试上传',
   resume: '继续上传',
+  nameConflict: '重名',
+  viewLabel: '切换传输视图',
+  byBatch: '按批次',
+  byFile: '按文件',
+  groupBack: '返回批次列表',
   remove: '移除传输项',
   usage: '查看用量',
   filterLabel: '筛选传输任务',
@@ -118,6 +136,11 @@ const en: typeof zh = {
   retryCancel: 'Retry cancellation',
   retry: 'Retry upload',
   resume: 'Resume upload',
+  nameConflict: 'Name conflict',
+  viewLabel: 'Switch transfer view',
+  byBatch: 'By batch',
+  byFile: 'By file',
+  groupBack: 'Back to batches',
   remove: 'Remove transfer',
   usage: 'View usage',
   filterLabel: 'Filter transfers',
@@ -211,11 +234,13 @@ function queueSummary(transfers: Transfer[], jobs: JobDTO[], labels: typeof zh, 
   let done = 0;
   let canceled = 0;
   let archiveFailures = 0;
+  let conflicts = 0;
   for (const t of transfers) {
     if (canPause(t)) pausable.push(t.id);
     if (t.status === 'paused') paused.push(t.id);
     else if (t.status === 'failed') {
       if (t.archiveIds) archiveFailures++;
+      else if (t.conflict) conflicts++;
       else failed.push(t.id);
     } else if (t.status === 'done') done++;
     else if (t.status === 'canceled') canceled++;
@@ -241,7 +266,11 @@ function queueSummary(transfers: Transfer[], jobs: JobDTO[], labels: typeof zh, 
   let title = queue;
   if (active) title = labels.active;
   else if (pending) {
-    if (failed.length + archiveFailures + serverFailed === pending) title = labels.status.failed;
+    if (failed.length + archiveFailures + serverFailed + conflicts === pending)
+      title =
+        conflicts && !failed.length && !archiveFailures && !serverFailed
+          ? labels.nameConflict
+          : labels.status.failed;
     else if (paused.length + serverPaused === pending) title = labels.status.paused;
     else if (pausable.length === pending) title = labels.status.waiting;
   } else if (done && done === total) title = labels.done;
@@ -328,6 +357,8 @@ function useQueueOrder(transfers: Transfer[], jobs: JobDTO[]) {
   return useMemo(() => order.map((id) => all.get(id)!), [all, order]);
 }
 
+type QueueEntry = TransferGroup | Transfer | JobDTO;
+
 export default function TransferWidget() {
   const { state, set, goNav, jobFeed } = useApp();
   const jobs = useSyncExternalStore(jobFeed.subscribe, jobFeed.queue);
@@ -336,9 +367,22 @@ export default function TransferWidget() {
   const ordered = useQueueOrder(state.transfers, jobs);
   const [filter, setFilter] = useState<QueueFilter>('all');
   const [query, setQuery] = useState('');
-  if (!ordered.length && (filter !== 'all' || query)) {
-    setFilter('all');
-    setQuery('');
+  const [view, setView] = useState<'auto' | 'groups' | 'files'>('auto');
+  const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
+  const transferGroups = useMemo(
+    () => groupTransfers(state.transfers, activeGroupId),
+    [state.transfers, activeGroupId],
+  );
+  const activeGroup = activeGroupId
+    ? transferGroups.find((g) => g.batchId === activeGroupId)
+    : undefined;
+  const inGroup = !!activeGroup;
+  const groupable = transferGroups.length > 0;
+  if (!ordered.length || (activeGroupId && !activeGroup)) {
+    if (filter !== 'all') setFilter('all');
+    if (query) setQuery('');
+    if (!ordered.length && view !== 'auto') setView('auto');
+    if (activeGroupId) setActiveGroupId(null);
   }
   const normalizedQuery = query.trim().toLowerCase();
   const scoped = filter !== 'all' || normalizedQuery.length > 0;
@@ -347,6 +391,8 @@ export default function TransferWidget() {
   const dismiss = (t: Transfer) =>
     t.archiveIds ? cancelArchive(t.id, set, true) : dismissTransfer(t.id);
 
+  // A detail view and a filtered list share one scope for rows, counters and actions.
+  const source = activeGroup?.items ?? ordered;
   const { counts, matched, visibleTransfers, visibleJobs } = useMemo(() => {
     const counts: Record<QueueFilter, number> = {
       all: 0,
@@ -358,7 +404,7 @@ export default function TransferWidget() {
     const matches: (Transfer | JobDTO)[] = [];
     const uploads: Transfer[] = [];
     const serverJobs: JobDTO[] = [];
-    for (const item of ordered) {
+    for (const item of source) {
       if (normalizedQuery && !itemName(item).toLowerCase().includes(normalizedQuery)) continue;
       const bucket = queueBucket(item);
       counts.all++;
@@ -370,15 +416,34 @@ export default function TransferWidget() {
     }
     return {
       counts,
-      matched: scoped ? matches : ordered,
-      visibleTransfers: scoped ? uploads : state.transfers,
-      visibleJobs: scoped ? serverJobs : jobs,
+      matched: scoped ? matches : source,
+      visibleTransfers: scoped ? uploads : (activeGroup?.items ?? state.transfers),
+      visibleJobs: scoped ? serverJobs : activeGroup ? [] : jobs,
     };
-  }, [ordered, filter, normalizedQuery, scoped, state.transfers, jobs]);
+  }, [source, filter, normalizedQuery, scoped, activeGroup, state.transfers, jobs]);
+
+  const grouped =
+    view === 'groups' || (view === 'auto' && transferGroups.some((group) => group.folderLike));
+  const mode = inGroup ? 'detail' : scoped ? 'scoped' : groupable && grouped ? 'groups' : 'flat';
+  const pagedItems = useMemo<QueueEntry[]>(() => {
+    if (mode !== 'groups') return matched;
+    const groups = new Map(transferGroups.map((group) => [group.batchId, group]));
+    const seen = new Set<string>();
+    const entries: QueueEntry[] = [];
+    for (const item of matched) {
+      const group = !isJobItem(item) && item.batchId ? groups.get(item.batchId) : undefined;
+      if (!group) entries.push(item);
+      else if (!seen.has(group.batchId)) {
+        seen.add(group.batchId);
+        entries.push(group);
+      }
+    }
+    return entries;
+  }, [matched, mode, transferGroups]);
   const queuePage = usePagination(
-    matched,
+    pagedItems,
     5,
-    `${filter}|${normalizedQuery}|${ordered[0]?.id ?? ''}`,
+    `${mode}|${activeGroupId ?? ''}|${filter}|${normalizedQuery}|${source[0]?.id ?? ''}`,
   );
 
   useEffect(() => {
@@ -395,7 +460,7 @@ export default function TransferWidget() {
 
   const queueEmpty = ordered.length === 0;
   const multiple = ordered.length > 1;
-  const mixed = hasJobs || state.transfers.some((t) => t.archiveIds);
+  const mixed = visibleJobs.length > 0 || visibleTransfers.some((t) => t.archiveIds);
   const english = state.locale === 'en-US';
   const labels = english ? en : zh;
   const actions = mixed ? labels.mixed : labels;
@@ -403,11 +468,11 @@ export default function TransferWidget() {
   const tasks = messages[state.locale].nav.tasks;
   const summary = queueSummary(state.transfers, jobs, labels, queue);
   const { pending, title, count } = summary;
-  const visibleSummary = scoped
-    ? queueSummary(visibleTransfers, visibleJobs, labels, queue)
-    : summary;
+  const visibleSummary =
+    scoped || inGroup ? queueSummary(visibleTransfers, visibleJobs, labels, queue) : summary;
+  const scopedOps = scoped || inGroup;
   const toggleLabel = state.transferMinimized ? labels.expand : labels.collapse;
-  const closeLabel = pending && !hasJobs && !scoped ? labels.clear : labels.close;
+  const closeLabel = pending && !hasJobs && !scopedOps ? labels.clear : labels.close;
   const selectionBarVisible =
     ['files', 'images', 'docs', 'media'].includes(state.nav) && state.selectedIds.size > 0;
   const doneTransfers = visibleTransfers.filter((t) => t.status === 'done');
@@ -415,7 +480,7 @@ export default function TransferWidget() {
   const pendingTransfers = visibleTransfers.filter(
     (t) => t.status !== 'done' && t.status !== 'canceled',
   );
-  const showCancelBatch = scoped
+  const showCancelBatch = scopedOps
     ? pendingTransfers.length > 0
     : hasJobs &&
       state.transfers.length > 1 &&
@@ -448,6 +513,262 @@ export default function TransferWidget() {
     set('transfers', (prev) => prev.filter((t) => !doneIds.has(t.id)));
   }
 
+  function closeGroup() {
+    setActiveGroupId(null);
+    setQuery('');
+    setFilter('all');
+  }
+
+  function renderTransferRow(t: Transfer) {
+    const conflict = t.status === 'failed' && !!t.conflict;
+    const isFailed = t.status === 'failed' || t.status === 'canceled';
+    const isDone = t.status === 'done';
+    const isDirectory = t.directory === true;
+    const { base, dir } = splitTransferName(t.name);
+    const quotaError = t.errorCode === 'QUOTA_EXCEEDED' || t.errorMessage?.includes('空间不足');
+    const waiting = t.status === 'waiting';
+    const message = waiting
+      ? t.cancelPending
+        ? labels.autoCancel
+        : labels.autoResume
+      : english && t.errorCode
+        ? (errors[t.errorCode] ?? t.errorMessage)
+        : t.errorMessage;
+    const remaining = t.size - (t.confirmedBytes ?? 0);
+    return (
+      <div
+        key={t.id}
+        className="mp-transfer-item"
+        data-transfer-conflict={conflict ? 'true' : undefined}
+      >
+        <div className="flex items-center gap-2">
+          <span className="mp-transfer-name min-w-0 flex-1" title={t.name}>
+            {dir ? (
+              <span className="mp-transfer-path" title={t.name}>
+                {dir}
+              </span>
+            ) : null}
+            <span className="mp-transfer-base">
+              {isDirectory && (
+                <Folder size={15} aria-hidden="true" className="mp-transfer-folder" />
+              )}
+              <span className="select-text" title={t.name}>
+                {base}
+              </span>
+            </span>
+          </span>
+          <span
+            role="status"
+            className={`shrink-0 rounded-[6px] px-1.5 py-0.5 text-[12px] font-semibold${
+              isDone
+                ? ' mp-status-success'
+                : conflict
+                  ? ' mp-status-warn'
+                  : t.status === 'failed'
+                    ? ' mp-status-error'
+                    : t.status === 'canceled' || t.status === 'paused' || waiting
+                      ? ' mp-status-warn'
+                      : ' mp-status-info'
+            }`}
+          >
+            {isDone && t.browserSave
+              ? english
+                ? 'Sent to browser'
+                : '已交给浏览器'
+              : conflict
+                ? labels.nameConflict
+                : labels.status[t.status]}
+          </span>
+          <div className="flex shrink-0 items-center">
+            {conflict && <UploadConflictAction item={t} transfers={visibleTransfers} />}
+            {canPause(t) && (
+              <Action
+                name={t.name}
+                label={labels.pause}
+                icon={Pause}
+                onClick={() => pauseUploads([t.id])}
+              />
+            )}
+            {t.status === 'paused' && (
+              <Action
+                name={t.name}
+                label={labels.resume}
+                icon={Play}
+                onClick={() => resumeUploads([t.id])}
+              />
+            )}
+            {isFailed && !conflict && (
+              <Action
+                name={t.name}
+                label={
+                  t.archiveIds
+                    ? english
+                      ? 'Retry download'
+                      : '重试下载'
+                    : t.cancelPending
+                      ? labels.retryCancel
+                      : labels.retry
+                }
+                icon={RotateCcw}
+                onClick={() =>
+                  t.archiveIds
+                    ? void downloadArchive(t.archiveIds, t.name, set, english, t.id)
+                    : retryUpload(t.id)
+                }
+              />
+            )}
+            {isDone || isFailed
+              ? !t.cancelPending && (
+                  <Action
+                    name={t.name}
+                    label={labels.remove}
+                    icon={isDone ? X : Trash2}
+                    onClick={() => dismiss(t)}
+                  />
+                )
+              : !t.cancelPending && (
+                  <Action
+                    name={t.name}
+                    label={
+                      t.archiveIds ? (english ? 'Cancel download' : '取消下载') : labels.cancel
+                    }
+                    icon={X}
+                    onClick={() => (t.archiveIds ? cancelArchive(t.id, set) : cancelUpload(t.id))}
+                  />
+                )}
+          </div>
+        </div>
+        {isDirectory ? null : t.archiveIds ? (
+          <div className="mt-1 flex items-center gap-2 text-[12px] tabular-nums md-text-variant">
+            <Icon name="download-cloud" className="h-4 w-4" />
+            {!t.confirmedBytes && !isFailed
+              ? english
+                ? 'Preparing ZIP…'
+                : '正在打包…'
+              : formatSize(t.confirmedBytes ?? 0)}
+            {t.rate && <span>{formatSize(t.rate.speedBps)}/s</span>}
+          </div>
+        ) : (
+          <>
+            <div
+              className="md-container-high mt-2 h-1.5 w-full overflow-hidden rounded-full"
+              role="progressbar"
+              aria-label={t.name}
+              aria-valuenow={t.progress}
+            >
+              <div
+                className="h-full rounded-full"
+                style={{
+                  width: `${Math.min(100, Math.max(0, t.progress))}%`,
+                  backgroundColor: isDone
+                    ? 'var(--rx-green-9)'
+                    : t.status === 'failed'
+                      ? conflict
+                        ? 'var(--rx-amber-9)'
+                        : 'var(--rx-red-9)'
+                      : 'var(--md-primary)',
+                }}
+              />
+            </div>
+            <div className="mt-1.5 flex items-center justify-between gap-2 text-[12px] md-text-variant">
+              <span className="tabular-nums flex flex-wrap gap-x-3 gap-y-1">
+                <span className="whitespace-nowrap">
+                  {formatSize(t.confirmedBytes ?? 0)} / {formatSize(t.size)}
+                </span>
+                {!state.transferMinimized && t.rate && t.rate.speedBps > 0 && remaining > 0 && (
+                  <LiveRate rate={t.rate} remaining={remaining} english={english} />
+                )}
+              </span>
+              <span className="tabular-nums shrink-0 font-mono font-semibold">
+                {isDone ? '100%' : `${Math.round(t.progress)}%`}
+              </span>
+            </div>
+          </>
+        )}
+        {!conflict && message ? (
+          <div className="mt-1.5 flex items-center justify-between gap-2">
+            <span
+              className="min-w-0 flex-1 break-words text-[12px]"
+              style={{
+                color: quotaError
+                  ? 'var(--rx-amber-11)'
+                  : waiting
+                    ? 'var(--md-on-surface-variant)'
+                    : 'var(--rx-red-11)',
+              }}
+            >
+              {message}
+            </span>
+            {quotaError ? (
+              <button
+                type="button"
+                className="md-btn-tonal min-h-8 shrink-0 rounded-[8px] px-2.5 text-[12px] font-semibold"
+                onClick={() => {
+                  goNav(state.features.billing_enabled ? 'billing' : 'profile');
+                }}
+              >
+                {labels.usage}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+
+  const renderList = () => {
+    if (queueEmpty)
+      return (
+        <div className="mp-transfer-empty">
+          <Icon name="upload-cloud" className="h-8 w-8" strokeWidth={1.6} />
+          <span>{labels.empty}</span>
+        </div>
+      );
+    if (scoped && !matched.length)
+      return (
+        <div className="mp-transfer-empty mp-transfer-empty-filter">
+          <Search size={24} aria-hidden="true" />
+          <span>{labels.noMatch}</span>
+          <button
+            type="button"
+            className="md-btn-tonal rounded-[8px] px-3 text-[12px] font-semibold"
+            onClick={() => {
+              setFilter('all');
+              setQuery('');
+            }}
+          >
+            {labels.clearFilters}
+          </button>
+        </div>
+      );
+    return queuePage.items.map((item) => {
+      if ('items' in item)
+        return (
+          <TransferGroupCard
+            key={item.batchId}
+            group={item}
+            english={english}
+            onOpen={setActiveGroupId}
+            onPause={pauseUploads}
+            onResume={resumeUploads}
+            onCancel={dismissUploads}
+            onRetry={retryUploads}
+          />
+        );
+      if (isJobItem(item))
+        return (
+          <TransferJobRow
+            key={item.id}
+            job={item}
+            en={english}
+            onAction={jobAction}
+            dismiss={jobFeed.dismiss}
+          />
+        );
+      return renderTransferRow(item);
+    });
+  };
+
   return (
     <div
       id="transfer-widget"
@@ -459,11 +780,35 @@ export default function TransferWidget() {
     >
       <div className="mp-transfer-heading">
         <div className="flex min-w-0 items-center gap-2 text-[14px] font-semibold">
-          <Icon name="arrow-up-down" className="h-[18px] w-[18px]" />
+          {inGroup && activeGroup ? (
+            <button
+              type="button"
+              className="mp-transfer-back"
+              data-group-action="back"
+              aria-label={`${labels.groupBack} ${activeGroup.label}`}
+              title={labels.groupBack}
+              onClick={closeGroup}
+            >
+              <ChevronLeft size={18} aria-hidden="true" />
+            </button>
+          ) : (
+            <Icon name="arrow-up-down" className="h-[18px] w-[18px]" />
+          )}
           <span id="transfer-title" className="truncate">
-            {scoped ? (english ? 'Matches' : '匹配项') : title}
-            {!queueEmpty &&
-              (scoped ? ' (' + matched.length + ' / ' + ordered.length + ')' : ' (' + count + ')')}
+            {inGroup && activeGroup ? (
+              <>
+                {activeGroup.label}
+                {!queueEmpty && ` (${scoped ? matched.length + ' / ' : ''}${activeGroup.total})`}
+              </>
+            ) : (
+              <>
+                {scoped ? (english ? 'Matches' : '匹配项') : title}
+                {!queueEmpty &&
+                  (scoped
+                    ? ' (' + matched.length + ' / ' + ordered.length + ')'
+                    : ' (' + count + ')')}
+              </>
+            )}
           </span>
         </div>
         <div className="flex shrink-0 items-center gap-1">
@@ -503,7 +848,7 @@ export default function TransferWidget() {
               aria-label={closeLabel}
               title={closeLabel}
               onClick={() => {
-                if (scoped) {
+                if (scopedOps) {
                   set('transferForceVisible', false);
                   return;
                 }
@@ -511,7 +856,7 @@ export default function TransferWidget() {
                 if (hasJobs || !pending) set('transferForceVisible', false);
               }}
             >
-              {pending && !hasJobs && !scoped ? (
+              {pending && !hasJobs && !scopedOps ? (
                 labels.cancelAll
               ) : (
                 <Icon name="x" className="h-4 w-4" />
@@ -525,7 +870,7 @@ export default function TransferWidget() {
           {english ? 'Reconnecting' : '正在重新连接'}
         </div>
       )}
-      {!state.transferMinimized && (multiple || scoped) && (
+      {!state.transferMinimized && (inGroup || multiple || scoped) && (
         <div className="mp-transfer-filterbar" data-transfer-filter-bar>
           <div className="mp-transfer-search">
             <Search size={15} aria-hidden="true" />
@@ -548,6 +893,26 @@ export default function TransferWidget() {
               </button>
             )}
           </div>
+          {groupable && !scopedOps && (
+            <div className="mp-transfer-view-toggle" role="group" aria-label={labels.viewLabel}>
+              <button
+                type="button"
+                data-transfer-view="groups"
+                aria-pressed={grouped}
+                onClick={() => setView('groups')}
+              >
+                {labels.byBatch}
+              </button>
+              <button
+                type="button"
+                data-transfer-view="files"
+                aria-pressed={!grouped}
+                onClick={() => setView('files')}
+              >
+                {labels.byFile}
+              </button>
+            </div>
+          )}
           <div
             className="mp-chip-strip mp-transfer-filters"
             role="group"
@@ -573,25 +938,25 @@ export default function TransferWidget() {
         <div className="mp-transfer-tools">
           {visibleSummary.pausable.length > 0 && (
             <button type="button" onClick={() => pauseUploads(visibleSummary.pausable)}>
-              {scoped ? actions.pauseResults : actions.pauseAll}
+              {scopedOps ? actions.pauseResults : actions.pauseAll}
             </button>
           )}
           {visibleSummary.paused.length > 0 && (
             <button type="button" onClick={() => resumeUploads(visibleSummary.paused)}>
-              {scoped ? actions.resumeResults : actions.resumeAll}
+              {scopedOps ? actions.resumeResults : actions.resumeAll}
             </button>
           )}
           {visibleSummary.failed.length > 0 && (
             <button type="button" onClick={() => retryUploads(visibleSummary.failed)}>
-              {scoped ? actions.retryResults : actions.retryFailed}
+              {scopedOps ? actions.retryResults : actions.retryFailed}
             </button>
           )}
           {showCancelBatch && (
             <button
               type="button"
-              onClick={() => removeTransfers(scoped ? pendingTransfers : state.transfers)}
+              onClick={() => removeTransfers(scopedOps ? pendingTransfers : state.transfers)}
             >
-              {scoped
+              {scopedOps
                 ? visibleJobs.length
                   ? labels.mixed.cancelResults
                   : labels.cancelResults
@@ -604,243 +969,19 @@ export default function TransferWidget() {
               data-clear-completed
               onClick={() => clearDone(doneTransfers, doneJobs)}
             >
-              {scoped ? labels.clearDoneResults : labels.clearDone}
+              {scopedOps ? labels.clearDoneResults : labels.clearDone}
             </button>
           )}
         </div>
       )}
       <div
-        key={queuePage.page}
+        key={`${mode}-${queuePage.page}-${activeGroupId ?? ''}`}
         id="transfer-list"
         hidden={state.transferMinimized}
         className="mp-transfer-list"
+        data-transfer-list-mode={mode}
       >
-        {queueEmpty ? (
-          <div className="mp-transfer-empty">
-            <Icon name="upload-cloud" className="h-8 w-8" strokeWidth={1.6} />
-            <span>{labels.empty}</span>
-          </div>
-        ) : matched.length === 0 ? (
-          <div className="mp-transfer-empty mp-transfer-empty-filter">
-            <Search size={24} aria-hidden="true" />
-            <span>{labels.noMatch}</span>
-            <button
-              type="button"
-              className="md-btn-tonal rounded-[8px] px-3 text-[12px] font-semibold"
-              onClick={() => {
-                setFilter('all');
-                setQuery('');
-              }}
-            >
-              {labels.clearFilters}
-            </button>
-          </div>
-        ) : (
-          queuePage.items.map((t) => {
-            if (isJobItem(t))
-              return (
-                <TransferJobRow
-                  key={t.id}
-                  job={t}
-                  en={english}
-                  onAction={jobAction}
-                  dismiss={jobFeed.dismiss}
-                />
-              );
-            const isFailed = t.status === 'failed' || t.status === 'canceled';
-            const isDone = t.status === 'done';
-            const isDirectory = t.directory === true;
-            const { base, dir } = splitTransferName(t.name);
-            const quotaError =
-              t.errorCode === 'QUOTA_EXCEEDED' || t.errorMessage?.includes('空间不足');
-            const waiting = t.status === 'waiting';
-            const message = waiting
-              ? t.cancelPending
-                ? labels.autoCancel
-                : labels.autoResume
-              : english && t.errorCode
-                ? (errors[t.errorCode] ?? t.errorMessage)
-                : t.errorMessage;
-            const remaining = t.size - (t.confirmedBytes ?? 0);
-            return (
-              <div key={t.id} className="mp-transfer-item">
-                <div className="flex items-center gap-2">
-                  <span className="mp-transfer-name min-w-0 flex-1" title={t.name}>
-                    {dir ? (
-                      <span className="mp-transfer-path" title={t.name}>
-                        {dir}
-                      </span>
-                    ) : null}
-                    <span className="mp-transfer-base">
-                      {isDirectory && (
-                        <Folder size={15} aria-hidden="true" className="mp-transfer-folder" />
-                      )}
-                      <span className="select-text" title={t.name}>
-                        {base}
-                      </span>
-                    </span>
-                  </span>
-                  <span
-                    role="status"
-                    className={`shrink-0 rounded-[6px] px-1.5 py-0.5 text-[12px] font-semibold${
-                      isDone
-                        ? ' mp-status-success'
-                        : t.status === 'failed'
-                          ? ' mp-status-error'
-                          : t.status === 'canceled' || t.status === 'paused' || waiting
-                            ? ' mp-status-warn'
-                            : ' mp-status-info'
-                    }`}
-                  >
-                    {isDone && t.browserSave
-                      ? english
-                        ? 'Sent to browser'
-                        : '已交给浏览器'
-                      : labels.status[t.status]}
-                  </span>
-                  <div className="flex shrink-0">
-                    {canPause(t) && (
-                      <Action
-                        name={t.name}
-                        label={labels.pause}
-                        icon={Pause}
-                        onClick={() => pauseUploads([t.id])}
-                      />
-                    )}
-                    {t.status === 'paused' && (
-                      <Action
-                        name={t.name}
-                        label={labels.resume}
-                        icon={Play}
-                        onClick={() => resumeUploads([t.id])}
-                      />
-                    )}
-                    {isFailed && (
-                      <Action
-                        name={t.name}
-                        label={
-                          t.archiveIds
-                            ? english
-                              ? 'Retry download'
-                              : '重试下载'
-                            : t.cancelPending
-                              ? labels.retryCancel
-                              : labels.retry
-                        }
-                        icon={RotateCcw}
-                        onClick={() =>
-                          t.archiveIds
-                            ? void downloadArchive(t.archiveIds, t.name, set, english, t.id)
-                            : retryUpload(t.id)
-                        }
-                      />
-                    )}
-                    {isDone || isFailed
-                      ? !t.cancelPending && (
-                          <Action
-                            name={t.name}
-                            label={labels.remove}
-                            icon={isDone ? X : Trash2}
-                            onClick={() => dismiss(t)}
-                          />
-                        )
-                      : !t.cancelPending && (
-                          <Action
-                            name={t.name}
-                            label={
-                              t.archiveIds
-                                ? english
-                                  ? 'Cancel download'
-                                  : '取消下载'
-                                : labels.cancel
-                            }
-                            icon={X}
-                            onClick={() =>
-                              t.archiveIds ? cancelArchive(t.id, set) : cancelUpload(t.id)
-                            }
-                          />
-                        )}
-                  </div>
-                </div>
-                {isDirectory ? null : t.archiveIds ? (
-                  <div className="mt-1 flex items-center gap-2 text-[12px] tabular-nums md-text-variant">
-                    <Icon name="download-cloud" className="h-4 w-4" />
-                    {!t.confirmedBytes && !isFailed
-                      ? english
-                        ? 'Preparing ZIP…'
-                        : '正在打包…'
-                      : formatSize(t.confirmedBytes ?? 0)}
-                    {t.rate && <span>{formatSize(t.rate.speedBps)}/s</span>}
-                  </div>
-                ) : (
-                  <>
-                    <div
-                      className="md-container-high mt-2 h-1.5 w-full overflow-hidden rounded-full"
-                      role="progressbar"
-                      aria-label={t.name}
-                      aria-valuenow={t.progress}
-                    >
-                      <div
-                        className="h-full rounded-full"
-                        style={{
-                          width: `${Math.min(100, Math.max(0, t.progress))}%`,
-                          backgroundColor: isDone
-                            ? 'var(--rx-green-9)'
-                            : t.status === 'failed'
-                              ? 'var(--rx-red-9)'
-                              : 'var(--md-primary)',
-                        }}
-                      />
-                    </div>
-                    <div className="mt-1.5 flex items-center justify-between gap-2 text-[12px] md-text-variant">
-                      <span className="tabular-nums flex flex-wrap gap-x-3 gap-y-1">
-                        <span className="whitespace-nowrap">
-                          {formatSize(t.confirmedBytes ?? 0)} / {formatSize(t.size)}
-                        </span>
-                        {!state.transferMinimized &&
-                          t.rate &&
-                          t.rate.speedBps > 0 &&
-                          remaining > 0 && (
-                            <LiveRate rate={t.rate} remaining={remaining} english={english} />
-                          )}
-                      </span>
-                      <span className="tabular-nums shrink-0 font-mono font-semibold">
-                        {isDone ? '100%' : `${Math.round(t.progress)}%`}
-                      </span>
-                    </div>
-                  </>
-                )}
-                {message ? (
-                  <div className="mt-1.5 flex items-center justify-between gap-2">
-                    <span
-                      className="min-w-0 flex-1 break-words text-[12px]"
-                      style={{
-                        color: quotaError
-                          ? 'var(--rx-amber-11)'
-                          : waiting
-                            ? 'var(--md-on-surface-variant)'
-                            : 'var(--rx-red-11)',
-                      }}
-                    >
-                      {message}
-                    </span>
-                    {quotaError ? (
-                      <button
-                        type="button"
-                        className="md-btn-tonal min-h-8 shrink-0 rounded-[8px] px-2.5 text-[12px] font-semibold"
-                        onClick={() => {
-                          goNav(state.features.billing_enabled ? 'billing' : 'profile');
-                        }}
-                      >
-                        {labels.usage}
-                      </button>
-                    ) : null}
-                  </div>
-                ) : null}
-              </div>
-            );
-          })
-        )}
+        {renderList()}
       </div>
       {!state.transferMinimized && (
         <Pagination page={queuePage.page} pages={queuePage.pages} onChange={queuePage.setPage} />
