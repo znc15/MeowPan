@@ -7,7 +7,7 @@ import { useApp } from '../../lib/store';
 import Pagination, { usePagination } from '../../components/ui/Pagination';
 import Select from '../../components/ui/Select';
 import { admin, bytes, when } from './data';
-import { policyError, policyLabel, policyName } from './storageLabels';
+import { englishDriverName, policyError, policyLabel, policyName } from './storageLabels';
 import { Badge, Empty, ErrorBar, Modal } from './ui';
 import { usePolicyChecks } from './usePolicyChecks';
 import './storageList.css';
@@ -148,7 +148,7 @@ export default function StorageList({
   const rows = useMemo(() => {
     const labels = new Map(drivers.map((d) => [d.driver, d.name]));
     return policies.map((p) => {
-      const driver = driverName('en-US', p.driver);
+      const driver = englishDriverName(p.driver);
       const label = policyLabel(p.id, p.label, true);
       const name = policyName(p.id, p.name, true);
       const text = [
@@ -161,7 +161,7 @@ export default function StorageList({
         label,
         name,
         p.region,
-        p.driver === 's3' ? 'MinIO' : '',
+        p.driver === 's3' ? 'Amazon S3 / OCI MinIO Oracle Cloud 甲骨文' : '',
       ]
         .join(' ')
         .toLowerCase();
@@ -433,12 +433,14 @@ export default function StorageList({
                   className="storage-columns storage-row"
                 >
                   <div className="storage-identity">
-                    <div className="storage-name">
-                      <DriverMark driver={p.driver} />
-                      <strong title={label}>{label}</strong>
-                    </div>
-                    <small title={name + ' / ' + p.id}>{name}</small>
-                    <small title={p.region}>
+                    <DriverMark driver={p.driver} />
+                    <strong className="storage-name" title={label}>
+                      {label}
+                    </strong>
+                    {name !== label && name !== driver && (
+                      <small title={name + ' / ' + p.id}>{name}</small>
+                    )}
+                    <small title={[driver, p.region, p.id].filter(Boolean).join(' / ')}>
                       {driver}
                       {p.region && ' / ' + p.region}
                     </small>

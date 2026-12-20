@@ -110,8 +110,12 @@ const graphHints: Record<string, string> = {
   site_id: 'Optional SharePoint site ID',
 };
 
+export function englishDriverName(driver: string) {
+  return driver === 's3' ? 'S3-compatible storage' : driverName('en-US', driver);
+}
+
 export function englishDriver(d: StorageDriverDTO): StorageDriverDTO {
-  const name = d.driver === 's3' ? 'S3-compatible storage' : driverName('en-US', d.driver);
+  const name = englishDriverName(d.driver);
   const description =
     descriptions[d.driver] ??
     (d.oauth_supported

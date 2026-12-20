@@ -31,45 +31,23 @@
 .adm-wizard .mp-driver small {
   text-wrap: balance;
 }
-.adm-driver-mark,
-.adm-driver-platforms {
+.adm-driver-mark {
   display: inline-flex;
   flex: none;
   align-items: center;
   justify-content: center;
+  width: 38px;
   height: 38px;
   color: var(--md-on-surface-variant);
-}
-.adm-driver-mark {
-  width: 38px;
 }
 .adm-driver-mark img {
   width: 28px;
   height: 28px;
   object-fit: contain;
 }
-.adm-driver-platforms {
-  gap: 5px;
-  font-size: 12px;
-  font-weight: 650;
-}
-.adm-driver-platforms img {
-  width: 26px;
-  height: 26px;
-}
-.adm-driver-platforms span:first-child {
-  color: var(--rx-green-11);
-}
-.adm-driver-platforms span:last-child {
-  color: var(--rx-red-11);
-}
-.dark .adm-driver-mark:has(img),
-.dark .adm-driver-platforms img {
+.dark .adm-driver-mark:has(img) {
   background: var(--md-on-surface);
   border-radius: var(--md-radius-ctrl-sm);
-}
-.dark .adm-driver-platforms img {
-  padding: 2px;
 }
 .adm-wizard .mp-steps b {
   transition:

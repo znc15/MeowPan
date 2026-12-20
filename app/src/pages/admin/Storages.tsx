@@ -29,7 +29,6 @@ import cloudflare from './brands/cloudflare.svg';
 import dropbox from './brands/dropbox.svg';
 import googleDrive from './brands/google-drive.svg';
 import huawei from './brands/huaweicloud.svg';
-import minio from './brands/minio.svg';
 import onedrive from './brands/onedrive.svg';
 import qiniu from './brands/qiniu.svg';
 import tencent from './brands/tencentcloud.svg';
@@ -185,18 +184,32 @@ const brandIcons: Record<string, string> = {
   yandex_disk: yandex,
 };
 
+function StorageBucket() {
+  return (
+    <svg width="28" height="28" viewBox="0 0 24 24" fill="var(--rx-green-11)">
+      <path d="M2 5.5h20l-2.3 13.2C19.4 20.5 16 22 12 22s-7.4-1.5-7.7-3.3z" />
+      <ellipse cx="12" cy="5.5" rx="10" ry="3.7" />
+      <ellipse cx="12" cy="5.5" rx="8" ry="2" fill="var(--rx-green-3)" />
+      <path
+        d="M6.5 10.5a5.5 5.5 0 0 0 11 0"
+        stroke="var(--rx-green-3)"
+        strokeWidth="1.75"
+        strokeLinecap="round"
+        fill="none"
+      />
+    </svg>
+  );
+}
+
+const driverIcons: Record<string, typeof HardDrive | typeof StorageBucket> = {
+  local: HardDrive,
+  remote: Server,
+  s3: StorageBucket,
+};
+
 function DriverMark({ driver }: { driver: string }) {
-  if (driver === 's3') {
-    return (
-      <span className="adm-driver-platforms" aria-hidden="true">
-        <span>S3</span>
-        <img src={minio} alt="" />
-        <span>OCI</span>
-      </span>
-    );
-  }
   const icon = brandIcons[driver];
-  const Icon = driver === 'local' ? HardDrive : driver === 'remote' ? Server : Globe;
+  const Icon = driverIcons[driver] ?? Globe;
   return (
     <span className="adm-driver-mark" aria-hidden="true">
       {icon ? <img src={icon} alt="" /> : <Icon size={24} strokeWidth={1.75} />}

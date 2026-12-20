@@ -63,6 +63,17 @@ await withTestDrive(async ({ page, tmp, vite, errors }) => {
   assert.match(await usage(), /4 MB/);
   assert.match(await usage(), /6 MB/);
   assert.equal(probes.length, 0);
+  const s3 = '[data-policy-id="pol-s3"]';
+  await page.type(search, 'MinIO');
+  await wait(s3);
+  const mark = s3 + ' .adm-driver-mark';
+  assert.equal(await page.$eval(mark, (el) => el.offsetWidth), 24);
+  assert.equal(await page.$eval(mark, (el) => el.textContent.trim()), '');
+  assert.equal(await page.$$eval(mark + ' svg', (icons) => icons.length), 1);
+  assert.equal(await page.$$eval(s3 + ' .storage-identity small', (lines) => lines.length), 1);
+  await page.click(search, { clickCount: 3 });
+  await page.keyboard.press('Backspace');
+  await wait(row);
   await shot('overview');
   await click('.storage-list [aria-label="下一页"]');
   await wait(broken);
