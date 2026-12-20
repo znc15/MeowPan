@@ -6,12 +6,13 @@ import { useApp } from '../../lib/store';
 import { Icon } from '../ui/Icon';
 import { BatchRenameDialog } from './BatchRenameDialog';
 import { MoveDialog, RenameDialog, ShareDialog } from './FileDialogs';
-import { triggerDownload, useFileActions } from './fileUtils';
+import { triggerDownload, useFileActions, useOperationFeedback } from './fileUtils';
 import { ArchiveDialog, isZip } from '../../features/FileApps';
 import './selection-bar.css';
 
 export default function SelectionBar() {
   const { state, set, toast, openModal, refreshFiles } = useApp();
+  const notify = useOperationFeedback();
   const { trashItems, downloadZip } = useFileActions();
   const [busy, setBusy] = useState(false);
   const count = state.selectedIds.size;
@@ -67,19 +68,21 @@ export default function SelectionBar() {
       await refreshFiles();
       if (failures[0]?.error) {
         const message = formatError(state.locale, new ApiError(200, failures[0].error));
-        toast(
+        notify(
           en
             ? `Updated ${changed}, failed ${failures.length}: ${message}`
             : `已更新 ${changed} 项，${failures.length} 项失败：${message}`,
+          result.operation_id,
           'error',
         );
       } else {
-        toast(
+        notify(
           en
             ? `${anyUnstarred ? 'Starred' : 'Unstarred'} ${changed}`
             : anyUnstarred
               ? `已为 ${changed} 项加星标`
               : `已取消 ${changed} 项星标`,
+          result.operation_id,
         );
       }
     } catch (error) {

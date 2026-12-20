@@ -1,3 +1,4 @@
+import { useOperationFeedback } from './fileUtils';
 import { useRef, type DragEvent, type MouseEvent, type KeyboardEvent } from 'react';
 import { useApp } from '../../lib/store';
 import { api, ApiError } from '../../lib/api';
@@ -114,6 +115,7 @@ export function dragFile(file: FileItem) {
 
 export function useFolderDrop() {
   const { state, set, refreshFiles, toast } = useApp();
+  const notify = useOperationFeedback();
   const busy = useRef(false);
   async function move(source: string, target: string) {
     if (busy.current || !state.files.some((f) => f.id === source)) return;
@@ -160,14 +162,15 @@ export function useFolderDrop() {
       await refreshFiles();
       if (failed[0]?.error) {
         const message = formatError(state.locale, new ApiError(200, failed[0].error));
-        toast(
+        notify(
           en
             ? `Moved ${succeeded.size}, failed ${failed.length}: ${message}`
             : `已移动 ${succeeded.size} 项，${failed.length} 项失败：${message}`,
+          result.operation_id,
           'error',
         );
       } else {
-        toast(en ? `Moved ${succeeded.size}` : `已移动 ${succeeded.size} 项`, 'success');
+        notify(en ? `Moved ${succeeded.size}` : `已移动 ${succeeded.size} 项`, result.operation_id);
       }
     } catch (error) {
       toast(formatError(state.locale, error), 'error');

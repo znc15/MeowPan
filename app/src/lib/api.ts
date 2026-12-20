@@ -320,7 +320,36 @@ export interface FileBatchRequest {
   starred?: boolean;
 }
 
+export interface FileOperationDTO {
+  id: string;
+  action:
+    | 'rename'
+    | 'move'
+    | 'star'
+    | 'upload'
+    | 'create'
+    | 'copy'
+    | 'trash'
+    | 'restore'
+    | 'update'
+    | 'undo';
+  occurred_at: string;
+  node_id: string;
+  display_name: string;
+  before_name?: string;
+  parent_name?: string;
+  before_parent_name?: string;
+  starred?: boolean;
+  operation_id?: string;
+  operation_count?: number;
+  can_undo: boolean;
+  undone: boolean;
+  available: boolean;
+  deleted_at?: string;
+}
+
 export interface FileBatchResult {
+  operation_id?: string;
   applied: boolean;
   items: Array<{
     id: string;
@@ -1134,14 +1163,23 @@ export const api = {
       },
       ifMatch?: string,
     ) {
-      return requestData<NodeDTO>(`/api/v1/files/${encodeURIComponent(id)}`, {
-        method: 'PATCH',
-        body,
-        headers: ifMatch ? { 'If-Match': ifMatch } : undefined,
-      });
+      return requestData<NodeDTO & { operation_id?: string }>(
+        `/api/v1/files/${encodeURIComponent(id)}`,
+        {
+          method: 'PATCH',
+          body,
+          headers: ifMatch ? { 'If-Match': ifMatch } : undefined,
+        },
+      );
     },
     trash(id: string) {
       return requestRaw<void>(`/api/v1/files/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    },
+    undo(operationId: string) {
+      return requestData<{ count: number }>(
+        `/api/v1/file-operations/${encodeURIComponent(operationId)}/undo`,
+        { method: 'POST' },
+      );
     },
     batch(body: FileBatchRequest, signal?: AbortSignal) {
       return requestData<FileBatchResult>('/api/v1/files/batch', { method: 'POST', body, signal });
@@ -1453,7 +1491,12 @@ export const api = {
     },
     restore(
       id: string,
-      body: { target_parent_id?: string; auto_rename?: boolean; fallback_root?: boolean } = {},
+      body: {
+        target_parent_id?: string;
+        auto_rename?: boolean;
+        fallback_root?: boolean;
+        if_deleted_at?: string;
+      } = {},
     ) {
       return requestData<NodeDTO>(`/api/v1/trash/${encodeURIComponent(id)}/restore`, {
         method: 'POST',

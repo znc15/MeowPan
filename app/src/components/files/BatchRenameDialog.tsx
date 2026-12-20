@@ -1,3 +1,4 @@
+import { useOperationFeedback } from './fileUtils';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { ArrowRight, CircleAlert, X } from 'lucide-react';
 import { api, type FileBatchResult } from '../../lib/api';
@@ -33,7 +34,8 @@ function itemError(error: FileBatchResult['items'][number]['error'], en: boolean
 }
 
 export function BatchRenameDialog({ files }: { files: FileItem[] }) {
-  const { state, set, closeModal, refreshFiles, toast } = useApp();
+  const { state, set, closeModal, refreshFiles } = useApp();
+  const notify = useOperationFeedback();
   const en = state.locale === 'en-US';
   const [rule, setRule] = useState<RenameRule>({
     mode: 'affix',
@@ -128,9 +130,9 @@ export function BatchRenameDialog({ files }: { files: FileItem[] }) {
         closeModal();
       }
       void refreshFiles();
-      toast(
+      notify(
         en ? `Renamed ${count} item${count === 1 ? '' : 's'}` : `已重命名 ${count} 项`,
-        'success',
+        result.operation_id,
       );
     } catch (err) {
       setReview({ draft, error: formatError(state.locale, err) });

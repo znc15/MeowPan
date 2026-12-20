@@ -1,4 +1,5 @@
 import ThemeButton from '../ui/ThemeButton';
+import FileHistoryDialog from '../../features/FileHistoryDialog';
 import Notifications from '../../features/Notifications';
 import { SavedSearches } from '../../features/SavedSearches';
 import { useEffect, useRef } from 'react';
@@ -673,6 +674,18 @@ export default function Topbar() {
               >
                 <Icon name="user-round" className="h-4 w-4" />
                 <span>{nav.profile}</span>
+              </button>
+              <button
+                data-open-file-history
+                type="button"
+                className="md-btn-text md-ripple flex w-full items-center gap-2.5 rounded-[10px] px-3 py-2 text-[13px] font-medium"
+                onClick={() => {
+                  set('activePopover', null);
+                  openModal(<FileHistoryDialog />);
+                }}
+              >
+                <Icon name="history" className="h-4 w-4" />
+                <span>{en ? 'File history' : '文件操作记录'}</span>
               </button>
               <button
                 id="acc-go-settings"

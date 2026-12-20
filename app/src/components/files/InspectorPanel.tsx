@@ -22,7 +22,7 @@ import { messages, type Locale } from '../../lib/i18n';
 import { formatBytes, getFileMeta } from '../../lib/format';
 import { FOLDER_COLORS, FOLDER_EMOJIS } from '../../lib/fixtures';
 import { Icon } from '../ui/Icon';
-import { getFolderVisual, useFileActions } from './fileUtils';
+import { getFolderVisual, useFileActions, useOperationFeedback } from './fileUtils';
 import { FileImagePreview, PreviewDialog, RenameDialog, ShareDialog } from './FileDialogs';
 import './inspector-panel.css';
 
@@ -89,6 +89,7 @@ async function copyText(value: string): Promise<boolean> {
 export default function InspectorPanel() {
   const { downloadZip } = useFileActions();
   const { state, set, toast, openModal, refreshFiles } = useApp();
+  const notify = useOperationFeedback();
   const isWide = useIsWide();
   const en = state.locale === 'en-US';
   const t = messages[state.locale];
@@ -342,10 +343,10 @@ export default function InspectorPanel() {
     if (busy) return false;
     setBusy(true);
     try {
-      await api.files.patch(item.id, body, etag);
+      const updated = await api.files.patch(item.id, body, etag);
       await refreshFiles();
       setDetailReload((n) => n + 1);
-      if (okMessage) toast(okMessage);
+      if (okMessage) notify(okMessage, updated.operation_id);
       return true;
     } catch (err) {
       toast(formatApiErrorMessage(err), 'error');
@@ -952,6 +953,17 @@ interface VersionPolicy {
 }
 
 const versionActions: Record<string, Record<Locale, string>> = {
+  'file.rename': { 'zh-CN': '重命名', 'en-US': 'Renamed' },
+  'file.move': { 'zh-CN': '移动', 'en-US': 'Moved' },
+  'file.undo': { 'zh-CN': '撤销更改', 'en-US': 'Change undone' },
+  'file.update': { 'zh-CN': '更新属性', 'en-US': 'Properties updated' },
+  'file.upload': { 'zh-CN': '上传文件', 'en-US': 'Uploaded' },
+  'file.copy': { 'zh-CN': '复制文件', 'en-US': 'Copied' },
+  'file.trash': { 'zh-CN': '移至回收站', 'en-US': 'Moved to trash' },
+  'trash.restore': { 'zh-CN': '还原文件', 'en-US': 'Restored' },
+  'folder.create': { 'zh-CN': '创建文件夹', 'en-US': 'Folder created' },
+  'file.markdown.create': { 'zh-CN': '创建文档', 'en-US': 'Document created' },
+  'file.edit': { 'zh-CN': '编辑文件', 'en-US': 'Edited' },
   'file.restore_version': { 'zh-CN': '恢复历史版本', 'en-US': 'Version restored' },
   'file.version_policy': { 'zh-CN': '更新历史版本保留设置', 'en-US': 'Version retention updated' },
   'file.dav_lock': { 'zh-CN': 'WebDAV 锁定', 'en-US': 'Locked via WebDAV' },

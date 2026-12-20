@@ -10,7 +10,7 @@ import { mapShareDTO, useApp } from '../../lib/store';
 import { ShareForm, ViewSubmissions, type ShareTarget } from '../../features/ShareCollection';
 import type { FileItem, MenuItem, Share } from '../../lib/types';
 import { Icon } from '../ui/Icon';
-import { triggerDownload, useFileActions } from './fileUtils';
+import { triggerDownload, useFileActions, useOperationFeedback } from './fileUtils';
 
 async function copyToClipboard(value: string): Promise<boolean> {
   try {
@@ -375,7 +375,9 @@ export function ShareDialog(props: { file: FileItem } | { files: FileItem[] }) {
 }
 
 export function RenameDialog({ file }: { file: FileItem }) {
-  const { state, toast, closeModal, refreshFiles } = useApp();
+  const { state, closeModal, refreshFiles } = useApp();
+  const notify = useOperationFeedback();
+  const en = state.locale === 'en-US';
   const [name, setName] = useState(file.name);
   const [error, setError] = useState('');
   const [conflict, setConflict] = useState<'name' | 'version' | null>(null);
@@ -386,7 +388,7 @@ export function RenameDialog({ file }: { file: FileItem }) {
     if (submitting) return;
     const nextName = name.trim();
     if (!nextName) {
-      setError('请输入新名称');
+      setError(en ? 'Enter a new name' : '请输入新名称');
       return;
     }
     setSubmitting(true);
@@ -395,10 +397,10 @@ export function RenameDialog({ file }: { file: FileItem }) {
     const current = state.files.find((f) => f.id === file.id);
     const etag = current?.etag ?? file.etag;
     try {
-      await api.files.patch(file.id, { display_name: nextName }, etag);
+      const updated = await api.files.patch(file.id, { display_name: nextName }, etag);
       await refreshFiles();
       closeModal();
-      toast('已更新名称', 'success');
+      notify(en ? 'Renamed' : '已更新名称', updated.operation_id);
     } catch (err) {
       if (err instanceof ApiError && err.code === 'NAME_CONFLICT') {
         setConflict('name');
@@ -417,11 +419,11 @@ export function RenameDialog({ file }: { file: FileItem }) {
   return (
     <>
       <div className="flex items-center justify-between px-6 pt-5 pb-2">
-        <div className="text-lg font-semibold md-text">重命名</div>
+        <div className="text-lg font-semibold md-text">{en ? 'Rename' : '重命名'}</div>
         <button
           type="button"
           data-close-modal
-          aria-label="关闭"
+          aria-label={en ? 'Close' : '关闭'}
           onClick={closeModal}
           className="md-btn-text flex h-8 w-8 items-center justify-center rounded-[8px]"
         >
@@ -434,7 +436,7 @@ export function RenameDialog({ file }: { file: FileItem }) {
             htmlFor="rename-input"
             className="mb-1.5 block text-xs font-medium md-text-variant"
           >
-            新名称
+            {en ? 'New name' : '新名称'}
           </label>
           <input
             id="rename-input"
@@ -470,7 +472,7 @@ export function RenameDialog({ file }: { file: FileItem }) {
             onClick={() => void refreshFiles()}
             className="md-btn-tonal md-ripple rounded-[10px] px-4 py-2 text-[12px] font-semibold"
           >
-            刷新文件列表
+            {en ? 'Refresh files' : '刷新文件列表'}
           </button>
         ) : null}
         <div className="flex items-center justify-end gap-2">
@@ -480,7 +482,7 @@ export function RenameDialog({ file }: { file: FileItem }) {
             onClick={closeModal}
             className="md-btn-text md-ripple rounded-[10px] px-5 py-2 text-xs font-semibold"
           >
-            取消
+            {en ? 'Cancel' : '取消'}
           </button>
           <button
             type="submit"
@@ -488,7 +490,7 @@ export function RenameDialog({ file }: { file: FileItem }) {
             aria-busy={submitting}
             className="md-btn-filled md-ripple rounded-[10px] px-5 py-2 text-xs font-semibold disabled:opacity-60"
           >
-            {submitting ? '保存中...' : '保存'}
+            {submitting ? (en ? 'Saving…' : '保存中…') : en ? 'Save' : '保存'}
           </button>
         </div>
       </form>

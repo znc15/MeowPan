@@ -44,7 +44,42 @@ export function useCopyTasks() {
   return { showQueue, notifySubmitted };
 }
 
+export function useOperationFeedback() {
+  const { state, refreshFiles, toast } = useApp();
+  const owner = state.user.id;
+  const locale = state.locale;
+  const en = locale === 'en-US';
+  return useCallback(
+    (message: string, operationId?: string, variant: 'success' | 'error' = 'success') => {
+      if (!operationId) {
+        toast(message, variant);
+        return;
+      }
+      toast(message, variant, {
+        owner,
+        label: en ? 'Undo' : '撤销',
+        run: async () => {
+          try {
+            const { count } = await api.files.undo(operationId);
+            await refreshFiles();
+            toast(
+              en
+                ? `Undid changes to ${count} item${count === 1 ? '' : 's'}`
+                : `已撤销 ${count} 项更改`,
+              'success',
+            );
+          } catch (err) {
+            toast(formatError(locale, err), 'error');
+          }
+        },
+      });
+    },
+    [en, locale, owner, refreshFiles, toast],
+  );
+}
+
 export function useFileActions() {
+  const notify = useOperationFeedback();
   const { state, set, toast, refreshFiles, refreshAfterTrash, refreshUser, goNav } = useApp();
   const en = state.locale === 'en-US';
   const owner = state.user.id;
@@ -55,14 +90,21 @@ export function useFileActions() {
     async (file: FileItem) => {
       const next = !file.starred;
       try {
-        await api.files.patch(file.id, { starred: next }, file.etag);
+        const updated = await api.files.patch(file.id, { starred: next }, file.etag);
         await refreshFiles();
-        toast(next ? `已加星标：${file.name}` : `已取消星标：${file.name}`);
+        notify(
+          en
+            ? (next ? 'Starred ' : 'Unstarred ') + file.name
+            : next
+              ? `已加星标：${file.name}`
+              : `已取消星标：${file.name}`,
+          updated.operation_id,
+        );
       } catch (err) {
         toast(formatApiErrorMessage(err), 'error');
       }
     },
-    [refreshFiles, toast],
+    [refreshFiles, toast, en, notify],
   );
 
   const trashItems = useCallback(

@@ -11,6 +11,7 @@ import {
 } from '../lib/api';
 import { useApp } from '../lib/store';
 import { createPortal } from 'react-dom';
+import FileHistoryDialog from '../features/FileHistoryDialog';
 import AuthOverlay from '../overlays/AuthOverlay';
 import { accountChanged, enabledLogins } from '../lib/accountSession';
 import { bytes, expiry, when, value, useResource, useAction } from '../lib/resources';
@@ -367,6 +368,8 @@ function Distribution({ stats: s }: { stats: UserStats }) {
   );
 }
 function Events() {
+  const { state, openModal } = useApp();
+  const en = state.locale === 'en-US';
   const [params, setParams] = useState({ page: 1 });
   const events = useResource(api.auth.stats, params);
   const actions: Record<string, string> = {
@@ -384,9 +387,27 @@ function Events() {
     'auth.session_revoke': '下线设备',
     'file.upload': '上传文件',
     'file.edit': '编辑文件',
+    'file.rename': '重命名',
+    'file.move': '移动文件',
+    'file.update': '更新文件属性',
+    'file.copy': '复制文件',
+    'file.undo': '撤销文件操作',
+    'file.trash': '移至回收站',
+    'trash.restore': '还原文件',
+    'folder.create': '新建文件夹',
+    'file.markdown.create': '新建文档',
   };
   return (
     <section className="mp-panel" aria-label="个人动态">
+      <div className="mp-row">
+        <button
+          type="button"
+          className="mp-button"
+          onClick={() => openModal(<FileHistoryDialog />)}
+        >
+          {en ? 'File history' : '文件操作记录'}
+        </button>
+      </div>
       <Readout source={events}>
         {(s) =>
           s.recent_events.length ? (

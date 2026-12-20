@@ -4,11 +4,12 @@ import { selectionRoots } from '../../lib/browse';
 import { formatError } from '../../lib/i18n/errors';
 import { useApp } from '../../lib/store';
 import { Icon } from '../ui/Icon';
-import { useCopyTasks } from './fileUtils';
+import { useCopyTasks, useOperationFeedback } from './fileUtils';
 import FolderPicker from './FolderPicker';
 
 export function MoveDialog({ ids, copy = false }: { ids: string[]; copy?: boolean }) {
-  const { state, set, toast, closeModal, refreshFiles, refreshUser } = useApp();
+  const { state, set, closeModal, refreshFiles, refreshUser } = useApp();
+  const notify = useOperationFeedback();
   const { showQueue, notifySubmitted } = useCopyTasks();
   const en = state.locale === 'en-US';
   const [target, setTarget] = useState({ id: 'root', name: en ? 'My files' : '我的文件' });
@@ -89,6 +90,7 @@ export function MoveDialog({ ids, copy = false }: { ids: string[]; copy?: boolea
     setProcessed(0);
     setRequestError('');
     const errors = new Map<string, string>();
+    let operationId: string | undefined;
     let unchanged = 0;
     let queued = 0;
     let stale = false;
@@ -135,6 +137,7 @@ export function MoveDialog({ ids, copy = false }: { ids: string[]; copy?: boolea
           target_parent_id: target.id,
           auto_rename: keepBoth,
         });
+        operationId = result.operation_id;
         for (const item of result.items) {
           if (item.error) record(item.id, new ApiError(200, item.error));
           else if (!item.changed) unchanged++;
@@ -161,6 +164,8 @@ export function MoveDialog({ ids, copy = false }: { ids: string[]; copy?: boolea
     if (!running.current) return;
     running.current = false;
     if (errors.size) {
+      if (operationId)
+        notify(summary(completed - unchanged, unchanged, 0, errors.size), operationId, 'error');
       setFailed(errors);
       setSkipped(skipped + unchanged);
       setSubmitted(submitted + queued);
@@ -169,7 +174,7 @@ export function MoveDialog({ ids, copy = false }: { ids: string[]; copy?: boolea
     }
     const tasks = submitted + queued;
     if (tasks) notifySubmitted(summary(count - tasks, 0, tasks));
-    else toast(summary(completed - unchanged, unchanged, 0), 'success');
+    else notify(summary(completed - unchanged, unchanged, 0), operationId);
     closeModal();
   };
 
