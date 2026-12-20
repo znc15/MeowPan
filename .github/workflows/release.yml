@@ -1,54 +1,157 @@
-name: MeowPan Multi-Arch Release
+name: MeowPan Release
 
 on:
   push:
-    tags:
-      - 'v*'
+    tags: ['v*']
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  verify:
+    uses: ./.github/workflows/ci.yml
+
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      targets: ${{ steps.release.outputs.targets }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: release
+        name: Match tag and release notes
+        run: python3 .github/scripts/release.py prepare
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Build shared web bundle
+        run: |
+          npm --prefix app ci
+          npm run build:web
+          cp app/src/pages/admin/brands/LICENSE-LobeHub.txt app/dist/
+          tar -czf web.tar.gz -C app/dist .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: build-web
+          path: web.tar.gz
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+
+  server:
+    needs: prepare
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        include: ${{ fromJSON(needs.prepare.outputs.targets) }}
+    name: Server / ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - uses: actions/download-artifact@v4
+        with:
+          name: build-web
+      - name: Build embedded server
+        env:
+          GOARM: '7'
+        run: |
+          mkdir -p app/dist
+          tar -xzf web.tar.gz -C app/dist
+          node scripts/build-release.mjs --skip-web-build --goos=${{ matrix.os }} --goarch=${{ matrix.arch }}
+      - name: Exercise embedded web, SQLite and OpenAPI
+        if: matrix.target == 'linux-amd64'
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          exe="$PWD/dist/release/meowpan-linux-amd64"
+          test "$("$exe" --version)" = "MeowPan $VERSION"
+          cd "$RUNNER_TEMP"
+          "$exe" --role=all --web-mode=embedded --addr=127.0.0.1:18080 &
+          pid=$!
+          trap 'kill "$pid" || true' EXIT
+          curl -fsS --retry 8 --retry-connrefused --retry-delay 1 http://127.0.0.1:18080/healthz | jq -e '.data.status == "ok" and .data.embedded'
+          curl -fsS http://127.0.0.1:18080/ | cmp - "$GITHUB_WORKSPACE/app/dist/index.html"
+          curl -fsS http://127.0.0.1:18080/api/v1/openapi.yaml | cmp - "$GITHUB_WORKSPACE/api/openapi.yaml"
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        with:
+          name: build-${{ matrix.target }}
+          path: dist/release/${{ matrix.binary }}
+          retention-days: 3
+          if-no-files-found: error
+
   windows-sync:
+    needs: prepare
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
-      - name: Build Windows x64 sync client
-        shell: pwsh
-        run: ./desktop/build.ps1
+      - name: Build and start Windows x64 sync client
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: ./desktop/build.ps1 -Version $env:VERSION
       - uses: actions/upload-artifact@v4
         with:
-          name: meowpan-windows-sync
+          name: build-sync
           path: desktop/publish/MeowPan.Sync.exe
+          retention-days: 3
           if-no-files-found: error
-  build-release:
+
+  package:
+    needs: [server, windows-sync]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: 'npm'
-          cache-dependency-path: app/package-lock.json
       - uses: actions/setup-go@v5
         with:
           go-version-file: server/go.mod
-          cache-dependency-path: server/go.sum
-      - name: Install & build standalone frontend bundle
-        run: |
-          npm --prefix app ci
-          npm --prefix app run build
-          tar -czf meowpan-web-standalone.tar.gz -C app/dist .
-      - name: Build Cloudreve-style single binaries (Linux ARM64 OCI, Linux AMD64, Windows AMD64)
-        run: |
-          node scripts/build-release.mjs --skip-web-build --goos=linux --goarch=arm64
-          node scripts/build-release.mjs --skip-web-build --goos=linux --goarch=amd64
-          node scripts/build-release.mjs --skip-web-build --goos=windows --goarch=amd64
-      - name: Upload release artifacts
-        uses: actions/upload-artifact@v4
+          cache: false
+      - uses: actions/download-artifact@v4
         with:
-          name: meowpan-release-binaries
-          path: |
-            dist/release/*
-            meowpan-web-standalone.tar.gz
+          pattern: build-*
+          merge-multiple: true
+          path: dist/inputs
+      - name: Verify architectures and assemble release
+        run: python3 .github/scripts/release.py package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-bundles
+          path: dist/publish/
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+
+  publish:
+    needs: [verify, package]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-bundles
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          opts=()
+          if [[ "$TAG" == *-* ]]; then opts+=(--prerelease --latest=false); fi
+          gh release create "$TAG" --verify-tag --title "MeowPan $TAG" \
+            --notes-file notes.md "${opts[@]}" packages/*

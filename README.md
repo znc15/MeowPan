@@ -38,6 +38,34 @@ MeowPan 是支持 SQLite 和 PostgreSQL 15+ 的私有网盘。Go 服务可内嵌
 
 ## 快速开始
 
+### 下载发行版
+
+从 [GitHub Releases](https://github.com/znc15/MeowPan/releases/latest) 下载对应平台的压缩包。[更新日志](CHANGELOG.md) 列出了升级步骤和兼容性变化。
+
+| 用途 | 选择 |
+| --- | --- |
+| 在 Mac 搭建网盘 | Apple 芯片选 `macos-arm64`，Intel 选 `macos-amd64` |
+| 在 Windows 搭建网盘 | `windows-amd64`、`windows-arm64` 或 32 位 `windows-386` |
+| Linux 服务器或 NAS | `linux-amd64`、`linux-arm64`、`linux-armv7`、`linux-386`、`linux-loong64`、`linux-riscv64`、`linux-ppc64le`、`linux-s390x` |
+| FreeBSD 服务器 | `freebsd-amd64` 或 `freebsd-arm64` |
+| 在 Windows 同步已有网盘 | `meowpan-sync-v…-windows-amd64.zip`，解压后运行 `MeowPan.Sync.exe` |
+| 单独部署网页 | `meowpan-v…-web.tar.gz`，使用同域 API 反向代理 |
+
+服务端包已内置网页和 OpenAPI。在解压目录运行：
+
+```bash
+# macOS、Linux、FreeBSD
+MEOWPAN_BASE_URL=http://127.0.0.1:8080 ./meowpan --web-mode=embedded
+```
+
+```powershell
+# Windows PowerShell
+$env:MEOWPAN_BASE_URL = 'http://127.0.0.1:8080'
+.\meowpan.exe --web-mode=embedded
+```
+
+打开 [本机网盘](http://127.0.0.1:8080/) 注册管理员。首次运行在当前目录创建 `data`，升级时沿用原工作目录和环境配置。用 `--version` 查看程序版本。
+
 ### 1. 本地开发（双服务）
 
 ```bash
@@ -95,6 +123,20 @@ cd app && VITE_API_BASE_URL=https://api.pan.example.com npm run build
 从 016 升级时，017 增加定向公告和按版本统计的已读记录，018 增加分享者可见的处理结论和申诉记录。原登录提示和举报回执继续可用。019 更新了存储容量统计索引，升级大库时请为建立索引预留磁盘空间和停机时间。020 增加分享合集成员表和回收站联动，保留旧分享链接。021 增加后台复制计划、文件进度和任务索引。分开部署时先停止旧 worker，升级 API 和 worker 后再开放写入。022 增加账户常用搜索，023 为目录排序、标签和子目录查询建立索引，大库升级需预留索引构建时间和空间。024 增加文件收集链接、投稿人和站内提醒，已有链接保留原有授权。025 为目录按名称分页建立索引。026 与 027 分别记录上传批次和覆盖版本，028 支持按操作批次撤销，029 保存限时重置凭据，030 增加个人令牌的目录范围，031 为用量、重复项和大文件查询建立索引。032 为新建或重设的分享保存加密提取码。
 
 [接口与配置说明](api/v2-upgrade.md) / [管理端 API](api/admin-console.md) / [OpenAPI 3.1](api/openapi.yaml) / [设计方案](MeowPan-Design-Plan.md)
+
+## 版本发布
+
+推送到 `main` 或提交拉取请求会运行 CI。发布时将根目录和 `app/` 的包版本、前端锁文件同步为同一个版本号，在 [CHANGELOG.md](CHANGELOG.md) 顶部用 `## v版本号 - YYYY-MM-DD` 记录更新内容和升级事项。
+
+在 [MeowPan Release](https://github.com/znc15/MeowPan/actions/workflows/release.yml) 中手动运行可试构建，下载 `release-bundles` 检查安装包和说明。正式发布时，在已推送的版本提交上创建并推送同名标签：
+
+```bash
+version=$(node -p "require('./package.json').version")
+git tag -a "v$version" -m "MeowPan v$version"
+git push origin "refs/tags/v$version"
+```
+
+标签触发完整 CI 和多平台构建。全部通过后，GitHub Release 自动附上本版更新说明和下载包。带 `-rc.1` 等后缀的版本发布为预发布版，保留当前稳定版的 Latest 标记。
 
 ## 统一工程检查
 

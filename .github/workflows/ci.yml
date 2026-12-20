@@ -4,12 +4,20 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
 
 jobs:
   verify:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Check versions, changelog and package rules
+        run: |
+          python3 -B -m unittest discover -s .github/scripts
+          python3 .github/scripts/release.py prepare
       - uses: actions/setup-go@v5
         with:
           go-version-file: server/go.mod
