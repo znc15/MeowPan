@@ -43,6 +43,7 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 	s.registerSync(mux)
 	s.registerUploadRoutes(mux)
 	s.registerBrowseRoutes(mux)
+	s.registerSavedSearchRoutes(mux)
 	s.registerCategoryRoutes(mux)
 	s.registerVersionRoutes(mux)
 	s.registerPolicyRoutes(mux)
