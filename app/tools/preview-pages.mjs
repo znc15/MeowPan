@@ -59,10 +59,11 @@ await withTestDrive(async ({ page, db, queries, errors }) => {
   assert.equal(await page.$(row(26)), null);
   assert.equal(queries.filter((q) => q.searchParams.has('preview_only')).length, 3);
   await page.click('#account-btn');
-  await see('[data-open-links]');
+  await see('#acc-go-profile');
   if (process.env.BROWSE_SHOTS)
     await page.screenshot({ path: join(process.env.BROWSE_SHOTS, 'system-menu.png') });
-  await page.click('[data-open-space]');
+  await page.click('#account-btn');
+  await page.click('[data-sidebar-space]');
   await see('[data-space-report]');
   await page.waitForSelector(
     '[data-space-report] [role="progressbar"],[data-space-report] table,[data-space-report] [data-space-item], [data-space-report] button',

@@ -217,6 +217,16 @@ test('installable shell and workspace locales', async (t) => {
   assert.equal(await page.$('#sidebar [data-nav="settings"], #sidebar [data-nav="profile"]'), null);
   await click('#account-btn');
   assert.equal(await page.$('#account-menu [data-nav="admin"]'), null);
+  assert.deepEqual(
+    await page.$$eval('#account-menu button', (items) => items.map((item) => item.id)),
+    ['acc-go-profile', 'acc-go-settings', 'acc-logout'],
+  );
+  assert.equal(
+    await page.$(
+      '#account-menu [data-open-file-history], #account-menu [data-open-space], #account-menu [data-open-links], #account-menu [data-open-page], #account-menu [data-nav="files"], #account-menu [data-nav="trash"], #account-menu [data-nav="billing"], #account-menu .mp-hairline-t, #account-menu .md-container, #account-menu .mp-status-info, #menu-avatar-circle, #menu-user-name, #menu-user-email',
+    ),
+    null,
+  );
   await click('#account-menu [data-nav="settings"]');
   await page.waitForSelector('#pref-default_view');
   await click('[data-settings-tab="policies"]');
@@ -268,11 +278,21 @@ test('installable shell and workspace locales', async (t) => {
   user.role = 'admin';
   await page.reload();
   await page.waitForSelector('#mobile-bottom-nav');
-  assert.equal(await text('#mobile-bottom-nav [data-nav="tasks"]'), 'Offline');
+  assert.equal(await text('#mobile-bottom-nav [data-nav="tasks"]'), 'Tasks');
   assert.equal(await page.$$eval('#mobile-bottom-nav button', (items) => items.length), 4);
   assert.equal(await page.$('#sidebar [data-nav="admin"]'), null);
   await click('#account-btn');
   await page.waitForSelector('#account-menu [data-nav="admin"]', { visible: true });
+  assert.deepEqual(
+    await page.$$eval('#account-menu button', (items) => items.map((item) => item.id)),
+    ['acc-go-profile', 'acc-go-settings', 'acc-go-admin', 'acc-logout'],
+  );
+  assert.equal(
+    await page.$(
+      '#account-menu [data-open-file-history], #account-menu [data-open-space], #account-menu [data-open-links], #account-menu [data-open-page], #account-menu [data-nav="billing"], #account-menu [data-nav="trash"], #account-menu .mp-hairline-t, #account-menu .md-container, #account-menu .mp-status-info, #menu-avatar-circle, #menu-user-name, #menu-user-email',
+    ),
+    null,
+  );
   await click('#account-btn');
 
   await click('#mobile-bottom-nav [data-nav="files"]');

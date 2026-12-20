@@ -240,8 +240,8 @@ export function ShareDialog(props: { file: FileItem } | { files: FileItem[] }) {
                 >
                   {en ? 'Access code' : '提取码'}
                 </label>
-                <span className="mp-status-warn rounded-[6px] px-2 py-0.5 text-[12px] font-semibold">
-                  {en ? 'Shown once' : '仅显示一次'}
+                <span className="mp-status-info rounded-[6px] px-2 py-0.5 text-[12px] font-semibold">
+                  {en ? 'Viewable in Shares' : '可在我的分享查看'}
                 </span>
               </div>
               <div className="flex items-center gap-2">

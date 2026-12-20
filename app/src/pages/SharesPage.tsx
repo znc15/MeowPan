@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import EditShareExpiry from '../features/EditShareExpiry';
 import {
   BULK_CONCURRENCY,
@@ -22,6 +22,7 @@ import ShareAccess from '../features/ShareAccess';
 import ShareAppeals from '../features/ShareAppeals';
 import { EditShareCollection, ViewSubmissions } from '../features/ShareCollection';
 import ShareExpiry from '../features/ShareExpiry';
+import ShareExtractCode from '../features/ShareExtractCode';
 import { SharedInbox, SubmissionInbox } from '../features/SharedInbox';
 import { CollectionError, Popup, Tabs } from '../components/ui/Common';
 import { Icon } from '../components/ui/Icon';
@@ -35,6 +36,8 @@ import { formatError } from '../lib/i18n/errors';
 import { mapShareDTO, useApp, type AppState } from '../lib/store';
 import type { MenuItem, Share } from '../lib/types';
 import './shares-page.css';
+
+const LinkCenter = lazy(() => import('../features/LinkCenter'));
 
 function copyFallback(text: string): boolean {
   const ta = document.createElement('textarea');
@@ -58,7 +61,7 @@ function codeAction(share: Share, en: boolean) {
   return share.hasPassword ? (en ? 'Reset code' : '重置提取码') : en ? 'Add code' : '添加提取码';
 }
 
-function ResetCodeDialog({ share }: { share: Share }) {
+function ResetCodeDialog({ share, onReset }: { share: Share; onReset?: () => void }) {
   const { state, toast, closeModal, refreshShares } = useApp();
   const en = state.locale === 'en-US';
   const [phase, setPhase] = useState<'confirm' | 'loading' | 'result'>('confirm');
@@ -84,6 +87,7 @@ function ResetCodeDialog({ share }: { share: Share }) {
       setCustom('');
       setCode(res.extract_code);
       setPhase('result');
+      onReset?.();
       void refreshShares();
     } catch (err) {
       if (err instanceof ApiError && (err.status === 404 || err.code === 'VERSION_CONFLICT')) {
@@ -137,7 +141,9 @@ function ResetCodeDialog({ share }: { share: Share }) {
           <div className="mp-status-info flex items-center gap-2.5 rounded-[12px] px-3.5 py-3 text-[12px]">
             <Icon name="key-round" className="h-4 w-4 shrink-0" />
             <span>
-              {en ? 'Save this code now. It is shown only once.' : '提取码仅显示一次，请立即保存。'}
+              {en
+                ? 'Code saved. You can view it anytime in Created by me.'
+                : '新提取码已生效，后续可在「我创建的」列表中按需查看。'}
             </span>
           </div>
           <div>
@@ -346,6 +352,7 @@ export default function SharesPage() {
   const [selectionScope, setSelectionScope] = useState(scopeKey);
   const [selectionOwner, setSelectionOwner] = useState(state.user.id);
   const [syncedList, setSyncedList] = useState<typeof list>(null);
+  const [codeRevisions, setCodeRevisions] = useState<Record<string, number>>({});
   const bulkActiveRef = useRef(false);
   const jobEpoch = useRef(0);
   const pausedRef = useRef(false);
@@ -365,6 +372,7 @@ export default function SharesPage() {
     setSelectionOwner(state.user.id);
     if (bulkJob) setBulkJob(null);
     if (selected.size) setSelected(new Map());
+    if (Object.keys(codeRevisions).length) setCodeRevisions({});
   }
   if (list && list !== syncedList && !bulkRunning) {
     setSyncedList(list);
@@ -826,7 +834,15 @@ export default function SharesPage() {
       items.push({
         label: codeAction(share, en),
         icon: 'key-round',
-        onClick: () => openModal(<ResetCodeDialog share={share} />),
+        onClick: () =>
+          openModal(
+            <ResetCodeDialog
+              share={share}
+              onReset={() =>
+                setCodeRevisions((prev) => ({ ...prev, [share.id]: (prev[share.id] ?? 0) + 1 }))
+              }
+            />,
+          ),
       });
     }
     items.push({
@@ -847,23 +863,46 @@ export default function SharesPage() {
 
   return (
     <>
-      <div className="mp-share-tabs mb-4">
-        <Tabs
-          items={
-            en
-              ? {
-                  mine: 'Created by me',
-                  incoming: 'Shared with me',
-                  pending: 'Submissions',
-                  appeals: 'Decisions',
-                }
-              : { mine: '我创建的', incoming: '与我共享', pending: '投稿审核', appeals: '处理记录' }
+      <div className="mp-share-head">
+        <div className="mp-share-tabs">
+          <Tabs
+            items={
+              en
+                ? {
+                    mine: 'Created by me',
+                    incoming: 'Shared with me',
+                    pending: 'Submissions',
+                    appeals: 'Decisions',
+                  }
+                : {
+                    mine: '我创建的',
+                    incoming: '与我共享',
+                    pending: '投稿审核',
+                    appeals: '处理记录',
+                  }
+            }
+            current={tab}
+            onChange={(next) =>
+              patch({ shareTab: next, submissionShare: undefined, appealReportId: undefined })
+            }
+          />
+        </div>
+        <button
+          id="share-direct-links"
+          data-open-links
+          type="button"
+          className="mp-tonal shrink-0"
+          onClick={() =>
+            openModal(
+              <Suspense fallback={<Spinner />}>
+                <LinkCenter />
+              </Suspense>,
+            )
           }
-          current={tab}
-          onChange={(next) =>
-            patch({ shareTab: next, submissionShare: undefined, appealReportId: undefined })
-          }
-        />
+        >
+          <Icon name="link-2" className="h-4 w-4" />
+          <span>{en ? 'Direct links' : '直链管理'}</span>
+        </button>
       </div>
       {tab === 'incoming' ? (
         <SharedInbox key={state.user.id} />
@@ -1115,6 +1154,28 @@ export default function SharesPage() {
                               <span className="tabular-nums">{formatBytes(share.sizeBytes)}</span>
                             ) : null}
                           </div>
+
+                          {share.hasPassword && !revoked && !expired ? (
+                            <ShareExtractCode
+                              share={share}
+                              revision={codeRevisions[share.id] ?? 0}
+                              disabled={bulkRunning}
+                              onRequestReset={() =>
+                                openModal(
+                                  <ResetCodeDialog
+                                    share={share}
+                                    onReset={() =>
+                                      setCodeRevisions((prev) => ({
+                                        ...prev,
+                                        [share.id]: (prev[share.id] ?? 0) + 1,
+                                      }))
+                                    }
+                                  />,
+                                )
+                              }
+                              onRefresh={() => void refreshShares()}
+                            />
+                          ) : null}
 
                           {canCopy || share.uploadOnly ? (
                             <div className="mt-auto flex flex-wrap items-center justify-end gap-2">

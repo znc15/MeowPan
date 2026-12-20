@@ -40,7 +40,16 @@ await withTestDrive(async ({ page, db, errors }) => {
   const get = (id) => db.prepare('SELECT * FROM nodes WHERE id=?').get(id);
   const open = async () => {
     await click('#account-btn');
-    await click('[data-open-file-history]');
+    await click('#account-menu [data-nav="profile"]');
+    await show('.profile-tabs');
+    await page.evaluate(() => {
+      const tab = [...document.querySelectorAll('.profile-tabs button')].find((button) =>
+        /个人动态|Activity/.test(button.textContent ?? ''),
+      );
+      if (!tab) throw new Error('Activity tab not found');
+      tab.click();
+    });
+    await click('#profile-file-history');
     await show('[data-history-item]');
   };
   const layout = async (name) => {

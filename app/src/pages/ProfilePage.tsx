@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Check, Crown } from 'lucide-react';
 import { api, requestData, requestRaw, type UserStats } from '../lib/api';
 import { useApp } from '../lib/store';
@@ -12,7 +12,10 @@ import { ProfileConfirm, ProfileReadout, usePagedList } from './ProfileShared';
 import { Security } from './ProfileSecurity';
 import { Tokens, Accounts as WebDAVAccounts } from './ProfileCredentials';
 import { Events } from './ProfileEvents';
+import Spinner from '../components/ui/Spinner';
 import './profile-center.css';
+
+const SpaceReport = lazy(() => import('../features/SpaceReport'));
 
 type Tab = 'overview' | 'security' | 'tokens' | 'dav' | 'events';
 
@@ -251,6 +254,26 @@ function SpaceMeter({ total, used, reserved }: { total: number; used: number; re
   );
 }
 
+function SpaceAnalysisButton() {
+  const { state, openModal } = useApp();
+  return (
+    <button
+      type="button"
+      data-profile-space
+      className="mp-text"
+      onClick={() =>
+        openModal(
+          <Suspense fallback={<Spinner />}>
+            <SpaceReport />
+          </Suspense>,
+        )
+      }
+    >
+      {state.locale === 'en-US' ? 'Storage analysis' : '空间分析'}
+    </button>
+  );
+}
+
 function AccountPlan() {
   const { state, goNav } = useApp();
   const en = state.locale === 'en-US';
@@ -291,9 +314,12 @@ function AccountPlan() {
                   </small>
                 </div>
               </div>
-              <button type="button" className="mp-tonal" onClick={() => goNav('billing')}>
-                {c.membership}
-              </button>
+              <div className="mp-row">
+                <SpaceAnalysisButton />
+                <button type="button" className="mp-tonal" onClick={() => goNav('billing')}>
+                  {c.membership}
+                </button>
+              </div>
             </div>
             <SpaceMeter
               total={Number(m.quota_limit_bytes)}
@@ -471,7 +497,10 @@ function Overview() {
             <AccountPlan />
           ) : (
             <section className="mp-panel">
-              <h2>{c.storageUsage}</h2>
+              <div className="mp-split">
+                <h2>{c.storageUsage}</h2>
+                <SpaceAnalysisButton />
+              </div>
               <SpaceMeter
                 total={state.quotaLimitBytes}
                 used={state.quotaUsedBytes}

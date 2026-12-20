@@ -1,8 +1,7 @@
 import ThemeButton from '../ui/ThemeButton';
-import FileHistoryDialog from '../../features/FileHistoryDialog';
 import Notifications from '../../features/Notifications';
 import { SavedSearches } from '../../features/SavedSearches';
-import { lazy, Suspense, useEffect, useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import { Icon } from '../ui/Icon';
 import { useApp, type AppState } from '../../lib/store';
 import { getAdvancedFilters } from '../../lib/select';
@@ -13,11 +12,6 @@ import { messages } from '../../lib/i18n';
 import { LanguageButton } from '../../lib/i18n/AppearanceButtons';
 import { driverName } from '../../lib/i18n/errors';
 import './Topbar.css';
-
-import Spinner from '../ui/Spinner';
-
-const LinkCenter = lazy(() => import('../../features/LinkCenter'));
-const SpaceReport = lazy(() => import('../../features/SpaceReport'));
 
 type PopoverKey = 'search-filter' | 'policy' | 'palette' | 'account';
 
@@ -34,7 +28,7 @@ const SHAPE_OPTIONS = ['crisp', 'standard', 'expressive'] as const;
 const DENSITY_OPTIONS = ['comfortable', 'compact'] as const;
 
 export default function Topbar() {
-  const { state, set, patch, toast, openOverlay, goNav, openModal, logout } = useApp();
+  const { state, set, patch, toast, goNav, openModal, logout } = useApp();
   const { locale } = state;
   const { topbar: bar, appearance, nav } = messages[locale];
   const en = locale === 'en-US';
@@ -112,10 +106,6 @@ export default function Topbar() {
       t.status === 'completing',
   );
   const isAdmin = state.user.role === 'admin';
-
-  const role = state.user.role ?? 'user';
-  const roleLabel = bar.roles[role];
-  const group = state.user.group;
 
   const handlePolicyPick = (id: string) => {
     const policy = state.policies.find((p) => p.id === id);
@@ -634,41 +624,6 @@ export default function Topbar() {
             }`}
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="md-container mb-1 rounded-[10px] p-2.5">
-              <div className="flex items-center gap-3">
-                <div
-                  id="menu-avatar-circle"
-                  className="md-avatar-organic flex h-10 w-10 shrink-0 items-center justify-center text-sm font-bold text-white"
-                  style={{ backgroundColor: state.user.avatarBg }}
-                >
-                  {state.user.avatarText}
-                </div>
-                <div className="min-w-0">
-                  <div
-                    id="menu-user-name"
-                    className="truncate text-[15px] font-semibold leading-tight md-text"
-                  >
-                    {state.user.name}
-                  </div>
-                  <div
-                    id="menu-user-email"
-                    className="mt-0.5 truncate text-[12px] leading-tight md-text-variant"
-                  >
-                    {state.user.email || bar.noEmail}
-                  </div>
-                </div>
-              </div>
-              <div className="mt-2 flex items-center gap-1.5">
-                <span className="mp-status-info shrink-0 rounded-[6px] px-2 py-0.5 text-[12px] font-semibold">
-                  {roleLabel}
-                </span>
-                {group && group !== roleLabel && group !== messages['zh-CN'].topbar.roles[role] && (
-                  <span className="truncate text-[12px] md-text-variant" title={group}>
-                    {group}
-                  </span>
-                )}
-              </div>
-            </div>
             <div className="space-y-0.5">
               <button
                 id="acc-go-profile"
@@ -679,50 +634,6 @@ export default function Topbar() {
               >
                 <Icon name="user-round" className="h-4 w-4" />
                 <span>{nav.profile}</span>
-              </button>
-              <button
-                data-open-file-history
-                type="button"
-                className="md-btn-text md-ripple flex w-full items-center gap-2.5 rounded-[10px] px-3 py-2 text-[13px] font-medium"
-                onClick={() => {
-                  set('activePopover', null);
-                  openModal(<FileHistoryDialog />);
-                }}
-              >
-                <Icon name="history" className="h-4 w-4" />
-                <span>{en ? 'File history' : '文件操作记录'}</span>
-              </button>
-              <button
-                data-open-space
-                type="button"
-                className="md-btn-text md-ripple flex w-full items-center gap-2.5 rounded-[10px] px-3 py-2 text-[13px] font-medium"
-                onClick={() => {
-                  set('activePopover', null);
-                  openModal(
-                    <Suspense fallback={<Spinner />}>
-                      <SpaceReport />
-                    </Suspense>,
-                  );
-                }}
-              >
-                <Icon name="hard-drive" className="h-4 w-4" />
-                <span>{en ? 'Storage analysis' : '空间分析'}</span>
-              </button>
-              <button
-                data-open-links
-                type="button"
-                className="md-btn-text md-ripple flex w-full items-center gap-2.5 rounded-[10px] px-3 py-2 text-[13px] font-medium"
-                onClick={() => {
-                  set('activePopover', null);
-                  openModal(
-                    <Suspense fallback={<Spinner />}>
-                      <LinkCenter />
-                    </Suspense>,
-                  );
-                }}
-              >
-                <Icon name="link-2" className="h-4 w-4" />
-                <span>{en ? 'Direct links' : '直链管理'}</span>
               </button>
               <button
                 id="acc-go-settings"
@@ -746,68 +657,6 @@ export default function Topbar() {
                   <span>{nav.admin}</span>
                 </button>
               )}
-              <div className="my-1 mp-hairline-t" />
-              <button
-                id="acc-go-home"
-                type="button"
-                className="md-btn-text md-ripple flex w-full items-center gap-2.5 rounded-[10px] px-3 py-2 text-[13px] font-medium"
-                onClick={() => {
-                  set('activePopover', null);
-                  openOverlay('home');
-                }}
-              >
-                <Icon name="home" className="h-4 w-4" />
-                <span>{bar.home}</span>
-              </button>
-              {state.features.download_enabled ? (
-                <button
-                  data-open-page="download"
-                  type="button"
-                  className="md-btn-text md-ripple flex w-full items-center gap-2.5 rounded-[10px] px-3 py-2 text-[13px] font-medium"
-                  onClick={() => {
-                    set('activePopover', null);
-                    openOverlay('download');
-                  }}
-                >
-                  <Icon name="download" className="h-4 w-4" />
-                  <span>{bar.download}</span>
-                </button>
-              ) : null}
-              <button
-                data-open-page="docs"
-                type="button"
-                className="md-btn-text md-ripple flex w-full items-center gap-2.5 rounded-[10px] px-3 py-2 text-[13px] font-medium"
-                onClick={() => {
-                  set('activePopover', null);
-                  openOverlay('docs');
-                }}
-              >
-                <Icon name="book-open-text" className="h-4 w-4" />
-                <span>{bar.docs}</span>
-              </button>
-              <button
-                id="acc-go-trash"
-                type="button"
-                className="md-btn-text md-ripple flex w-full items-center gap-2.5 rounded-[10px] px-3 py-2 text-[13px] font-medium"
-                onClick={() => {
-                  set('activePopover', null);
-                  goNav('trash');
-                }}
-              >
-                <Icon name="trash-2" className="h-4 w-4" />
-                <span>{nav.trash}</span>
-              </button>
-              {state.features.billing_enabled && (
-                <button
-                  id="acc-go-billing"
-                  className="md-btn-text flex w-full items-center gap-2.5 rounded-[10px] px-3 py-2 text-[13px] font-medium"
-                  onClick={() => goNav('billing')}
-                >
-                  <Icon name="crown" className="h-4 w-4" />
-                  {nav.billing}
-                </button>
-              )}
-              <div className="my-1 mp-hairline-t" />
               <button
                 id="acc-logout"
                 type="button"

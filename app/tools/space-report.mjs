@@ -91,8 +91,15 @@ await withTestDrive(async ({ page, db, errors }) => {
       { view, pageNo, q },
     );
   const mount = async () => {
-    await click('#account-btn');
-    await click('[data-open-space]');
+    const desktopSidebar = await page
+      .$eval('#sidebar', (el) => getComputedStyle(el).display !== 'none')
+      .catch(() => false);
+    if (desktopSidebar) {
+      await click('[data-sidebar-space]');
+    } else {
+      await click('#mobile-bottom-nav [data-nav="profile"]');
+      await click('[data-profile-space]');
+    }
     await show('[data-space-report]');
     await page.waitForFunction(() => document.querySelectorAll('[data-space-item]').length > 0);
   };

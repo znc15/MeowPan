@@ -112,7 +112,7 @@ await withTestDrive(async ({ page, browser, db, vite, apiOrigin, errors }) => {
   const linkRow = (id) => db.prepare('SELECT * FROM direct_links WHERE id=?').get(id);
 
   const openCenter = async () => {
-    await click('#account-btn');
+    await click('#sidebar [data-nav="shares"]');
     await click('[data-open-links]');
     await show('[data-link-center]');
     await show('[data-link-item]');
@@ -325,7 +325,7 @@ await withTestDrive(async ({ page, browser, db, vite, apiOrigin, errors }) => {
     };
   });
 
-  await click('#account-btn');
+  await click('#sidebar [data-nav="shares"]');
   await click('[data-open-links]');
   await show('[data-link-center]');
   await show('[data-link-list-retry]');
