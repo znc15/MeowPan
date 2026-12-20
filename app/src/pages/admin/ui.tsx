@@ -3,6 +3,7 @@ import Pagination, { usePagination } from '../../components/ui/Pagination';
 import Spinner from '../../components/ui/Spinner';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { AlertCircle, Inbox, RefreshCw, Search, X } from 'lucide-react';
+import { useApp } from '../../lib/store';
 import type { AdminPage } from '../../lib/api';
 import { type Filters, bytes, useAction, admin, useQuery, useResource } from './data';
 
@@ -261,6 +262,7 @@ export function Modal({
   children: ReactNode;
   busy?: boolean;
 }) {
+  const { locale } = useApp().state;
   const ref = useRef<HTMLDialogElement>(null);
   const id = useId();
   useEffect(() => {
@@ -287,7 +289,7 @@ export function Modal({
           <button
             className="adm-icon"
             type="button"
-            aria-label="关闭"
+            aria-label={locale === 'en-US' ? 'Close' : '关闭'}
             disabled={busy}
             onClick={close}
           >

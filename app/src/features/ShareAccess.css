@@ -1,0 +1,167 @@
+.mp-access {
+  container: access / inline-size;
+  min-width: 0;
+}
+.mp-access .mp-stack {
+  gap: 12px;
+}
+#share-access-form,
+#share-target-picker {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 150px);
+}
+#share-access-form > :not(.mp-access-rules),
+#share-target-picker > :not(.mp-access-targets) {
+  flex: none;
+}
+.adm #share-access-form,
+.adm #share-target-picker {
+  max-height: calc(min(90dvh, 900px) - 116px);
+}
+.mp-access .mp-pagination {
+  padding-block: 0;
+}
+.mp-access .mp-select {
+  min-height: 40px;
+}
+.adm .mp-access input[role='searchbox'] {
+  padding: 0;
+  background: transparent;
+  border: 0;
+}
+.mp-access-fields {
+  display: grid;
+  grid-template-columns: 140px minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+.mp-access-pricing {
+  grid-template-columns: minmax(0, 1fr) 128px;
+}
+.mp-access-fields > :only-child {
+  grid-column: 1 / -1;
+}
+.mp-access-rules,
+.mp-access-targets {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.mp-access-rules {
+  min-height: 84px;
+  max-height: 360px;
+}
+.mp-access-rules:has(.mp-access-rule + .mp-access-rule) {
+  min-height: 136px;
+}
+.mp-access-targets,
+#share-target-picker > .mp-spinner {
+  flex: 0 1 min(50dvh, 420px);
+  min-height: 128px;
+}
+.mp-access-targets .mp-empty {
+  display: grid;
+  place-items: center;
+  height: 100%;
+}
+.mp-access-targets button {
+  min-height: 42px;
+  gap: 12px;
+}
+.mp-access :is(button, input[type='checkbox']):focus-visible {
+  outline-offset: -2px;
+}
+.mp-access-rule {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+  padding-block: 10px;
+}
+.mp-access-rule + .mp-access-rule {
+  border-top: 0.5px solid var(--md-outline-variant);
+}
+.mp-access-rule small {
+  display: block;
+}
+.mp-access-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.mp-access-tools button {
+  min-width: 38px;
+}
+.mp-access-item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+.mp-access-item svg {
+  color: var(--md-primary);
+}
+.mp-access-item strong {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.mp-access-action {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(188px, 54%);
+  align-items: center;
+  gap: 8px;
+}
+.mp-access-action [role='group'] {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: 2px;
+  background: var(--md-surface-container);
+  border-radius: calc(var(--md-radius-ctrl-sm) + 2px);
+}
+.mp-access-action button {
+  min-height: 36px;
+  font-size: 12px;
+  font-weight: 500;
+  border-radius: var(--md-radius-ctrl-sm);
+}
+.mp-access-action button[aria-pressed='false']:hover {
+  background: var(--md-surface-container-high);
+}
+@container access (width < 395px) {
+  .mp-access-fields {
+    grid-template-columns: 112px minmax(0, 1fr);
+    gap: 8px;
+  }
+  .mp-access-pricing {
+    grid-template-columns: minmax(0, 1fr) 108px;
+  }
+  .mp-access-rule:has(.mp-access-tools button[aria-live]) {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  .mp-access-tools button[aria-live] {
+    margin-right: auto;
+  }
+}
+@container access (width < 310px) {
+  .mp-access-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .mp-access-item {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .mp-access-item button {
+    grid-column: 1 / -1;
+    justify-self: end;
+  }
+}
+@container access (width < 285px) {
+  .mp-access-action {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 3px;
+    padding-bottom: 4px;
+  }
+}
