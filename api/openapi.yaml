@@ -446,6 +446,30 @@ paths:
       operationId: createUploadSession
       tags: [Uploads]
       summary: 创建可恢复分片上传会话并原子预留配额（使用站点分片大小及所选或默认存储策略）
+      description: 默认重名返回 409 NAME_CONFLICT。error.params 提供 target_id、target_version、can_replace 和 history_limit。选择保留两份或覆盖后，使用新的幂等键创建允许重名的暂存会话，在完成时提交决定。
+      parameters:
+        - { name: Idempotency-Key, in: header, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [display_name]
+              properties:
+                parent_id: { type: string, default: root }
+                display_name: { type: string }
+                total_size_bytes:
+                  oneOf:
+                    - { type: string, pattern: '^[0-9]+$' }
+                    - { type: integer, minimum: 0 }
+                mime_type: { type: string }
+                policy_id: { type: string }
+                allow_conflict:
+                  type: boolean
+                  default: false
+                  description: 允许暂存同名文件，仍需在完成上传时指定重名处理方式
       responses:
         '201':
           description: 上传会话信息
@@ -515,9 +539,39 @@ paths:
           in: path
           required: true
           schema: { type: string }
+      requestBody:
+        description: 省略时遇到重名返回 409。keep_both 在原名已用时生成副本名；replace 仅覆盖同目录同名且版本匹配的原文件，保留节点和分享，按原历史版本上限清理旧版本。
+        required: false
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - { type: object, maxProperties: 0 }
+                - type: object
+                  additionalProperties: false
+                  required: [conflict]
+                  properties:
+                    conflict: { type: string, const: keep_both }
+                - type: object
+                  additionalProperties: false
+                  required: [conflict, target_id, target_version]
+                  properties:
+                    conflict: { type: string, const: replace }
+                    target_id: { type: string, minLength: 1 }
+                    target_version: { type: integer, minimum: 1 }
       responses:
+        '200':
+          description: 已完成会话返回原结果节点
         '201':
-          description: 上传完成后的节点对象
+          description: 上传后的节点对象，display_name 为最终保存名称
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ErrorResponse'
+        '412':
+          $ref: '#/components/responses/ErrorResponse'
+        '423':
+          $ref: '#/components/responses/ErrorResponse'
   /workspace/counts:
     get:
       operationId: getWorkspaceCounts

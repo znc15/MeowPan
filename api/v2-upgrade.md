@@ -118,6 +118,8 @@ GET /api/v1/browse?scope=tree&parent_id=folder-example&extension=zip&updated_fro
 - 自动选盘按策略及配置版本合并探测，同一服务进程内成功结果可复用 30 秒、失败结果可复用 5 秒。手动连接测试会发起新探测。权限、容量及 MIME 限制仍按当前数据判断。
 - 目录首选或加权策略初始化分片失败时，可在创建会话前继续尝试其他符合条件的策略。按响应中的 `policy_id`、`direct_upload`、`chunk_size_bytes` 执行上传。手动指定的策略和已创建的上传会话保持原目标。
 - `POST /uploads` 创建会话，普通失败后用 `GET /uploads/{id}` 找出待补分片。S3 直传先请求 `/uploads/{id}/parts/{part_no}/sign`，上传成功后调用 `confirm`。直传失败可在原会话使用代理。`DELETE /uploads/{id}` 放弃上传并释放预留。
+- 创建上传遇到 `409 NAME_CONFLICT` 时，按 `error.params` 里的 `target_id`、`target_version`、`can_replace` 和 `history_limit` 展示选择。用户决定继续后，在新建会话请求中传 `allow_conflict: true`，换用新幂等键。若在合并前才遇到重名，继续使用原上传会话和已确认分片。
+- `POST /uploads/{id}/complete` 默认保留重名保护。保留两份时传 `{"conflict":"keep_both"}`，以响应中的 `display_name` 为准。覆盖时传 `{"conflict":"replace","target_id":"node-example","target_version":3}`，仅在原目标和版本仍匹配时写入。处理方式仅适用于此次提交。选择跳过时，已有会话应调用 `DELETE /uploads/{id}` 释放预留。
 - 一次选择多个文件时，各文件的 `POST /uploads/{id}/complete` 带同一个 `X-Upload-Batch` 请求头（1 至 64 位英文字母、数字、下划线或连字符），续传时沿用。每次选择生成新值。上传会话、文件计费和邮件、Webhook 投递仍按文件处理。
 - `POST /policy-batches` 预演迁移或导入，`POST /policy-batches/{id}/run` 执行。`MEOWPAN_IMPORT_ROOTS` 指定挂载目录，按操作系统路径列表分隔符分隔，以目录末级名称选择。迁移旧对象保留 24 小时后进入回收流程。
 - `GET /auth/me/version-usage` 分列历史用量与其中的回收站历史。`GET/PUT /files/{id}/version-policy` 控制单文件历史保留数量，默认 10，可设 0 至 100。版本下载和还原分别使用 `GET /files/{id}/versions/{version_id}/download`、`POST /files/{id}/versions/{version_id}/restore`。
