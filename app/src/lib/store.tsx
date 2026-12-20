@@ -3,6 +3,7 @@ import { useCategories, type Category } from './categories';
 import { useCollectionPage, type CollectionPage } from './useCollectionPage';
 import { workspaceDefaultsFor, type WorkspacePrefs } from './workspacePrefs';
 import { emptyFileFilters, fileQuery, isFileSearch, type BrowsePage } from './browse';
+import { useJobFeed } from './useJobFeed';
 import { useFileListing } from './useFileListing';
 import {
   loadPrefs,
@@ -76,6 +77,8 @@ export interface AppState extends Appearance {
   identities: IdentityDTO[];
   backendJobs: JobDTO[];
   jobCounts: JobPage['counts'];
+  jobsDisconnected: boolean;
+  jobsReconnect: number;
   guestShareToken: string | null;
   loadingFiles: boolean;
   filesError: string | null;
@@ -346,6 +349,13 @@ const EMPTY_USER: UserProfile = {
 };
 
 const accountFiles = {
+  backendJobs: [] as JobDTO[],
+  jobCounts: { all: 0, active: 0, completed: 0, failed: 0 },
+  jobsDisconnected: false,
+  jobsReconnect: 0,
+  taskFilter: 'all',
+  transferForceVisible: false,
+  transferMinimized: false,
   shareCount: null,
   trashCount: null,
   shareTab: 'mine',
@@ -405,8 +415,6 @@ const initialState: AppState = {
   oauthProviders: [],
   policies: [],
   identities: [],
-  backendJobs: [],
-  jobCounts: { all: 0, active: 0, completed: 0, failed: 0 },
   guestShareToken: initLoc.guestShareToken,
   quotaLimitBytes: 50 * 1e9,
   quotaUsedBytes: 0,
@@ -424,15 +432,12 @@ const initialState: AppState = {
   listCols: { policy: true, size: true, updated: true, hash: false, meta: false },
   inspectorTab: 'details',
 
-  taskFilter: 'all',
   profileTab:
     location.hash === '#dav' ? 'dav' : location.hash === '#security' ? 'security' : 'overview',
   settingsTab: 'files',
   authMode: location.pathname === '/register' ? 'register' : 'login',
 
   transfers: [],
-  transferMinimized: false,
-  transferForceVisible: false,
 
   ...savedPrefs,
   theme: resolved(savedPrefs.themeMode),
@@ -523,6 +528,7 @@ const fileActions = new Map([
 ]);
 
 interface AppContextValue {
+  jobFeed: ReturnType<typeof useJobFeed>;
   categories: ReturnType<typeof useCategories>;
   state: AppState;
   set: SetState;
@@ -934,17 +940,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
     await Promise.all([refreshFiles(), refreshTrash(), reloadShares()]);
   }, [refreshFiles, refreshTrash, reloadShares]);
 
-  const refreshJobs = useCallback(async () => {
-    const session = sessionVersion.current;
-    try {
-      const { items, counts } = await api.jobs.page();
-      if (session !== sessionVersion.current) return;
-      setState((prev) => ({ ...prev, backendJobs: items, jobCounts: counts }));
-    } catch {
-      // Ignore if unauthenticated
-    }
-  }, []);
-
   const refreshUser = useCallback(async () => {
     const session = sessionVersion.current;
     const version = revision.current;
@@ -992,14 +987,25 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, [applyUserQuota, syncPrefs]);
 
+  const refreshQuota = useCallback(async () => {
+    const session = sessionVersion.current;
+    const me = await api.auth.me().catch(() => null);
+    if (!me || session !== sessionVersion.current) return;
+    const quota = applyUserQuota(me.user);
+    setState((prev) =>
+      prev.authenticated && prev.user.id === me.user.id
+        ? { ...prev, ...quota, user: prev.user }
+        : prev,
+    );
+  }, [applyUserQuota]);
+  const jobFeed = useJobFeed(state, setState, refreshFiles, refreshQuota);
+  const { refreshJobs } = jobFeed;
+
   useEffect(() => {
     if (!workspaceOwner) return;
-    const timer = window.setTimeout(() => {
-      void refreshCounts();
-      void refreshJobs();
-    }, 0);
+    const timer = window.setTimeout(() => void refreshCounts(), 0);
     return () => window.clearTimeout(timer);
-  }, [workspaceOwner, refreshCounts, refreshJobs]);
+  }, [workspaceOwner, refreshCounts]);
 
   const refreshBootstrap = useCallback(async () => {
     try {
@@ -1180,8 +1186,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       sessions: [],
       profileTab: 'overview',
       identities: [],
-      backendJobs: [],
-      jobCounts: initialState.jobCounts,
       overlay: 'auth',
       activePopover: null,
     }));
@@ -1236,6 +1240,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         transferForceVisible:
           prev.transferForceVisible &&
           (key !== 'settings' ||
+            jobFeed.active() ||
             prev.transfers.some((t) => t.status !== 'done' && t.status !== 'canceled')),
         fileTarget: null,
         overlay: prev.authenticated ? null : prev.overlay,
@@ -1248,7 +1253,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         navigatePath('/' + key);
       else navigatePath('/');
     },
-    [navigatePath, goAdmin],
+    [navigatePath, goAdmin, jobFeed],
   );
 
   const value = useMemo<AppContextValue>(
@@ -1276,6 +1281,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       trashList,
       refreshShares,
       refreshTrash,
+      jobFeed,
       refreshJobs,
       refreshUser,
       refreshCounts,
@@ -1306,6 +1312,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       trashList,
       refreshShares,
       refreshTrash,
+      jobFeed,
       refreshJobs,
       refreshUser,
       refreshCounts,

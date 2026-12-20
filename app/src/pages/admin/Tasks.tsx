@@ -4,6 +4,8 @@ import { ApiError, requestData, requestRaw, type AdminGroup, type AdminJob } fro
 import { formatError } from '../../lib/i18n/errors';
 import { useApp } from '../../lib/store';
 import { taskNames } from '../../lib/resources';
+import { isTransferJob, transferInfo, transferNamesEn } from '../../lib/transferJob';
+import { useJobAction } from '../../lib/useJobAction';
 import Picker from '../../components/ui/Select';
 import { Check, Editor, Input, Field, PagedFields } from './forms';
 import { admin, bytes, useQuery, useResource, value, type Filters } from './data';
@@ -657,6 +659,7 @@ const kinds: Record<string, string> = {
   revoke_drive_token: '撤销云盘授权',
 };
 const englishKinds: Record<string, string> = {
+  ...transferNamesEn,
   offline_download: 'Remote download',
   compress: 'Compress',
   extract: 'Extract',
@@ -679,7 +682,9 @@ const stages: Record<string, [string, string]> = {
 };
 
 function JobProgress({ job, en }: { job: AdminJob; en: boolean }) {
-  const { status, stage, progress, result } = job;
+  const { status, stage, result } = job;
+  const transfer = transferInfo(job, en);
+  const progress = transfer?.progress ?? job.progress;
   const downloaded = typeof result?.downloaded_bytes === 'string' ? result.downloaded_bytes : '';
   const total = typeof result?.total_bytes === 'string' ? result.total_bytes : '';
   const showStage = stage && stage !== status && !(stage === 'completed' && status === 'succeeded');
@@ -697,13 +702,15 @@ function JobProgress({ job, en }: { job: AdminJob; en: boolean }) {
                   : 'info'
           }
         >
-          {(en ? englishStatuses : jobLabels)[status]}
+          {transfer && status === 'succeeded'
+            ? transfer.stage
+            : (en ? englishStatuses : jobLabels)[status]}
         </Badge>
-        {showStage && <span>{stages[stage]?.[en ? 1 : 0] ?? stage}</span>}
+        {showStage && <span>{transfer?.stage ?? stages[stage]?.[en ? 1 : 0] ?? stage}</span>}
         <strong>{progress}%</strong>
       </div>
       <progress value={progress} max={100} aria-label={en ? 'Task progress' : '任务进度'} />
-      {(downloaded || total) && (
+      {!transfer && (downloaded || total) && (
         <span title={[downloaded, total].filter(Boolean).join(' / ') + ' B'}>
           {downloaded && total
             ? bytes(downloaded) + ' / ' + bytes(total)
@@ -718,6 +725,7 @@ function JobProgress({ job, en }: { job: AdminJob; en: boolean }) {
 
 function JobDetails({ job, en }: { job: AdminJob; en: boolean }) {
   const { result, kind, error_code, error_message } = job;
+  const transfer = transferInfo(job, en);
   const executor = typeof result?.executor_name === 'string' ? result.executor_name : '';
   const preferred = typeof result?.preferred_name === 'string' ? result.preferred_name : '';
   const region = typeof result?.region === 'string' ? result.region : '';
@@ -728,6 +736,12 @@ function JobDetails({ job, en }: { job: AdminJob; en: boolean }) {
   const saved = result?.saved_count;
   return (
     <>
+      {transfer?.files && <strong className="tabular-nums">{transfer.files}</strong>}
+      {transfer?.size && (
+        <small className="tabular-nums" title={transfer.exact}>
+          {transfer.size}
+        </small>
+      )}
       {executor && <strong>{executor}</strong>}
       {info.length > 0 && <small>{info.join(' / ')}</small>}
       {result?.reassigned === true && (
@@ -739,11 +753,13 @@ function JobDetails({ job, en }: { job: AdminJob; en: boolean }) {
       {typeof saved === 'number' && (
         <small>{en ? `Files saved: ${saved}` : `已转存 ${saved} 个文件`}</small>
       )}
-      {kind === 'offline_download' ? (
-        <small>
-          {en ? 'Attempts: ' : '执行次数：'}
-          {job.attempt}
-        </small>
+      {kind === 'offline_download' || isTransferJob(job) ? (
+        job.attempt > 1 && (
+          <small>
+            {en ? 'Attempts: ' : '执行次数：'}
+            {job.attempt}
+          </small>
+        )
       ) : (
         <small>
           {en ? 'Retries: ' : '重试：'}
@@ -752,7 +768,7 @@ function JobDetails({ job, en }: { job: AdminJob; en: boolean }) {
       )}
       {(error_code || error_message) && (
         <small className="task-error">
-          {[error_code, error_message].filter(Boolean).join(' / ')}
+          {[error_code, transfer?.failure || error_message].filter(Boolean).join(' / ')}
         </small>
       )}
     </>
@@ -789,12 +805,13 @@ type JobAction = 'retry' | 'pause' | 'cancel';
 
 function JobList({ filters }: { filters: Filters }) {
   const {
-    state: { locale },
+    state: { locale, user },
     toast,
-    refreshJobs,
+    jobFeed,
   } = useApp();
   const en = locale === 'en-US';
   const types = en ? englishKinds : kinds;
+  const jobAction = useJobAction();
   const source = useResource(admin.listJobs, filters.params);
   const { data, reload } = source;
   const [cancel, setCancel] = useState<AdminJob>();
@@ -815,9 +832,18 @@ function JobList({ filters }: { filters: Filters }) {
         toast(en ? 'Task canceled' : '任务已取消', 'success');
       } else {
         await admin.retryJob(job.id);
-        toast(en ? 'Task queued' : '已重新加入队列', 'success');
+        toast(
+          job.status === 'paused'
+            ? en
+              ? 'Task resumed'
+              : '任务已继续'
+            : en
+              ? 'Task queued'
+              : '已重新加入队列',
+          'success',
+        );
       }
-      void refreshJobs();
+      if (job.user_id === user.id) void jobFeed.restore();
     } catch (error) {
       const conflict = error instanceof ApiError && error.code === 'VERSION_CONFLICT';
       toast(
@@ -901,7 +927,7 @@ function JobList({ filters }: { filters: Filters }) {
               const running = j.status === 'queued' || j.status === 'running';
               const paused = j.status === 'paused';
               return (
-                <tr key={j.id}>
+                <tr key={j.id} data-job-id={j.id} data-job-kind={j.kind} data-job-stage={j.stage}>
                   <td>
                     <strong title={j.kind}>{types[j.kind] ?? j.kind}</strong>
                     <small>
@@ -930,16 +956,34 @@ function JobList({ filters }: { filters: Filters }) {
                               type="button"
                               className="adm-link"
                               disabled={!!busy}
+                              data-retry-job={j.id}
                               onClick={() => void act(j, 'retry')}
                             >
                               {paused ? (en ? 'Resume' : '继续') : en ? 'Retry' : '重试'}
                             </button>
                           )}
-                          {j.kind === 'offline_download' && running && (
+                          {isTransferJob(j) &&
+                            j.status === 'succeeded' &&
+                            j.user_id === user.id && (
+                              <button
+                                type="button"
+                                className="adm-link"
+                                disabled={!!busy}
+                                data-locate-job={j.id}
+                                onClick={() => {
+                                  setBusy(j.id);
+                                  void jobAction(j, 'locate').finally(() => setBusy(''));
+                                }}
+                              >
+                                {en ? 'Show in folder' : '打开所在位置'}
+                              </button>
+                            )}
+                          {(j.kind === 'offline_download' || isTransferJob(j)) && running && (
                             <button
                               type="button"
                               className="adm-link"
                               disabled={!!busy}
+                              data-pause-job={j.id}
                               onClick={() => void act(j, 'pause')}
                             >
                               {en ? 'Pause' : '暂停'}
@@ -950,6 +994,7 @@ function JobList({ filters }: { filters: Filters }) {
                               type="button"
                               className="adm-link danger"
                               disabled={!!busy}
+                              data-cancel-job={j.id}
                               onClick={() => setCancel(j)}
                             >
                               {en ? 'Cancel task' : '取消任务'}

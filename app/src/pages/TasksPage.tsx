@@ -2,11 +2,13 @@ import { memo, useCallback, useEffect, useReducer, useRef, useState } from 'reac
 import { Icon } from '../components/ui/Icon';
 import Pagination from '../components/ui/Pagination';
 import Spinner from '../components/ui/Spinner';
-import { api, ApiError, requestData, type JobDTO, type JobFilter, type JobPage } from '../lib/api';
-import { formatDateTime } from '../lib/i18n';
+import { api, type JobDTO, type JobFilter, type JobPage } from '../lib/api';
+import { formatDateTime, messages } from '../lib/i18n';
 import { formatError } from '../lib/i18n/errors';
 import { bytes, taskNames } from '../lib/resources';
 import { useApp } from '../lib/store';
+import { jobGroup as group, moveJobCount, newer, transferInfo } from '../lib/transferJob';
+import { useJobAction, type JobAction as Action } from '../lib/useJobAction';
 import './tasks-page.css';
 
 const JOB_STATUS_META = {
@@ -151,8 +153,6 @@ function Pipeline({ job, direct, en }: { job: JobDTO; direct: boolean; en: boole
   );
 }
 
-type Action = 'pause' | 'retry' | 'cancel' | 'locate';
-
 const TaskRow = memo(function TaskRow({
   job,
   owner,
@@ -168,12 +168,13 @@ const TaskRow = memo(function TaskRow({
   const { payload, result, status } = job;
   const meta = JOB_STATUS_META[status];
   const offline = job.kind === 'offline_download';
-  const own = offline && !!owner && job.user_id === owner;
+  const transfer = transferInfo(job, en);
+  const own = (offline || !!transfer) && !!owner && job.user_id === owner;
   const done = status === 'succeeded';
   const active = status === 'running' || status === 'queued';
   const paused = status === 'paused';
-  const title = (en ? taskNamesEn : taskNames)[job.kind] ?? job.kind;
-  const name = offline ? field(payload?.filename) : field(payload?.name);
+  const title = transfer?.kind ?? (en ? taskNamesEn : taskNames)[job.kind] ?? job.kind;
+  const name = transfer?.name ?? (offline ? field(payload?.filename) : field(payload?.name));
   const fileId = field(result?.node_id);
   const mode = result?.mode ?? payload?.mode;
   const direct =
@@ -186,15 +187,17 @@ const TaskRow = memo(function TaskRow({
   const execution = waiting ? undefined : result;
   const executor = offline ? executionLabel(job, execution, en) : '';
   const size = offline ? transferSize(execution, en) : '';
-  const progress = done
-    ? 100
-    : status === 'queued' || job.stage === 'running'
-      ? 0
-      : Math.min(100, Math.max(0, job.progress || 0));
-  const failure = failureReason(job, en);
+  const progress =
+    transfer?.progress ??
+    (done
+      ? 100
+      : status === 'queued' || job.stage === 'running'
+        ? 0
+        : Math.min(100, Math.max(0, job.progress || 0)));
+  const failure = transfer?.failure ?? failureReason(job, en);
   const source = sources[field(payload?.source)];
   const unknownTotal = job.stage === 'fetch' && !!size && !field(execution?.total_bytes);
-  const locate = fileId && !direct;
+  const locate = fileId && !direct && (!transfer || (done && own));
   const action = async (kind: Action) => {
     setPending(kind);
     try {
@@ -205,14 +208,30 @@ const TaskRow = memo(function TaskRow({
   };
 
   return (
-    <article className="mp-task" data-status={status} data-job-id={job.id} aria-busy={!!pending}>
+    <article
+      className="mp-task"
+      data-status={status}
+      data-job-kind={job.kind}
+      data-job-stage={job.stage}
+      data-job-id={job.id}
+      aria-busy={!!pending}
+    >
       <header className="mp-task-heading">
-        <span className={`mp-pill ${meta.cls}`}>{en ? meta.en : meta.zh}</span>
+        <span className={`mp-pill ${meta.cls}`}>
+          {done && transfer ? transfer.stage : en ? meta.en : meta.zh}
+        </span>
         <h3 className="select-text font-semibold md-text" title={name || title}>
           {name && !offline ? title + (en ? ': ' : '：') : ''}
           {name || title}
         </h3>
       </header>
+      {transfer && (
+        <div className="mp-task-details tabular-nums">
+          {!done && transfer.stage && <span className="font-medium md-text">{transfer.stage}</span>}
+          {transfer.files && <span>{transfer.files}</span>}
+          {transfer.size && <span title={transfer.exact}>{transfer.size}</span>}
+        </div>
+      )}
       {offline && (
         <div className="mp-task-details">
           {source && (
@@ -239,7 +258,7 @@ const TaskRow = memo(function TaskRow({
           {failure}
         </div>
       )}
-      {!done && status !== 'queued' && progress > 0 && (
+      {!done && (transfer ? active || paused : status !== 'queued' && progress > 0) && (
         <div className="mp-task-progress">
           {offline && <Pipeline job={job} direct={direct} en={en} />}
           {!unknownTotal && (
@@ -272,8 +291,8 @@ const TaskRow = memo(function TaskRow({
           </span>
         )}
         {done && <span>100%</span>}
-        {offline ? (
-          job.attempt > 0 && <span>{en ? `Runs: ${job.attempt}` : `执行 ${job.attempt} 次`}</span>
+        {offline || transfer ? (
+          job.attempt > 1 && <span>{en ? `Runs: ${job.attempt}` : `执行 ${job.attempt} 次`}</span>
         ) : (
           <span>
             {en
@@ -292,6 +311,7 @@ const TaskRow = memo(function TaskRow({
             <button
               type="button"
               className="mp-tonal"
+              data-locate-job={job.id}
               disabled={!!pending}
               onClick={() => void action('locate')}
             >
@@ -355,25 +375,15 @@ const TaskRow = memo(function TaskRow({
   );
 });
 
-function group(status: JobDTO['status']): JobFilter {
-  if (status === 'succeeded') return 'completed';
-  return status === 'failed' || status === 'canceled' ? 'failed' : 'active';
-}
-
-// The API returns UTC times with variable fractional precision.
-function newer(a: JobDTO, b: JobDTO) {
-  return a.updated_at.replace(/Z$/, '') > b.updated_at.replace(/Z$/, '');
-}
-
 type Query = { filter: JobFilter; page: number };
 type PageResult = { query: Query; version: number; data?: JobPage; error?: unknown };
 
 function TaskHistory() {
-  const { state, set, toast, goNav, patch, refreshUser } = useApp();
+  const { state, set, jobFeed, patch } = useApp();
   const { taskFilter, backendJobs } = state;
   const owner = state.user.id;
   const en = state.locale === 'en-US';
-  const [disconnected, setDisconnected] = useState(false);
+  const disconnected = state.jobsDisconnected;
   const [query, setQuery] = useState<Query>({ filter: taskFilter, page: 1 });
   // Creating a task from the dialog prepends it to the store. A stream snapshot
   // also replaces that list but must preserve the page the user is reading.
@@ -392,7 +402,6 @@ function TaskHistory() {
   const totalJobs = useRef<number | undefined>(undefined);
   const latest = useRef(new Map<string, JobDTO>());
   const timer = useRef<number | undefined>(undefined);
-  const mounted = useRef(false);
 
   const scheduleRefresh = useCallback(() => {
     if (timer.current !== undefined) return;
@@ -422,18 +431,21 @@ function TaskHistory() {
         // The page read and the initial stream snapshot can arrive in either order.
         const initial = totalJobs.current === undefined;
         if (initial && latest.current.size > data.counts.all) scheduleRefresh();
+        let counts = data.counts;
         const items = data.items.map((job) => {
           const live = latest.current.get(job.id);
           if (live && newer(live, job)) {
             if (initial && group(live.status) !== group(job.status)) scheduleRefresh();
+            counts = moveJobCount(counts, job, live);
             return live;
           }
           latest.current.set(job.id, job);
           return job;
         });
-        setResult({ query, version, data: { ...data, items } });
+        jobFeed.merge(items);
+        setResult({ query, version, data: { ...data, counts, items } });
         totalJobs.current = data.counts.all;
-        set('jobCounts', data.counts);
+        set('jobCounts', counts);
       })
       .catch((err) => {
         if (!signal.aborted)
@@ -445,7 +457,7 @@ function TaskHistory() {
           }));
       });
     return () => controller.abort();
-  }, [query, version, set, scheduleRefresh]);
+  }, [query, version, set, scheduleRefresh, jobFeed, state.jobsReconnect]);
 
   const receive = useCallback(
     (jobs: JobDTO[], snapshot = false) => {
@@ -476,84 +488,29 @@ function TaskHistory() {
       }
       setResult((prev) => {
         if (!prev?.data?.items.some((item) => changes.has(item.id))) return prev;
-        const items = prev.data.items.map((item) => changes.get(item.id) ?? item);
-        return { ...prev, data: { ...prev.data, items } };
+        let counts = prev.data.counts;
+        const items = prev.data.items.map((item) => {
+          const next = changes.get(item.id);
+          if (!next) return item;
+          counts = moveJobCount(counts, item, next);
+          return next;
+        });
+        return { ...prev, data: { ...prev.data, counts, items } };
       });
     },
     [set, scheduleRefresh],
   );
 
   useEffect(() => {
-    mounted.current = true;
-    const es = new EventSource(api.jobs.streamUrl(), { withCredentials: true });
-    let connected = false;
-    es.onopen = () => {
-      setDisconnected(false);
-      // A reconnect can miss changes to history outside the latest 200 rows.
-      if (connected) scheduleRefresh();
-      connected = true;
-    };
-    es.onerror = () => setDisconnected(true);
-    const onEvent = (event: MessageEvent<string>) => {
-      let data;
-      try {
-        data = JSON.parse(event.data);
-      } catch {
-        return;
-      }
-      if (event.type === 'snapshot' && Array.isArray(data)) {
-        receive(data, true);
-      } else if (event.type === 'job' && typeof data?.id === 'string') {
-        receive([data]);
-      }
-    };
-    es.addEventListener('snapshot', onEvent);
-    es.addEventListener('job', onEvent);
+    const unsubscribe = jobFeed.listen(receive);
     return () => {
-      mounted.current = false;
+      unsubscribe();
       window.clearTimeout(timer.current);
-      es.close();
+      timer.current = undefined;
     };
-  }, [receive, scheduleRefresh]);
+  }, [jobFeed, receive]);
 
-  const onAction = useCallback(
-    async (job: JobDTO, action: Action) => {
-      try {
-        if (action === 'locate') {
-          const id = field(job.result?.node_id);
-          const { node } = await api.files.get(id);
-          if (!mounted.current) return;
-          goNav('files');
-          patch({
-            currentFolderId: node.parent_id || 'root',
-            selectedIds: new Set([id]),
-            inspectedId: id,
-          });
-          void refreshUser();
-          return;
-        }
-
-        const updated =
-          action === 'pause'
-            ? await requestData<JobDTO>('/api/v1/jobs/' + encodeURIComponent(job.id) + '/pause', {
-                method: 'POST',
-              })
-            : await api.jobs[action](job.id);
-        if (!mounted.current) return;
-        receive([updated]);
-        if (action === 'pause') toast(en ? 'Task paused' : '已暂停任务');
-        else if (action === 'cancel') toast(en ? 'Task canceled' : '已取消任务');
-        else if (job.status === 'paused') toast(en ? 'Task resumed' : '已继续任务');
-        else toast(en ? 'Task resubmitted' : '已重新提交任务');
-      } catch (err) {
-        if (!mounted.current) return;
-        if (err instanceof ApiError && err.status === 409) scheduleRefresh();
-        toast(formatError(state.locale, err), 'error');
-      }
-    },
-    [en, goNav, patch, receive, refreshUser, scheduleRefresh, state.locale, toast],
-  );
-
+  const onAction = useJobAction(scheduleRefresh);
   const refreshLabel = refreshing ? (en ? 'Refreshing…' : '刷新中…') : en ? 'Refresh' : '刷新';
   const counts = history?.counts ?? state.jobCounts;
   return (
@@ -584,6 +541,23 @@ function TaskHistory() {
           <span role="status" className="mp-status-warn mp-pill">
             {en ? 'Reconnecting' : '正在重新连接'}
           </span>
+        )}
+        {state.features.offline_enabled && (
+          <button
+            id="tasks-transfer-btn"
+            type="button"
+            aria-label={messages[state.locale].topbar.transfers}
+            aria-pressed={state.transferForceVisible && !state.transferMinimized}
+            className="md-btn-text flex h-10 w-10 shrink-0 items-center justify-center sm:!hidden"
+            onClick={() =>
+              patch({
+                transferForceVisible: !state.transferForceVisible || state.transferMinimized,
+                transferMinimized: false,
+              })
+            }
+          >
+            <Icon name="arrow-up-down" className="h-4 w-4" />
+          </button>
         )}
         <button
           type="button"

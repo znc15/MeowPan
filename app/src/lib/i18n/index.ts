@@ -21,7 +21,7 @@ const zh = {
   mobile: {
     nav: '底部导航',
     files: '文件',
-    tasks: '离线',
+    tasks: '任务',
     transfers: '传输',
     shares: '分享',
     profile: '我的',
@@ -190,7 +190,7 @@ const en: typeof zh = {
   mobile: {
     nav: 'Bottom navigation',
     files: 'Files',
-    tasks: 'Offline',
+    tasks: 'Tasks',
     transfers: 'Transfers',
     shares: 'Shares',
     profile: 'Me',
