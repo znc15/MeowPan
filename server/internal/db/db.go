@@ -161,6 +161,13 @@ type Tx struct {
 	dialect Dialect
 }
 
+func (t *Tx) ForUpdate(query string) string {
+	if t.dialect == DialectPostgres {
+		return query + " FOR UPDATE"
+	}
+	return query
+}
+
 func (t *Tx) Rebind(query string) string {
 	if t.dialect != DialectPostgres {
 		return query

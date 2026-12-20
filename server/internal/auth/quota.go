@@ -19,8 +19,8 @@ type quotaReservationRow struct {
 	status string
 }
 
-func (s *Service) lockUserQuota(ctx context.Context, tx *db.Tx, userID string) (limit, used, reserved int64, err error) {
-	query := s.forUpdate(`SELECT quota_limit_bytes, quota_used_bytes, quota_reserved_bytes FROM users WHERE id = ?`)
+func lockUserQuota(ctx context.Context, tx *db.Tx, userID string) (limit, used, reserved int64, err error) {
+	query := tx.ForUpdate(`SELECT quota_limit_bytes, quota_used_bytes, quota_reserved_bytes FROM users WHERE id = ?`)
 	err = tx.QueryRow(ctx, query, userID).Scan(&limit, &used, &reserved)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, 0, 0, domain.NewAPIError(http.StatusNotFound, domain.CodeResourceNotFound, "用户不存在", false)
@@ -28,7 +28,7 @@ func (s *Service) lockUserQuota(ctx context.Context, tx *db.Tx, userID string) (
 	return limit, used, reserved, err
 }
 
-func (s *Service) loadReservation(ctx context.Context, tx *db.Tx, operationID string) (*quotaReservationRow, error) {
+func loadReservation(ctx context.Context, tx *db.Tx, operationID string) (*quotaReservationRow, error) {
 	var row quotaReservationRow
 	err := tx.QueryRow(ctx, `SELECT user_id, bytes, status FROM quota_reservations WHERE operation_id = ?`, operationID).
 		Scan(&row.userID, &row.bytes, &row.status)
@@ -77,50 +77,53 @@ func quotaExceededError(shortfall, limit, used, reserved int64) *domain.APIError
 
 // ReserveQuota atomically reserves bytes keyed by operationID (idempotent).
 func (s *Service) ReserveQuota(ctx context.Context, userID, operationID string, bytes int64) *domain.APIError {
+	return apiErrorFrom(s.database.WithTx(ctx, func(tx *db.Tx) error {
+		return ReserveQuotaTx(ctx, tx, userID, operationID, bytes)
+	}))
+}
+
+func ReserveQuotaTx(ctx context.Context, tx *db.Tx, userID, operationID string, bytes int64) error {
 	if bytes < 0 {
 		return domain.NewAPIError(http.StatusBadRequest, domain.CodeInvalidArgument, "预留字节数不能为负", false)
 	}
 	if strings.TrimSpace(operationID) == "" {
 		return domain.NewAPIError(http.StatusBadRequest, domain.CodeInvalidArgument, "操作 ID 不能为空", false)
 	}
-	err := s.database.WithTx(ctx, func(tx *db.Tx) error {
-		limit, used, reserved, err := s.lockUserQuota(ctx, tx, userID)
-		if err != nil {
-			return err
+	limit, used, reserved, err := lockUserQuota(ctx, tx, userID)
+	if err != nil {
+		return err
+	}
+	existing, err := loadReservation(ctx, tx, operationID)
+	if err != nil {
+		return err
+	}
+	if existing != nil {
+		if existing.userID != userID {
+			return domain.NewAPIError(http.StatusConflict, domain.CodeIdempotencyClash, "操作 ID 已被其他用户使用", false)
 		}
-		existing, err := s.loadReservation(ctx, tx, operationID)
-		if err != nil {
-			return err
+		if existing.bytes != bytes {
+			return domain.NewAPIError(http.StatusConflict, domain.CodeIdempotencyClash, "操作 ID 与预留参数不一致", false)
 		}
-		if existing != nil {
-			if existing.userID != userID {
-				return domain.NewAPIError(http.StatusConflict, domain.CodeIdempotencyClash, "操作 ID 已被其他用户使用", false)
-			}
-			if existing.bytes != bytes {
-				return domain.NewAPIError(http.StatusConflict, domain.CodeIdempotencyClash, "操作 ID 与预留参数不一致", false)
-			}
-			// Already reserved, committed, or released: idempotent no-op.
-			return nil
-		}
-		shortfall, ok := quotaShortfall(limit, used, reserved, bytes)
-		if !ok {
-			return quotaExceededError(shortfall, limit, used, reserved)
-		}
-		nowStr := formatTime(time.Now())
-		if _, err := tx.Exec(ctx, `
+		// Already reserved, committed, or released: idempotent no-op.
+		return nil
+	}
+	shortfall, ok := quotaShortfall(limit, used, reserved, bytes)
+	if !ok {
+		return quotaExceededError(shortfall, limit, used, reserved)
+	}
+	nowStr := formatTime(time.Now())
+	if _, err := tx.Exec(ctx, `
 			INSERT INTO quota_reservations (operation_id, user_id, bytes, status, created_at, updated_at)
 			VALUES (?, ?, ?, 'reserved', ?, ?)
 		`, operationID, userID, bytes, nowStr, nowStr); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
 			UPDATE users SET quota_reserved_bytes = quota_reserved_bytes + ?, updated_at = ? WHERE id = ?
 		`, bytes, nowStr, userID); err != nil {
-			return err
-		}
-		return nil
-	})
-	return apiErrorFrom(err)
+		return err
+	}
+	return nil
 }
 
 // CommitQuota atomically transitions a reservation to committed (idempotent).
@@ -132,11 +135,11 @@ func (s *Service) CommitQuota(ctx context.Context, userID, operationID string, a
 		return domain.NewAPIError(http.StatusBadRequest, domain.CodeInvalidArgument, "操作 ID 不能为空", false)
 	}
 	err := s.database.WithTx(ctx, func(tx *db.Tx) error {
-		_, used, reserved, err := s.lockUserQuota(ctx, tx, userID)
+		_, used, reserved, err := lockUserQuota(ctx, tx, userID)
 		if err != nil {
 			return err
 		}
-		existing, err := s.loadReservation(ctx, tx, operationID)
+		existing, err := loadReservation(ctx, tx, operationID)
 		if err != nil {
 			return err
 		}
@@ -178,54 +181,57 @@ func (s *Service) CommitQuota(ctx context.Context, userID, operationID string, a
 
 // ReleaseQuota atomically releases a reserved reservation (idempotent).
 func (s *Service) ReleaseQuota(ctx context.Context, userID, operationID string) *domain.APIError {
+	return apiErrorFrom(s.database.WithTx(ctx, func(tx *db.Tx) error {
+		return ReleaseQuotaTx(ctx, tx, userID, operationID)
+	}))
+}
+
+func ReleaseQuotaTx(ctx context.Context, tx *db.Tx, userID, operationID string) error {
 	if strings.TrimSpace(operationID) == "" {
 		return domain.NewAPIError(http.StatusBadRequest, domain.CodeInvalidArgument, "操作 ID 不能为空", false)
 	}
-	err := s.database.WithTx(ctx, func(tx *db.Tx) error {
-		_, _, reserved, err := s.lockUserQuota(ctx, tx, userID)
-		if err != nil {
-			return err
+	_, _, reserved, err := lockUserQuota(ctx, tx, userID)
+	if err != nil {
+		return err
+	}
+	existing, err := loadReservation(ctx, tx, operationID)
+	if err != nil {
+		return err
+	}
+	if existing == nil || existing.userID != userID {
+		return domain.NewAPIError(http.StatusNotFound, domain.CodeResourceNotFound, "配额预留不存在", false)
+	}
+	switch existing.status {
+	case "released":
+		return nil
+	case "committed":
+		return domain.NewAPIError(http.StatusConflict, domain.CodeVersionConflict, "配额预留已提交，无法释放", false)
+	case "reserved":
+		newReserved := reserved - existing.bytes
+		if newReserved < 0 {
+			newReserved = 0
 		}
-		existing, err := s.loadReservation(ctx, tx, operationID)
-		if err != nil {
-			return err
-		}
-		if existing == nil || existing.userID != userID {
-			return domain.NewAPIError(http.StatusNotFound, domain.CodeResourceNotFound, "配额预留不存在", false)
-		}
-		switch existing.status {
-		case "released":
-			return nil
-		case "committed":
-			return domain.NewAPIError(http.StatusConflict, domain.CodeVersionConflict, "配额预留已提交，无法释放", false)
-		case "reserved":
-			newReserved := reserved - existing.bytes
-			if newReserved < 0 {
-				newReserved = 0
-			}
-			nowStr := formatTime(time.Now())
-			if _, err := tx.Exec(ctx, `
+		nowStr := formatTime(time.Now())
+		if _, err := tx.Exec(ctx, `
 				UPDATE users SET quota_reserved_bytes = ?, updated_at = ? WHERE id = ?
 			`, newReserved, nowStr, userID); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(ctx, `
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
 				UPDATE quota_reservations SET status = 'released', updated_at = ? WHERE operation_id = ? AND user_id = ? AND status = 'reserved'
 			`, nowStr, operationID, userID); err != nil {
-				return err
-			}
-			return nil
-		default:
-			return errors.New("unknown quota reservation status: " + existing.status)
+			return err
 		}
-	})
-	return apiErrorFrom(err)
+		return nil
+	default:
+		return errors.New("unknown quota reservation status: " + existing.status)
+	}
 }
 
 // AdjustUsedQuota atomically increments or decrements quota_used_bytes.
 func (s *Service) AdjustUsedQuota(ctx context.Context, userID string, deltaBytes int64) *domain.APIError {
 	err := s.database.WithTx(ctx, func(tx *db.Tx) error {
-		limit, used, reserved, err := s.lockUserQuota(ctx, tx, userID)
+		limit, used, reserved, err := lockUserQuota(ctx, tx, userID)
 		if err != nil {
 			return err
 		}
