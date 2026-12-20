@@ -4293,6 +4293,76 @@ paths:
                                 transaction_id: { type: string }
         default:
           $ref: '#/components/responses/ErrorResponse'
+  /saved-searches:
+    get:
+      operationId: listSavedSearches
+      tags: [Files]
+      summary: 查看当前账户的常用搜索
+      security: [{ sessionCookie: [] }, { bearerAuth: [] }]
+      responses:
+        '200':
+          description: 最近修改的在前
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        maxItems: 30
+                        items: { $ref: '#/components/schemas/SavedSearch' }
+        default: { $ref: '#/components/responses/ErrorResponse' }
+    post:
+      operationId: createSavedSearch
+      tags: [Files]
+      summary: 保存一组文件搜索条件
+      description: 每个账户最多 30 条。保存条件而非结果。目录和自建分类须属于当前账户。
+      security: [{ sessionCookie: [], csrfToken: [] }, { bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, filters]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 40 }
+                filters: { $ref: '#/components/schemas/SavedSearchFilters' }
+      responses:
+        '201': { $ref: '#/components/responses/SavedSearchResponse' }
+        '409': { $ref: '#/components/responses/ErrorResponse' }
+        default: { $ref: '#/components/responses/ErrorResponse' }
+  /saved-searches/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    patch:
+      operationId: renameSavedSearch
+      tags: [Files]
+      summary: 重命名常用搜索
+      security: [{ sessionCookie: [], csrfToken: [] }, { bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 40 }
+      responses:
+        '200': { $ref: '#/components/responses/SavedSearchResponse' }
+        '409': { $ref: '#/components/responses/ErrorResponse' }
+        default: { $ref: '#/components/responses/ErrorResponse' }
+    delete:
+      operationId: deleteSavedSearch
+      tags: [Files]
+      summary: 删除常用搜索，保留文件
+      security: [{ sessionCookie: [], csrfToken: [] }, { bearerAuth: [] }]
+      responses:
+        '204': { description: 已删除 }
+        default: { $ref: '#/components/responses/ErrorResponse' }
   /categories:
     get:
       operationId: listFileCategories
@@ -4502,8 +4572,20 @@ paths:
           schema: { type: string, default: root }
         - name: scope
           in: query
-          description: folder 仅查直接子项，all 跨目录查询。
-          schema: { type: string, enum: [folder, all], default: folder }
+          description: folder 仅查直接子项，tree 递归查找 parent_id 内的项目（不含该目录本身），all 跨目录查询。
+          schema: { type: string, enum: [folder, tree, all], default: folder }
+        - name: extension
+          in: query
+          description: 按文件名后缀匹配，忽略大小写和可选的前导点。支持 tar.gz 等复合后缀。去点后 1 至 32 个字符。
+          schema: { type: string, example: tar.gz }
+        - name: updated_from
+          in: query
+          description: 修改时间下界，包含此刻。
+          schema: { type: string, format: date-time }
+        - name: updated_before
+          in: query
+          description: 修改时间上界，不含此刻。按自然日查询时传结束日期次日的零点。
+          schema: { type: string, format: date-time }
         - name: q
           in: query
           description: 名称、标签、自定义属性值或策略名称包含的文本。
@@ -7804,6 +7886,35 @@ components:
       in: header
       name: X-CSRF-Token
   schemas:
+    SavedSearchFilters:
+      type: object
+      required: [scope]
+      description: >
+        取自 /browse 的查询参数，值均为字符串。folder 和 tree 需要 parent_id。
+        除范围和目录外至少指定一个筛选条件。tag、starred、category 三选一或均不传。
+        排序、翻页、定位和 with_tags 不保存。
+      properties:
+        scope: { type: string, enum: [all, folder, tree] }
+        parent_id: { type: string }
+        q: { type: string }
+        type: { type: string, enum: [folder, image, office, pdf, code, video, archive] }
+        tag: { type: string }
+        starred: { type: string, const: 'true' }
+        category: { type: string, enum: [images, docs, media] }
+        category_id: { type: string }
+        policy_id: { type: string }
+        size_bucket: { type: string, enum: [small, medium, large] }
+        extension: { type: string }
+        updated_from: { type: string, format: date-time }
+        updated_before: { type: string, format: date-time }
+    SavedSearch:
+      type: object
+      required: [id, name, filters, unavailable]
+      properties:
+        id: { type: string }
+        name: { type: string, minLength: 1, maxLength: 40 }
+        filters: { $ref: '#/components/schemas/SavedSearchFilters' }
+        unavailable: { type: boolean, description: 源目录或分类不可用，仍可重命名或删除。 }
     LoginMapping:
       type: object
       properties:
@@ -9654,6 +9765,16 @@ components:
             retry_after_seconds:
               type: integer
   responses:
+    SavedSearchResponse:
+      description: 当前账户的常用搜索
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Envelope'
+              - type: object
+                properties:
+                  data: { $ref: '#/components/schemas/SavedSearch' }
     CopyAccepted:
       description: 已预留空间并创建任务。通过任务列表或事件流查看进度。
       content:

@@ -79,6 +79,33 @@
 
 复制按源项目调用 `POST /files/{id}/copies`，可带 `If-Match` 和 `target_parent_id`。省略名称时同名副本如 `报告 (副本).pdf`；显式传 `display_name` 遇重名时，同步请求返回 409，后台任务在写入时报告冲突。每次目录复制包含所选目录下的在用子树。
 
+## 在项目目录及子目录中搜索
+
+要找某个项目下在北京时间 2026 年 4 月 2 日修改过的 ZIP 文件，将目录 ID 和日期边界一起传给 `GET /browse`：
+
+```http
+GET /api/v1/browse?scope=tree&parent_id=folder-example&extension=zip&updated_from=2026-04-01T16:00:00Z&updated_before=2026-04-02T16:00:00Z
+```
+
+- `scope=folder` 只查当前一级，`tree` 查指定目录的所有后代，`all` 查整个个人网盘。指定 `tree` 时，目录自身不出现在结果中。
+- `extension` 忽略大小写，支持 `.zip` 和 `tar.gz`。`updated_from` 含起点，`updated_before` 不含终点。按当地自然日查询，取起始日零点和结束日次日零点，再转换为 RFC 3339 时间。可只指定一端。
+- 可叠加 `q`、`type`、`size_bucket`、`policy_id`、自建分类 `category_id` 等条件。改变条件后从第一页重新请求。
+
+## 常用搜索
+
+`POST /saved-searches` 保存搜索条件。例如保存项目中的压缩包搜索：
+
+```json
+{
+  "name": "项目压缩包",
+  "filters": { "scope": "tree", "parent_id": "folder-example", "extension": "zip" }
+}
+```
+
+`filters` 使用 `/browse` 的字符串查询参数。`scope` 必填，`folder` 和 `tree` 还需传 `parent_id`。至少选择一个筛选条件；`starred`、`tag` 和 `category` 最多使用一项。排序、页码、游标和定位参数随当前视图决定。名称长度 1 至 40，每个账户可保存 30 条。同名或已达上限返回 409。
+
+`GET /saved-searches` 返回本人最近修改在前的列表。打开时将 `filters` 作为新的 `/browse` 查询，取最新结果，原时间边界在不同时区保持一致。源目录移入回收站或分类被删除时，`unavailable` 为 true。还原目录后可再次使用。`PATCH /saved-searches/{id}` 传 `{"name":"新名称"}` 重命名；`DELETE /saved-searches/{id}` 只删除保存的条件。
+
 ## 分类与个人偏好
 
 - `GET /categories` 返回分类 ID、名称和可见项目数量。`POST /categories`、`PATCH /categories/{id}` 使用 `{name}`；`DELETE /categories/{id}` 只删除分类及其关联。
