@@ -760,7 +760,7 @@ func (s *Service) handleCompleteUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.recordAudit(r.Context(), r, p, "file.upload", "node", resultNodeID, map[string]any{
-		"upload_id": u.ID, "size_bytes": meta.SizeBytes, "policy_id": u.PolicyID, "display_name": finalDisplayName, "version": finalVersion,
+		"upload_id": u.ID, "size_bytes": meta.SizeBytes, "policy_id": u.PolicyID, "display_name": finalDisplayName, "version": finalVersion, "parent_id": node.ParentID,
 	})
 	httpwrap.WriteJSON(w, r, http.StatusCreated, node)
 }

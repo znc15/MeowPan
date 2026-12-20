@@ -490,7 +490,7 @@ func InsertAudit(ctx context.Context, q interface {
 	if len(events) == 0 {
 		return nil
 	}
-	args := make([]any, 0, 15*len(events))
+	args := make([]any, 0, 16*len(events))
 	for _, ev := range events {
 		if ev.ID == "" {
 			ev.ID = "aud-" + uuid.NewString()
@@ -506,10 +506,10 @@ func InsertAudit(ctx context.Context, q interface {
 		}
 		sanitized := RedactDetails(ev.Details)
 		detailsBytes, _ := json.Marshal(sanitized)
-		args = append(args, ev.ID, ev.OccurredAt, ev.Level, ev.Service, ev.StorageBackend, ev.Action, ev.ActorID, ev.ActorRole, ev.TargetType, ev.TargetID, ev.RequestID, ev.TraceID, ev.ErrorCode, ev.DurationMs, string(detailsBytes))
+		args = append(args, ev.ID, ev.OccurredAt, ev.Level, ev.Service, ev.StorageBackend, ev.Action, ev.ActorID, ev.ActorRole, ev.TargetType, ev.TargetID, ev.RequestID, ev.TraceID, ev.ErrorCode, ev.DurationMs, string(detailsBytes), ev.FileOperationID)
 	}
-	values := strings.TrimSuffix(strings.Repeat("(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?),", len(events)), ",")
-	_, err := q.Exec(ctx, `INSERT INTO audit_logs (id, occurred_at, level, service, storage_backend, action, actor_id, actor_role, target_type, target_id, request_id, trace_id, error_code, duration_ms, details_json)
+	values := strings.TrimSuffix(strings.Repeat("(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULLIF(?,'')),", len(events)), ",")
+	_, err := q.Exec(ctx, `INSERT INTO audit_logs (id, occurred_at, level, service, storage_backend, action, actor_id, actor_role, target_type, target_id, request_id, trace_id, error_code, duration_ms, details_json, file_operation_id)
   VALUES `+values, args...)
 	return err
 }

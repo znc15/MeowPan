@@ -799,35 +799,63 @@ func (s *Service) handlePatchFile(w http.ResponseWriter, r *http.Request) {
 		}
 		return 0
 	}
-	res, err := s.database.Exec(r.Context(), `
-		UPDATE nodes SET parent_id = ?, display_name = ?, normalized_name = ?, version = version + 1, etag = ?,
-			tags_json = ?, custom_meta_json = ?, starred = ?, locked = ?, folder_color = ?, folder_emoji = ?, updated_at = ?
-		WHERE id = ? AND owner_id = ? AND version = ? AND deleted_at IS NULL
-	`, parentID, displayName, normName, etag, string(tagsJSON), string(metaJSON),
-		b2i(starred), b2i(locked), folderColor, folderEmoji, now, node.ID, p.UserID, node.Version)
-	if err != nil {
-		httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "更新文件失败", true))
-		return
-	}
-	if affected, _ := res.RowsAffected(); affected == 0 {
-		httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusPreconditionFailed, domain.CodeVersionConflict, "文件版本已变化，请刷新后重试", false))
-		return
-	}
-	updated, _, apiErr := s.loadOwnedNode(r.Context(), p.UserID, node.ID, false)
-	if apiErr != nil {
-		httpwrap.WriteError(w, r, apiErr)
-		return
-	}
+	ctx := r.Context()
 	action := "file.update"
 	if parentID != node.ParentID {
 		action = "file.move"
 	} else if displayName != node.DisplayName {
 		action = "file.rename"
 	}
-	s.recordAudit(r.Context(), r, p, action, "node", node.ID, map[string]any{
-		"parent_id": parentID, "display_name": displayName, "version": newVersion,
+	details := map[string]any{"parent_id": parentID, "display_name": displayName, "version": newVersion}
+	operationID := ""
+	metadata := req.Tags != nil || req.Locked != nil || req.CustomMeta != nil || req.FolderColor != nil || req.FolderEmoji != nil
+	starOnly := action == "file.update" && starred != node.Starred
+	relocated := action != "file.update" && starred == node.Starred
+	if !metadata && (starOnly || relocated) {
+		operationID = newID("op")
+		details = operationDetails(node.DisplayName, node.ParentID, node.Starred, displayName, parentID, starred, newVersion, 1)
+	}
+	err := s.database.WithTx(ctx, func(tx *db.Tx) error {
+		res, err := tx.Exec(ctx, `
+		UPDATE nodes SET parent_id = ?, display_name = ?, normalized_name = ?, version = version + 1, etag = ?,
+			tags_json = ?, custom_meta_json = ?, starred = ?, locked = ?, folder_color = ?, folder_emoji = ?, updated_at = ?
+		WHERE id = ? AND owner_id = ? AND version = ? AND deleted_at IS NULL
+	`, parentID, displayName, normName, etag, string(tagsJSON), string(metaJSON),
+			b2i(starred), b2i(locked), folderColor, folderEmoji, now, node.ID, p.UserID, node.Version)
+		if err != nil {
+			if uniqueViolation(err) {
+				return errConflict("同一目录下已存在同名项目")
+			}
+			return err
+		}
+		if affected, err := res.RowsAffected(); err != nil {
+			return err
+		} else if affected == 0 {
+			return versionConflict()
+		}
+		return db.InsertAudit(ctx, tx, domain.AuditEventDTO{
+			ActorID: p.UserID, ActorRole: p.Role, TargetType: "node", TargetID: node.ID, Action: action,
+			RequestID: httpwrap.RequestID(ctx), TraceID: httpwrap.TraceID(ctx), Details: details,
+			FileOperationID: operationID, OccurredAt: now,
+		})
 	})
-	httpwrap.WriteJSON(w, r, http.StatusOK, updated)
+	if err != nil {
+		if ae, ok := err.(*domain.APIError); ok {
+			httpwrap.WriteError(w, r, ae)
+		} else {
+			httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "更新文件失败", true))
+		}
+		return
+	}
+	updated, _, apiErr := s.loadOwnedNode(ctx, p.UserID, node.ID, false)
+	if apiErr != nil {
+		httpwrap.WriteError(w, r, apiErr)
+		return
+	}
+	httpwrap.WriteJSON(w, r, http.StatusOK, struct {
+		*domain.NodeDTO
+		OperationID string `json:"operation_id,omitempty"`
+	}{updated, operationID})
 }
 
 func (s *Service) handleDeleteFile(w http.ResponseWriter, r *http.Request) {
@@ -884,7 +912,7 @@ func (s *Service) handleDeleteFile(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, asAPIError(err, 500, domain.CodeInternalError, "移入回收站失败"))
 		return
 	}
-	s.recordAudit(r.Context(), r, p, "file.trash", "node", id, map[string]any{"subtree_count": len(ids), "purge_at": purgeAt, "original_parent_id": node.ParentID})
+	s.recordAudit(r.Context(), r, p, "file.trash", "node", id, map[string]any{"subtree_count": len(ids), "purge_at": purgeAt, "original_parent_id": node.ParentID, "display_name": node.DisplayName, "deleted_at": now})
 	httpwrap.WriteNoContent(w, r)
 }
 
@@ -983,7 +1011,7 @@ func (s *Service) handleCopyFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.recordAudit(ctx, r, p, "file.copy", "node", copiedID, map[string]any{
-		"source_node_id": id, "target_parent_id": targetParent, "size_bytes": total,
+		"source_node_id": id, "target_parent_id": targetParent, "size_bytes": total, "display_name": copied.DisplayName,
 	})
 	httpwrap.WriteJSON(w, r, http.StatusCreated, copied)
 }

@@ -184,8 +184,8 @@ func (s *Service) syncTrash(r *http.Request) (any, error) {
 		if e != nil {
 			return e
 		}
-		var parent string
-		if e = tx.QueryRow(ctx, "SELECT parent_id FROM nodes WHERE id=? AND owner_id=?", id, uid).Scan(&parent); e != nil {
+		var parent, name string
+		if e = tx.QueryRow(ctx, "SELECT parent_id, display_name FROM nodes WHERE id=? AND owner_id=?", id, uid).Scan(&parent, &name); e != nil {
 			return e
 		}
 		if ae := CheckDAVLock(ctx, tx, uid, parent, false); ae != nil {
@@ -201,7 +201,7 @@ func (s *Service) syncTrash(r *http.Request) (any, error) {
 			return e
 		}
 		return db.InsertAudit(ctx, tx, domain.AuditEventDTO{ActorID: uid, ActorRole: p.Role, Action: "file.trash", TargetType: "node", TargetID: id,
-			Details: map[string]any{"source": "sync", "subtree_count": len(ids), "purge_at": purge}})
+			Details: map[string]any{"source": "sync", "subtree_count": len(ids), "purge_at": purge, "display_name": name, "original_parent_id": parent, "deleted_at": stamp}})
 	})
 	return nil, err
 }

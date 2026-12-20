@@ -237,7 +237,8 @@ func (s *Service) StoreStream(ctx context.Context, in StreamWrite, body io.Reade
 				return err
 			}
 		}
-		return db.InsertAudit(ctx, tx, domain.AuditEventDTO{ActorID: uid, Action: "file." + in.Source, TargetType: "node", TargetID: id})
+		return db.InsertAudit(ctx, tx, domain.AuditEventDTO{ActorID: uid, Action: "file." + in.Source, TargetType: "node", TargetID: id,
+			Details: map[string]any{"display_name": name, "parent_id": parent, "version": version}})
 	})
 	committed = e == nil
 	return id, e

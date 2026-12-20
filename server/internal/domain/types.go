@@ -246,19 +246,20 @@ type CloudConnectionDTO struct {
 
 // AuditEventDTO represents a redacted audit/monitoring log entry.
 type AuditEventDTO struct {
-	ID             string         `json:"id"`
-	OccurredAt     string         `json:"occurred_at"`
-	Level          string         `json:"level"`
-	Service        string         `json:"service"`
-	StorageBackend string         `json:"storage_backend,omitempty"`
-	Action         string         `json:"action"`
-	ActorID        string         `json:"actor_id"`
-	ActorRole      string         `json:"actor_role"`
-	TargetType     string         `json:"target_type,omitempty"`
-	TargetID       string         `json:"target_id,omitempty"`
-	RequestID      string         `json:"request_id"`
-	TraceID        string         `json:"trace_id,omitempty"`
-	ErrorCode      string         `json:"error_code,omitempty"`
-	DurationMs     int64          `json:"duration_ms"`
-	Details        map[string]any `json:"details,omitempty"`
+	FileOperationID string         `json:"-"`
+	ID              string         `json:"id"`
+	OccurredAt      string         `json:"occurred_at"`
+	Level           string         `json:"level"`
+	Service         string         `json:"service"`
+	StorageBackend  string         `json:"storage_backend,omitempty"`
+	Action          string         `json:"action"`
+	ActorID         string         `json:"actor_id"`
+	ActorRole       string         `json:"actor_role"`
+	TargetType      string         `json:"target_type,omitempty"`
+	TargetID        string         `json:"target_id,omitempty"`
+	RequestID       string         `json:"request_id"`
+	TraceID         string         `json:"trace_id,omitempty"`
+	ErrorCode       string         `json:"error_code,omitempty"`
+	DurationMs      int64          `json:"duration_ms"`
+	Details         map[string]any `json:"details,omitempty"`
 }

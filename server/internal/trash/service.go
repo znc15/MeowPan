@@ -420,6 +420,7 @@ func (s *Service) handleRestoreTrash(w http.ResponseWriter, r *http.Request) {
 		TargetParentID string `json:"target_parent_id"`
 		AutoRename     bool   `json:"auto_rename"`
 		FallbackRoot   bool   `json:"fallback_root"`
+		IfDeletedAt    string `json:"if_deleted_at"`
 	}
 	if apiErr := decodeOptionalJSON(r, &req); apiErr != nil {
 		httpwrap.WriteError(w, r, apiErr)
@@ -510,11 +511,15 @@ func (s *Service) handleRestoreTrash(w http.ResponseWriter, r *http.Request) {
 			UPDATE nodes SET parent_id = ?, display_name = ?, normalized_name = ?, version = ?, etag = ?,
 				deleted_at = NULL, purge_at = NULL, original_parent_id = '', deleted_root_id = '', updated_at = ?
 			WHERE id = ? AND owner_id = ? AND deleted_at IS NOT NULL
-		`, targetParent, displayName, normName, newVersion, etagSum, now, id, p.UserID)
+			AND (? = '' OR (deleted_at = ? AND deleted_root_id = ?))
+		`, targetParent, displayName, normName, newVersion, etagSum, now, id, p.UserID, req.IfDeletedAt, req.IfDeletedAt, id)
 		if err != nil {
 			return err
 		}
 		if changed, _ := res.RowsAffected(); changed == 0 {
+			if req.IfDeletedAt != "" {
+				return domain.NewAPIError(http.StatusPreconditionFailed, domain.CodeVersionConflict, "回收站记录已变化，请刷新后重试", false)
+			}
 			return errNotFound()
 		}
 		var descIDs []string
@@ -552,7 +557,7 @@ func (s *Service) handleRestoreTrash(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.recordAudit(r, p, "trash.restore", id, map[string]any{
-		"target_parent_id": targetParent, "subtree_count": len(ids), "auto_renamed": displayName != node.DisplayName,
+		"target_parent_id": targetParent, "subtree_count": len(ids), "auto_renamed": displayName != node.DisplayName, "display_name": displayName,
 	})
 	httpwrap.WriteJSON(w, r, http.StatusOK, restored)
 }

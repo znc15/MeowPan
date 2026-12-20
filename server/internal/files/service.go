@@ -53,6 +53,8 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/files", auth(http.HandlerFunc(s.handleListFiles)))
 	mux.Handle("POST /api/v1/folders", auth(csrf(http.HandlerFunc(s.handleCreateFolder))))
 	mux.Handle("POST /api/v1/files/markdown", auth(csrf(http.HandlerFunc(s.handleCreateMarkdown))))
+	mux.Handle("GET /api/v1/file-operations", auth(http.HandlerFunc(s.listFileOperations)))
+	mux.Handle("POST /api/v1/file-operations/{id}/undo", auth(csrf(httpwrap.Endpoint(200, s.undoFileOperation))))
 	mux.Handle("POST /api/v1/files/batch", auth(csrf(httpwrap.Endpoint(200, s.batchFiles))))
 	mux.Handle("GET /api/v1/files/{id}", auth(http.HandlerFunc(s.handleGetFile)))
 	mux.Handle("PATCH /api/v1/files/{id}", auth(csrf(http.HandlerFunc(s.handlePatchFile))))

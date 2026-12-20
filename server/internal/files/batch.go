@@ -28,8 +28,9 @@ type fileBatchInput struct {
 }
 
 type fileBatchResult struct {
-	Applied bool            `json:"applied"`
-	Items   []fileBatchItem `json:"items"`
+	OperationID string          `json:"operation_id,omitempty"`
+	Applied     bool            `json:"applied"`
+	Items       []fileBatchItem `json:"items"`
 }
 
 type fileBatchItem struct {
@@ -121,7 +122,16 @@ func (s *Service) batchFiles(r *http.Request) (any, error) {
 				}
 			}
 		}
-		if err := b.apply(r, tx, nodes, result.Items); err != nil {
+		count := 0
+		for _, item := range result.Items {
+			if item.Changed {
+				count++
+			}
+		}
+		if count > 0 {
+			result.OperationID = newID("op")
+		}
+		if err := b.apply(r, tx, nodes, result, count); err != nil {
 			return err
 		}
 		result.Applied = true
@@ -131,7 +141,8 @@ func (s *Service) batchFiles(r *http.Request) (any, error) {
 }
 
 // Keep database round trips independent of the selection size on the common path.
-func (b fileBatch) apply(r *http.Request, tx *db.Tx, nodes map[string]batchNode, items []fileBatchItem) error {
+func (b fileBatch) apply(r *http.Request, tx *db.Tx, nodes map[string]batchNode, result fileBatchResult, count int) error {
+	items := result.Items
 	ctx := r.Context()
 	p := domain.PrincipalFromContext(ctx)
 	now := nowString()
@@ -152,13 +163,16 @@ func (b fileBatch) apply(r *http.Request, tx *db.Tx, nodes map[string]batchNode,
 			n.parent, n.name = b.Target, item.Name
 		}
 		args = append(args, n.id, n.version, computeETag(n.id, n.version+1, now, n.name))
-		details := map[string]any{"parent_id": n.parent, "display_name": n.name, "version": n.version + 1}
+		starred := n.starred != 0
 		if b.Operation == "star" {
-			details["starred"] = *b.Starred
+			starred = *b.Starred
 		} else {
 			args = append(args, n.parent, n.name)
 		}
+		old := nodes[item.ID]
+		details := operationDetails(old.name, old.parent, old.starred != 0, n.name, n.parent, starred, n.version+1, count)
 		events = append(events, domain.AuditEventDTO{
+			FileOperationID: result.OperationID, OccurredAt: now,
 			ActorID: p.UserID, ActorRole: p.Role, TargetType: "node", TargetID: n.id, Action: action,
 			RequestID: httpwrap.RequestID(ctx), TraceID: httpwrap.TraceID(ctx), Details: details,
 		})
