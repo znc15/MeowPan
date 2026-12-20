@@ -932,7 +932,26 @@ func (s *Service) handleCopyFile(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	copiedID, total, err := s.copyNodes(ctx, p.UserID, source, targetParent, strings.TrimSpace(req.DisplayName), ifMatch)
+	plan, err := s.ownCopyPlan(ctx, p.UserID, source, targetParent, strings.TrimSpace(req.DisplayName))
+	var b copyBatch
+	if err == nil {
+		jobID, e := s.queueCopy(r, plan)
+		if e != nil {
+			httpwrap.WriteError(w, r, asAPIError(e, 500, domain.CodeInternalError, "提交复制任务失败"))
+			return
+		}
+		if jobID != "" {
+			httpwrap.WriteJSON(w, r, 202, map[string]string{"job_id": jobID})
+			return
+		}
+		b, err = s.planBatch(ctx, p.UserID, plan, false, nil)
+		if err == nil {
+			if ifMatch {
+				b.match = source
+			}
+			err = s.publishCopy(ctx, p.UserID, b)
+		}
+	}
 	if err != nil {
 		ae := asAPIError(err, 500, domain.CodeInternalError, "复制失败")
 		if r.Method == "COPY" && ae.Code == domain.CodeNameConflict {
@@ -942,6 +961,7 @@ func (s *Service) handleCopyFile(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, ae)
 		return
 	}
+	copiedID, total := b.tree[0].id, b.total
 	copied, _, apiErr := s.loadOwnedNode(ctx, p.UserID, copiedID, false)
 	if apiErr != nil {
 		httpwrap.WriteError(w, r, apiErr)
@@ -1036,10 +1056,9 @@ type copyNodeRow struct {
 	object                                domain.ObjectMeta
 }
 
-// Read the source tree and object metadata together. Parents come first so each
-// child can be assigned its new parent while scanning, before any storage I/O.
-func (s *Service) copyTree(ctx context.Context, uid, id, parent, name string) ([]*copyNodeRow, int64, error) {
-	rows, err := s.database.Query(ctx, `
+// A stable parent-first order lets a resumed task match checkpoints by position.
+func (s *Service) copyTree(ctx context.Context, q db.Reader, uid, id string) ([]SharedEntry, error) {
+	query := `
 		WITH RECURSIVE sub(id, depth) AS (
 			SELECT id, 0 FROM nodes WHERE id = ? AND owner_id = ? AND deleted_at IS NULL
 			UNION ALL
@@ -1047,54 +1066,41 @@ func (s *Service) copyTree(ctx context.Context, uid, id, parent, name string) ([
 			WHERE n.owner_id = ? AND n.deleted_at IS NULL
 		)
 		SELECT n.id, n.parent_id, n.display_name, n.kind, n.file_type, n.media_kind,
-			n.policy_id, n.folder_color, n.folder_emoji, COALESCE(o.policy_id, ''), COALESCE(o.storage_key, ''),
+			n.version,n.policy_id, n.folder_color, n.folder_emoji, COALESCE(o.policy_id, ''), COALESCE(o.storage_key, ''),
 			COALESCE(o.mime_type, ''), COALESCE(NULLIF(o.size_bytes, 0), n.size_bytes), COALESCE(o.sha256, ''), COALESCE(o.etag, '')
 		FROM sub JOIN nodes n ON n.id = sub.id LEFT JOIN objects o ON o.id = n.object_id
-		ORDER BY sub.depth
-	`, id, uid, uid)
+		ORDER BY sub.depth,n.id`
+	if _, ok := q.(*db.Tx); ok && s.database.Dialect == db.DialectPostgres {
+		query += " FOR SHARE OF n"
+	}
+	rows, err := q.Query(ctx, query, id, uid, uid)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	defer rows.Close()
-	var total int64
-	var tree []*copyNodeRow
-	folders := make(map[string]string)
+	var entries []SharedEntry
 	for rows.Next() {
-		var oldID, oldParent, display string
-		n := &copyNodeRow{id: newID("node")}
-		if err := rows.Scan(&oldID, &oldParent, &display, &n.kind, &n.fileType, &n.mediaKind,
-			&n.nodePolicy, &n.color, &n.emoji, &n.policy, &n.sourceKey, &n.mime,
-			&n.object.SizeBytes, &n.object.SHA256, &n.object.ETag); err != nil {
-			return nil, 0, err
+		var n SharedEntry
+		if err := rows.Scan(&n.ID, &n.ParentID, &n.Name, &n.Kind, &n.FileType, &n.MediaKind,
+			&n.Version, &n.NodePolicy, &n.Color, &n.Emoji, &n.Policy, &n.Object.StorageKey, &n.Mime,
+			&n.Object.SizeBytes, &n.Object.SHA256, &n.Object.ETag); err != nil {
+			return nil, err
 		}
-		if oldID == id {
-			n.parent, display = parent, name
-		} else {
-			n.parent = folders[oldParent]
+		if n.Kind == "folder" || n.FileType == "folder" {
+			n.Kind, n.FileType, n.MediaKind = "folder", "folder", ""
+			n.Object, n.Mime = domain.ObjectMeta{}, ""
+		} else if n.Object.StorageKey == "" {
+			return nil, errStorageUnavailable("源文件存储对象不可用")
 		}
-		n.name, n.normalized = normalizeName(display)
-		if n.kind == "folder" || n.fileType == "folder" {
-			n.kind, n.fileType, n.mediaKind = "folder", "folder", ""
-			n.object, n.mime = domain.ObjectMeta{}, ""
-			folders[oldID] = n.id
-		} else {
-			if n.sourceKey == "" {
-				return nil, 0, errStorageUnavailable("源文件存储对象不可用")
-			}
-			n.fileType = normalizeFileType(n.fileType)
-			n.sourcePolicy = n.policy
-			n.color, n.emoji = "", ""
-			total += n.object.SizeBytes
-		}
-		tree = append(tree, n)
+		entries = append(entries, n)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, 0, err
+		return nil, err
 	}
-	if len(tree) == 0 {
-		return nil, 0, errNotFound()
+	if len(entries) == 0 {
+		return nil, errNotFound()
 	}
-	return tree, total, nil
+	return entries, nil
 }
 
 func (n *copyNodeRow) insert(ctx context.Context, tx *db.Tx, uid, now, autoBase string) error {
@@ -1175,29 +1181,28 @@ func (s *Service) checkCopyPolicies(ctx context.Context, tx *db.Tx, uid string, 
 	return nil
 }
 
-func (s *Service) copyNodes(ctx context.Context, uid string, source *domain.NodeDTO, parent, requested string, ifMatch bool) (string, int64, error) {
+func (s *Service) ownCopyPlan(ctx context.Context, uid string, source *domain.NodeDTO, parent, requested string) (copyPlan, error) {
+	var plan copyPlan
 	name, err := s.copyRootName(ctx, uid, parent, source, requested)
 	if err != nil {
-		return "", 0, err
+		return plan, err
 	}
-	tree, total, err := s.copyTree(ctx, uid, source.ID, parent, name)
+	entries, err := s.copyTree(ctx, s.database, uid, source.ID)
 	if err != nil {
-		return "", 0, err
+		return plan, err
 	}
-	b := copyBatch{tree: tree, total: total}
+	if entries[0].Version != source.Version {
+		return plan, versionConflict()
+	}
+	plan = copyPlan{Parent: parent, Name: name, Source: entries}
 	if requested == "" {
-		b.autoBase, _ = normalizeName(source.DisplayName)
+		plan.AutoBase, _ = normalizeName(source.DisplayName)
 	}
-	if ifMatch {
-		b.match = source
-	}
-	if err := s.publishCopy(ctx, uid, b); err != nil {
-		return "", 0, err
-	}
-	return tree[0].id, total, nil
+	return plan, nil
 }
 
 type copyBatch struct {
+	job      *copyWork
 	tree     []*copyNodeRow
 	total    int64
 	autoBase string
@@ -1264,8 +1269,10 @@ func (n *copyNodeRow) transfer(ctx context.Context, src, dst domain.StorageDrive
 func (s *Service) publishCopy(ctx context.Context, uid string, b copyBatch) error {
 	root := b.tree[0]
 	op := newID("copy")
-	reserve := b.total > 0 || b.shared
-	if reserve {
+	reserve := b.total > 0 || b.shared || b.job != nil
+	if b.job != nil {
+		op = b.job.op
+	} else if reserve {
 		if ae := s.authSvc.ReserveQuota(ctx, uid, op, b.total); ae != nil {
 			return ae
 		}
@@ -1289,7 +1296,7 @@ func (s *Service) publishCopy(ctx context.Context, uid string, b copyBatch) erro
 	staged := make(map[string][]*copyNodeRow)
 	committed := false
 	defer func() {
-		if committed {
+		if committed || b.job != nil {
 			return
 		}
 		cleanup := context.WithoutCancel(ctx)
@@ -1303,12 +1310,19 @@ func (s *Service) publishCopy(ctx context.Context, uid string, b copyBatch) erro
 		}
 	}()
 
-	for _, n := range b.tree {
+	for pos, n := range b.tree {
 		if n.kind == "folder" {
 			continue
 		}
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if b.job != nil {
+			if saved, ok := b.job.done[pos]; ok {
+				n.object = saved.object
+				staged[n.policy] = append(staged[n.policy], n)
+				continue
+			}
 		}
 		src, err := driverFor(n.sourcePolicy)
 		if err != nil {
@@ -1319,9 +1333,20 @@ func (s *Service) publishCopy(ctx context.Context, uid string, b copyBatch) erro
 			return err
 		}
 		// A failed or canceled copy may already have written the destination.
-		n.object.StorageKey = "c/" + uid + "/" + n.id
 		staged[n.policy] = append(staged[n.policy], n)
-		if err := n.transfer(ctx, src, dst); err != nil {
+		if b.job != nil {
+			n.object.StorageKey = "copy-jobs/" + uid + "/" + n.id
+			err = b.job.write(ctx, pos, n, src, dst)
+		} else {
+			n.object.StorageKey = "c/" + uid + "/" + n.id
+			err = n.transfer(ctx, src, dst)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if b.job != nil {
+		if err := b.job.report(ctx, "publish"); err != nil {
 			return err
 		}
 	}
@@ -1375,9 +1400,12 @@ func (s *Service) publishCopy(ctx context.Context, uid string, b copyBatch) erro
 			if err != nil {
 				return err
 			}
-			if b.shared && !quotaHandled {
+			if (b.shared || b.job != nil) && !quotaHandled {
 				return errQuota("配额预留失效")
 			}
+		}
+		if b.job != nil {
+			return b.job.finish(ctx, tx, root)
 		}
 		if b.finish != nil {
 			return b.finish(tx, root.id)

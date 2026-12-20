@@ -368,6 +368,15 @@ func (d *LocalDriver) AbortMultipart(ctx context.Context, storageKey, driverUplo
 	return nil
 }
 
+// Each background write has a unique object key recorded before I/O. Its
+// temporary file must also be addressable after a hard worker shutdown.
+func objectTemp(key, target, pattern string) (*os.File, error) {
+	if strings.HasPrefix(key, "copy-jobs/") {
+		return os.OpenFile(target+".part", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	}
+	return os.CreateTemp(filepath.Dir(target), pattern)
+}
+
 func (d *LocalDriver) PutObject(ctx context.Context, storageKey, mimeType string, r io.Reader, size int64) (*domain.ObjectMeta, error) {
 	cleanKey, finalPath, err := d.safeObjectPath(storageKey)
 	if err != nil {
@@ -379,7 +388,7 @@ func (d *LocalDriver) PutObject(ctx context.Context, storageKey, mimeType string
 	if err := os.MkdirAll(filepath.Dir(finalPath), 0o755); err != nil {
 		return nil, fmt.Errorf("create object directory: %w", err)
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(finalPath), ".put-*.tmp")
+	tmp, err := objectTemp(cleanKey, finalPath, ".put-*.tmp")
 	if err != nil {
 		return nil, fmt.Errorf("create object temp file: %w", err)
 	}
@@ -490,7 +499,7 @@ func (d *LocalDriver) CopyObject(ctx context.Context, srcKey, dstKey string) (*d
 	if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
 		return nil, fmt.Errorf("create object directory: %w", err)
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(dstPath), ".copy-*.tmp")
+	tmp, err := objectTemp(cleanDst, dstPath, ".copy-*.tmp")
 	if err != nil {
 		return nil, fmt.Errorf("create copy temp file: %w", err)
 	}
@@ -528,12 +537,17 @@ func (d *LocalDriver) CopyObject(ctx context.Context, srcKey, dstKey string) (*d
 }
 
 func (d *LocalDriver) DeleteObject(ctx context.Context, storageKey string) error {
-	_, fullPath, err := d.safeObjectPath(storageKey)
+	key, fullPath, err := d.safeObjectPath(storageKey)
 	if err != nil {
 		return err
 	}
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	if strings.HasPrefix(key, "copy-jobs/") {
+		if err := os.Remove(fullPath + ".part"); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 	}

@@ -25,11 +25,12 @@ import (
 
 // Service implements file, folder and upload endpoints.
 type Service struct {
-	database   *db.DB
-	cfg        *config.Config
-	authSvc    domain.AuthService
-	storageReg domain.StorageRegistry
-	jobs       domain.JobEnqueuer
+	database    *db.DB
+	cfg         *config.Config
+	authSvc     domain.AuthService
+	storageReg  domain.StorageRegistry
+	jobs        domain.JobEnqueuer
+	shareReader func(context.Context, db.Reader, ShareGrant) ([]SharedEntry, error)
 }
 
 func NewService(database *db.DB, cfg *config.Config, authSvc domain.AuthService, storageReg domain.StorageRegistry, jobs domain.JobEnqueuer) *Service {
