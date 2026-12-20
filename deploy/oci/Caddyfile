@@ -1,16 +1,28 @@
 # Caddy 2 reverse proxy for Oracle Cloud US-West (Auto Let's Encrypt HTTPS + HTTP/3 QUIC)
+# Matches docker-compose.oci.yml: Caddy uses fixed IP ${MEOWPAN_CADDY_PROXY_IP:-172.30.0.10} on meowpan_net
+# and meowpan sets MEOWPAN_TRUSTED_PROXY to that exact single IP (parsed by netip.ParseAddr in server/internal/httpwrap).
+# If Caddy sits behind a trusted CDN or load balancer, add a global `servers { trusted_proxies static <CIDR...> }`
+# block and change `{remote_host}` below to `{client_ip}` so X-Real-IP still overwrites client headers safely.
 {$MEOWPAN_DOMAIN} {
-    encode zstd gzip
+    # Exclude streaming single-file downloads/previews, WebDAV, direct links, sync, WOPI, SSE, and Range requests
+    # from compression so strong ETags, Accept-Ranges, Content-Length, and 206 byte ranges stay intact.
+    @compressible {
+        header !Range
+        not path_regexp meowpan_no_encode ^(/d/|/dav/|/api/v1/(jobs/stream$|desktop/windows$|files/archive$|sync/files/[^/]+$|share-submissions/[^/]+$|files/[^/]+/(download|preview|versions/[^/]+/download)$|public/shares/[^/]+/(download|preview|archive)$|wopi/files/[^/]+/contents$|drive/connections/[^/]+/files/[^/]+/download$))
+    }
+    encode @compressible zstd gzip
 
     header {
         Strict-Transport-Security "max-age=31536000; includeSubDomains"
-        X-Content-Type-Options "nosniff"
-        Referrer-Policy "strict-origin-when-cross-origin"
+        ?X-Content-Type-Options "nosniff"
+        ?Referrer-Policy "strict-origin-when-cross-origin"
         -Server
     }
 
-    # Streaming uploads & downloads (disable buffering so resumable chunks & Range stream smoothly)
+    # Streaming uploads & downloads (disable buffering so resumable chunks, SSE, and Range stream smoothly).
+    # Unconditionally overwrite X-Real-IP with {remote_host} (client IP without port) for server/internal/httpwrap.
     reverse_proxy meowpan:8080 {
+        header_up X-Real-IP {remote_host}
         flush_interval -1
         transport http {
             read_timeout 10m

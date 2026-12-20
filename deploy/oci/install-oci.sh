@@ -63,13 +63,17 @@ MEOWPAN_BASE_URL=https://${DOMAIN}
 MEOWPAN_ALLOWED_ORIGINS=https://${DOMAIN}
 MEOWPAN_ADDR=127.0.0.1:8080
 MEOWPAN_ROLE=all
+MEOWPAN_TRUSTED_PROXY=127.0.0.1
 MEOWPAN_WEB_MODE=embedded
 MEOWPAN_COOKIE_SECURE=true
 MEOWPAN_COOKIE_SAMESITE=lax
 MEOWPAN_DATA_DIR=/var/lib/meowpan
 MEOWPAN_MASTER_KEY=${MASTER_KEY}
 MEOWPAN_FEATURE_REGISTRATION=true
+MEOWPAN_FEATURE_DOWNLOAD=true
 MEOWPAN_FEATURE_DRIVE=true
+MEOWPAN_FEATURE_OFFLINE=false
+MEOWPAN_FEATURE_BILLING=false
 EOF
   chmod 0600 /etc/meowpan/meowpan.env
   chown meowpan:meowpan /etc/meowpan/meowpan.env
@@ -93,24 +97,41 @@ if ! command -v caddy >/dev/null 2>&1; then
 fi
 
 if command -v caddy >/dev/null 2>&1; then
-  cat >/etc/caddy/Caddyfile <<EOF
-${DOMAIN} {
-    encode zstd gzip
+  if [[ -f /etc/caddy/Caddyfile ]]; then
+    cp -a /etc/caddy/Caddyfile "/etc/caddy/Caddyfile.bak.$(date -u +%Y%m%dT%H%M%SZ)"
+  fi
+  {
+    printf '%s {\n' "${DOMAIN}"
+    cat <<'EOF'
+    # Exclude streaming single-file downloads/previews, WebDAV, direct links, sync, WOPI, SSE, and Range requests
+    # from compression so strong ETags, Accept-Ranges, Content-Length, and 206 byte ranges stay intact.
+    @compressible {
+        header !Range
+        not path_regexp meowpan_no_encode ^(/d/|/dav/|/api/v1/(jobs/stream$|desktop/windows$|files/archive$|sync/files/[^/]+$|share-submissions/[^/]+$|files/[^/]+/(download|preview|versions/[^/]+/download)$|public/shares/[^/]+/(download|preview|archive)$|wopi/files/[^/]+/contents$|drive/connections/[^/]+/files/[^/]+/download$))
+    }
+    encode @compressible zstd gzip
+
     header {
         Strict-Transport-Security "max-age=31536000; includeSubDomains"
-        X-Content-Type-Options "nosniff"
-        Referrer-Policy "strict-origin-when-cross-origin"
+        ?X-Content-Type-Options "nosniff"
+        ?Referrer-Policy "strict-origin-when-cross-origin"
         -Server
     }
+
+    # Unconditionally overwrite X-Real-IP with {remote_host} (client IP without port) for MEOWPAN_TRUSTED_PROXY=127.0.0.1.
     reverse_proxy 127.0.0.1:8080 {
+        header_up X-Real-IP {remote_host}
         flush_interval -1
         transport http {
             read_timeout 10m
             write_timeout 10m
+            dial_timeout 10s
         }
     }
 }
 EOF
+  } >/etc/caddy/Caddyfile
+  caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
   systemctl enable --now caddy
   systemctl reload caddy
 fi
