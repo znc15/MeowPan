@@ -844,6 +844,49 @@ export function query(params: AdminQuery = {}) {
     if (v !== '' && v !== undefined) qs.set(k, String(v));
   return qs.size ? '?' + qs : '';
 }
+
+type CopyBackground = 'auto' | 1;
+type CopyRequest = { target_parent_id?: string; display_name?: string };
+type SaveShareRequest = {
+  node_id: string;
+  version: number;
+  auth_version: number;
+  parent_id: string;
+};
+export type CopyResult = NodeDTO | { job_id: string };
+
+function copyFile(
+  id: string,
+  body: CopyRequest,
+  ifMatch: string | undefined,
+  background: CopyBackground,
+): Promise<CopyResult>;
+function copyFile(id: string, body?: CopyRequest, ifMatch?: string): Promise<NodeDTO>;
+function copyFile(
+  id: string,
+  body: CopyRequest = {},
+  ifMatch?: string,
+  background?: CopyBackground,
+) {
+  const path = `/api/v1/files/${encodeURIComponent(id)}/copies`;
+  return requestData<CopyResult>(path + query({ background }), {
+    method: 'POST',
+    body,
+    headers: ifMatch ? { 'If-Match': ifMatch } : undefined,
+  });
+}
+
+function saveShare(
+  token: string,
+  body: SaveShareRequest,
+  background: CopyBackground,
+): Promise<CopyResult>;
+function saveShare(token: string, body: SaveShareRequest): Promise<NodeDTO>;
+function saveShare(token: string, body: SaveShareRequest, background?: CopyBackground) {
+  const path = `/api/v1/public/shares/${encodeURIComponent(token)}/save`;
+  return requestData<CopyResult>(path + query({ background }), { method: 'POST', body });
+}
+
 const adminBase = '/api/v1/admin';
 const resource = (name: string, id: string) =>
   adminBase + '/' + name + '/' + encodeURIComponent(id);
@@ -1052,17 +1095,7 @@ export const api = {
     batch(body: FileBatchRequest, signal?: AbortSignal) {
       return requestData<FileBatchResult>('/api/v1/files/batch', { method: 'POST', body, signal });
     },
-    copy(
-      id: string,
-      body: { target_parent_id?: string; display_name?: string } = {},
-      ifMatch?: string,
-    ) {
-      return requestData<NodeDTO>(`/api/v1/files/${encodeURIComponent(id)}/copies`, {
-        method: 'POST',
-        body,
-        headers: ifMatch ? { 'If-Match': ifMatch } : undefined,
-      });
-    },
+    copy: copyFile,
     downloadUrl(id: string) {
       return apiUrl(`/api/v1/files/${encodeURIComponent(id)}/download`);
     },
@@ -1316,15 +1349,7 @@ export const api = {
     getPublic(token: string) {
       return requestData<PublicShareDTO>(`/api/v1/public/shares/${encodeURIComponent(token)}`);
     },
-    save(
-      token: string,
-      body: { node_id: string; version: number; auth_version: number; parent_id: string },
-    ) {
-      return requestData<NodeDTO>(`/api/v1/public/shares/${encodeURIComponent(token)}/save`, {
-        method: 'POST',
-        body,
-      });
-    },
+    save: saveShare,
     unlockPublic(token: string, code: string) {
       return requestData<PublicShareDTO>(
         `/api/v1/public/shares/${encodeURIComponent(token)}/unlock`,

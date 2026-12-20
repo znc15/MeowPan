@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import FolderPicker from '../components/files/FolderPicker';
 import { Icon } from '../components/ui/Icon';
-import { api, ApiError, type NodeDTO } from '../lib/api';
+import { api, ApiError, type CopyResult, type NodeDTO } from '../lib/api';
 import { getFileMeta } from '../lib/format';
 import { formatError } from '../lib/i18n/errors';
 import { useApp } from '../lib/store';
@@ -25,18 +25,21 @@ export default function SaveShare({
   onReload,
   onLogin,
 }: Props) {
-  const { state, patch, closeOverlay, refreshBootstrap } = useApp();
+  const { state, patch, closeOverlay, goNav, refreshBootstrap, refreshJobs } = useApp();
   const en = state.locale === 'en-US';
   const dialog = useRef<HTMLDialogElement>(null);
   const submitting = useRef(false);
   const [parent, setParent] = useState({ id: 'root', name: en ? 'My files' : '我的文件' });
+  const [background, setBackground] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [saved, setSaved] = useState<NodeDTO>();
+  const [result, setResult] = useState<CopyResult>();
+  const submitted = result && 'job_id' in result;
+  const saved = result && !submitted ? result : undefined;
   const [error, setError] = useState<unknown>();
   const status = error instanceof ApiError ? error.status : undefined;
   const stale = status === 403 || status === 404 || status === 410 || status === 412;
   const close = stale ? onReload : onClose;
-  const picking = !saved && !stale && status !== 401;
+  const picking = !result && !stale && status !== 401;
   const excluded = (members ?? [node])
     .filter((item) => item.kind === 'folder')
     .map((item) => item.id);
@@ -53,20 +56,33 @@ export default function SaveShare({
     setBusy(true);
     setError(undefined);
     try {
-      const result = await api.shares.save(token, {
-        node_id: node.id,
-        version: node.version,
-        auth_version: authVersion,
-        parent_id: parent.id,
-      });
-      setSaved(result);
-      void refreshBootstrap();
+      const response = await api.shares.save(
+        token,
+        {
+          node_id: node.id,
+          version: node.version,
+          auth_version: authVersion,
+          parent_id: parent.id,
+        },
+        background ? 1 : 'auto',
+      );
+      setResult(response);
+      if ('job_id' in response) {
+        patch({ transferForceVisible: true, transferMinimized: false });
+        void refreshJobs();
+      } else void refreshBootstrap();
     } catch (err) {
       submitting.current = false;
       setError(err);
     } finally {
       setBusy(false);
     }
+  }
+
+  function showTasks() {
+    closeOverlay();
+    patch({ taskFilter: 'all' });
+    goNav('tasks');
   }
 
   function showInDrive(result: NodeDTO) {
@@ -112,7 +128,12 @@ export default function SaveShare({
     >
       <div className="mp-popup [&_button[aria-current=location]]:!opacity-100">
         <h2 id="share-save-title" className="flex items-center gap-2" aria-live="polite">
-          {saved ? (
+          {submitted ? (
+            <>
+              <Icon name="list" className="h-5 w-5 text-[var(--md-primary)]" />
+              {en ? 'Save task submitted' : '已提交保存任务'}
+            </>
+          ) : saved ? (
             <>
               <Icon name="check-circle-2" className="h-5 w-5 text-[var(--rx-green-11)]" />
               {en ? 'Saved to my drive' : '已保存到我的网盘'}
@@ -132,9 +153,9 @@ export default function SaveShare({
             <p id="share-save-name" className="select-text font-medium">
               {(saved ?? node).display_name}
             </p>
-            {saved && (
+            {result && (
               <p className="mp-sub">
-                {en ? 'In ' : '保存位置：'}
+                {en ? 'Destination: ' : '保存位置：'}
                 {parent.name}
               </p>
             )}
@@ -161,47 +182,66 @@ export default function SaveShare({
           </p>
         )}
         <div className="mp-end">
-          {!stale && (
-            <button
-              id="share-save-cancel"
-              type="button"
-              className="mp-text"
-              disabled={busy}
-              onClick={close}
-            >
-              {saved ? (en ? 'Done' : '完成') : en ? 'Cancel' : '取消'}
-            </button>
+          {picking && (
+            <label className="mr-auto flex min-h-10 cursor-pointer items-center gap-2 font-medium">
+              <input
+                id="share-save-background"
+                type="checkbox"
+                className="h-4 w-4 accent-[var(--md-primary)]"
+                checked={background}
+                disabled={busy}
+                onChange={(event) => setBackground(event.target.checked)}
+              />
+              {en ? 'Save in background' : '后台保存'}
+            </label>
           )}
-          {saved ? (
-            <button
-              id="share-save-open"
-              type="button"
-              className="mp-button"
-              onClick={() => showInDrive(saved)}
-            >
-              <Icon name="folder-open" className="h-4 w-4" />
-              {en ? 'Show in drive' : '在网盘中查看'}
-            </button>
-          ) : stale ? (
-            <button id="share-save-reload" type="button" className="mp-button" onClick={onReload}>
-              {en ? 'Reload share' : '重新加载分享'}
-            </button>
-          ) : status === 401 ? (
-            <button type="button" className="mp-button" onClick={onLogin}>
-              {en ? 'Sign in again' : '重新登录'}
-            </button>
-          ) : (
-            <button
-              id="share-save-submit"
-              type="button"
-              className="mp-button"
-              disabled={busy}
-              aria-busy={busy}
-              onClick={submit}
-            >
-              {busy ? (en ? 'Saving…' : '保存中…') : en ? 'Save here' : '保存到这里'}
-            </button>
-          )}
+          <div className="mp-end">
+            {!stale && (
+              <button
+                id="share-save-cancel"
+                type="button"
+                className="mp-text"
+                disabled={busy}
+                onClick={close}
+              >
+                {result ? (en ? 'Done' : '完成') : en ? 'Cancel' : '取消'}
+              </button>
+            )}
+            {submitted ? (
+              <button id="share-save-tasks" type="button" className="mp-button" onClick={showTasks}>
+                {en ? 'View tasks' : '查看任务中心'}
+              </button>
+            ) : saved ? (
+              <button
+                id="share-save-open"
+                type="button"
+                className="mp-button"
+                onClick={() => showInDrive(saved)}
+              >
+                <Icon name="folder-open" className="h-4 w-4" />
+                {en ? 'Show in drive' : '在网盘中查看'}
+              </button>
+            ) : stale ? (
+              <button id="share-save-reload" type="button" className="mp-button" onClick={onReload}>
+                {en ? 'Reload share' : '重新加载分享'}
+              </button>
+            ) : status === 401 ? (
+              <button type="button" className="mp-button" onClick={onLogin}>
+                {en ? 'Sign in again' : '重新登录'}
+              </button>
+            ) : (
+              <button
+                id="share-save-submit"
+                type="button"
+                className="mp-button"
+                disabled={busy}
+                aria-busy={busy}
+                onClick={submit}
+              >
+                {busy ? (en ? 'Submitting…' : '提交中…') : en ? 'Save here' : '保存到这里'}
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </dialog>

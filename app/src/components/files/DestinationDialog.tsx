@@ -4,10 +4,12 @@ import { selectionRoots } from '../../lib/browse';
 import { formatError } from '../../lib/i18n/errors';
 import { useApp } from '../../lib/store';
 import { Icon } from '../ui/Icon';
+import { useCopyTasks } from './fileUtils';
 import FolderPicker from './FolderPicker';
 
 export function MoveDialog({ ids, copy = false }: { ids: string[]; copy?: boolean }) {
   const { state, set, toast, closeModal, refreshFiles, refreshUser } = useApp();
+  const { showQueue, notifySubmitted } = useCopyTasks();
   const en = state.locale === 'en-US';
   const [target, setTarget] = useState({ id: 'root', name: en ? 'My files' : '我的文件' });
   const [keepBoth, setKeepBoth] = useState(copy);
@@ -19,14 +21,21 @@ export function MoveDialog({ ids, copy = false }: { ids: string[]; copy?: boolea
     const files = roots.flatMap((id) => {
       const file = byId.get(id);
       if (!file) return [];
-      return [
-        { id, name: file.name, parentId: file.parentId, etag: file.etag || String(file.version) },
-      ];
+      const { name, parentId, size } = file;
+      return [{ id, name, parentId, size, etag: file.etag || String(file.version) }];
     });
     return { selected, files, missing: !files.length || files.length !== roots.length };
   });
+  const count = selection.files.length;
+  const [background, setBackground] = useState(
+    () =>
+      copy &&
+      (count >= 10 ||
+        (count > 1 && selection.files.reduce((sum, file) => sum + file.size, 0) >= 64 * 1024 ** 2)),
+  );
   const [failed, setFailed] = useState(new Map<string, string>());
   const [skipped, setSkipped] = useState(0);
+  const [submitted, setSubmitted] = useState(0);
   const [requestError, setRequestError] = useState('');
   const [processed, setProcessed] = useState<number | null>(null);
   const busy = processed !== null;
@@ -53,14 +62,22 @@ export function MoveDialog({ ids, copy = false }: { ids: string[]; copy?: boolea
     };
   }, []);
 
-  const summary = (changed: number, unchanged: number, failures = 0) => {
+  const summary = (changed: number, unchanged: number, queued: number, failures = 0) => {
     const parts = [];
     if (changed) {
       const done = en
         ? `${copy ? 'Copied' : 'Moved'} ${changed} item${changed === 1 ? '' : 's'}`
         : `已${copy ? '复制' : '移动'} ${changed} 项`;
-      parts.push(failures ? done : done + (en ? ` to “${target.name}”` : `到「${target.name}」`));
+      parts.push(
+        failures || queued ? done : done + (en ? ` to “${target.name}”` : `到「${target.name}」`),
+      );
     }
+    if (queued)
+      parts.push(
+        en
+          ? `Submitted ${queued} copy task${queued === 1 ? '' : 's'}`
+          : `已提交 ${queued} 项复制任务`,
+      );
     if (unchanged) parts.push(en ? `${unchanged} already in place` : `${unchanged} 项已在目标目录`);
     if (failures) parts.push(en ? `${failures} failed` : `${failures} 项失败`);
     return parts.join(en ? ', ' : '，');
@@ -73,6 +90,7 @@ export function MoveDialog({ ids, copy = false }: { ids: string[]; copy?: boolea
     setRequestError('');
     const errors = new Map<string, string>();
     let unchanged = 0;
+    let queued = 0;
     let stale = false;
     const record = (id: string, err: unknown) => {
       if (err instanceof ApiError && err.code === 'VERSION_CONFLICT') {
@@ -96,11 +114,13 @@ export function MoveDialog({ ids, copy = false }: { ids: string[]; copy?: boolea
           for (const file of queue) {
             if (!running.current) return;
             try {
-              await api.files.copy(
+              const result = await api.files.copy(
                 file.id,
                 { target_parent_id: target.id, ...(keepBoth ? {} : { display_name: file.name }) },
                 file.etag,
+                background ? 1 : 'auto',
               );
+              if ('job_id' in result) queued++;
             } catch (err) {
               record(file.id, err);
             }
@@ -127,33 +147,36 @@ export function MoveDialog({ ids, copy = false }: { ids: string[]; copy?: boolea
       return;
     }
     if (!running.current) return;
-    const completed = pending.length - errors.size;
-    const changed = completed - unchanged;
-    if (completed) {
+    const accepted = pending.length - errors.size;
+    const completed = accepted - queued;
+    if (accepted) {
       set(
         'selectedIds',
         (prev) => new Set([...prev].filter((id) => !selection.selected.has(id) || errors.has(id))),
       );
     }
-    if (copy && changed) void refreshUser();
+    if (queued) showQueue();
+    if (copy && completed) void refreshUser();
     if (completed || stale) await refreshFiles();
     if (!running.current) return;
     running.current = false;
     if (errors.size) {
       setFailed(errors);
       setSkipped(skipped + unchanged);
+      setSubmitted(submitted + queued);
       setProcessed(null);
       return;
     }
-    toast(summary(changed, unchanged), 'success');
+    const tasks = submitted + queued;
+    if (tasks) notifySubmitted(summary(count - tasks, 0, tasks));
+    else toast(summary(completed - unchanged, unchanged, 0), 'success');
     closeModal();
   };
 
   const title = copy ? (en ? 'Copy' : '复制') : en ? 'Move' : '移动';
-  const count = selection.files.length;
   const subject = count === 1 ? selection.files[0].name : en ? `${count} items` : `${count} 项`;
   let action = copy ? (en ? 'Copy here' : '确认复制') : en ? 'Move here' : '确认移动';
-  if (busy && copy) action = `${en ? 'Copying' : '复制中'} ${processed} / ${pending.length}`;
+  if (busy && copy) action = `${en ? 'Submitting' : '提交中'} ${processed} / ${pending.length}`;
   else if (busy) action = en ? 'Moving…' : '移动中…';
   else if (failed.size) action = en ? 'Retry failed' : '重试失败项';
   else if (requestError) action = en ? 'Retry' : '重试';
@@ -182,7 +205,10 @@ export function MoveDialog({ ids, copy = false }: { ids: string[]; copy?: boolea
         excludeIds={pending.map((file) => file.id)}
         disabled={busy}
       />
-      <fieldset disabled={busy} className="flex flex-wrap items-center justify-between gap-2">
+      <fieldset
+        disabled={busy}
+        className="flex min-w-0 flex-wrap items-center justify-between gap-2"
+      >
         <legend className="float-left mr-2 md-text-variant">
           {en ? 'If names match' : '遇到同名'}
         </legend>
@@ -190,7 +216,7 @@ export function MoveDialog({ ids, copy = false }: { ids: string[]; copy?: boolea
           {[true, false].map((keep) => (
             <label
               key={String(keep)}
-              className={`relative flex min-h-8 cursor-pointer items-center gap-1 rounded-lg px-3 font-medium has-[:focus-visible]:outline ${keepBoth === keep ? 'md-btn-tonal' : 'md-text-variant'}`}
+              className={`relative flex min-h-8 cursor-pointer items-center gap-1 rounded-lg px-2 font-medium has-[:focus-visible]:outline sm:px-3 ${keepBoth === keep ? 'md-btn-tonal' : 'md-text-variant'}`}
             >
               <input
                 className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-default"
@@ -221,7 +247,12 @@ export function MoveDialog({ ids, copy = false }: { ids: string[]; copy?: boolea
           {requestError || (
             <>
               <div className="font-semibold">
-                {summary(count - skipped - failed.size, skipped, failed.size)}
+                {summary(
+                  count - skipped - submitted - failed.size,
+                  skipped,
+                  submitted,
+                  failed.size,
+                )}
               </div>
               <ul className="mt-1 max-h-28 space-y-1 overflow-y-auto text-[12px] [overflow-wrap:anywhere]">
                 {pending.map((file) => (
@@ -236,27 +267,42 @@ export function MoveDialog({ ids, copy = false }: { ids: string[]; copy?: boolea
           )}
         </div>
       )}
-      <div className="flex items-center justify-end gap-2">
-        <button
-          type="button"
-          data-close-modal
-          disabled={busy}
-          onClick={closeModal}
-          className="md-btn-text rounded-[10px] px-4 py-2.5 font-semibold disabled:opacity-50"
-        >
-          {failed.size || requestError ? (en ? 'Close' : '关闭') : en ? 'Cancel' : '取消'}
-        </button>
-        <button
-          type="button"
-          id={copy ? 'confirm-copy-btn' : 'confirm-move-btn'}
-          disabled={disabled}
-          aria-busy={busy}
-          aria-live="polite"
-          onClick={() => void confirm()}
-          className="md-btn-filled rounded-[10px] px-5 py-2.5 font-semibold tabular-nums disabled:opacity-50"
-        >
-          {action}
-        </button>
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        {copy && (
+          <label className="mr-auto flex min-h-10 cursor-pointer items-center gap-2 font-medium">
+            <input
+              id="copy-background"
+              type="checkbox"
+              className="h-4 w-4 accent-[var(--md-primary)]"
+              checked={background}
+              disabled={busy}
+              onChange={(event) => setBackground(event.target.checked)}
+            />
+            {en ? 'Copy in background' : '后台复制'}
+          </label>
+        )}
+        <div className="flex flex-wrap justify-end gap-2">
+          <button
+            type="button"
+            data-close-modal
+            disabled={busy}
+            onClick={closeModal}
+            className="md-btn-text rounded-[10px] px-4 py-2.5 font-semibold disabled:opacity-50"
+          >
+            {failed.size || requestError ? (en ? 'Close' : '关闭') : en ? 'Cancel' : '取消'}
+          </button>
+          <button
+            type="button"
+            id={copy ? 'confirm-copy-btn' : 'confirm-move-btn'}
+            disabled={disabled}
+            aria-busy={busy}
+            aria-live="polite"
+            onClick={() => void confirm()}
+            className="md-btn-filled rounded-[10px] px-5 py-2.5 font-semibold tabular-nums disabled:opacity-50"
+          >
+            {action}
+          </button>
+        </div>
       </div>
     </div>
   );

@@ -1,5 +1,5 @@
 import { downloadArchive } from '../../features/download';
-import { useCallback, useMemo } from 'react';
+import { useCallback, useMemo, useRef } from 'react';
 import { api, formatApiErrorMessage } from '../../lib/api';
 import { useApp } from '../../lib/store';
 import { formatError } from '../../lib/i18n/errors';
@@ -22,10 +22,34 @@ export function triggerDownload(fileId: string): void {
   document.body.removeChild(anchor);
 }
 
+export function useCopyTasks() {
+  const { state, patch, refreshJobs, toast, goNav } = useApp();
+  const showQueue = useCallback(() => {
+    patch({ transferForceVisible: true, transferMinimized: false });
+    void refreshJobs();
+  }, [patch, refreshJobs]);
+  const notifySubmitted = useCallback(
+    (message: string) => {
+      toast(message, 'info', {
+        owner: state.user.id,
+        label: state.locale === 'en-US' ? 'View tasks' : '查看任务',
+        run: () => {
+          patch({ taskFilter: 'all' });
+          goNav('tasks');
+        },
+      });
+    },
+    [goNav, patch, state.locale, state.user.id, toast],
+  );
+  return { showQueue, notifySubmitted };
+}
+
 export function useFileActions() {
   const { state, set, toast, refreshFiles, refreshAfterTrash, refreshUser, goNav } = useApp();
   const en = state.locale === 'en-US';
   const owner = state.user.id;
+  const { showQueue, notifySubmitted } = useCopyTasks();
+  const duplicating = useRef(new Set<string>());
 
   const toggleStar = useCallback(
     async (file: FileItem) => {
@@ -109,11 +133,14 @@ export function useFileActions() {
 
   const duplicateFile = useCallback(
     async (file: FileItem) => {
+      if (duplicating.current.has(file.id)) return;
+      duplicating.current.add(file.id);
       try {
         const created = await api.files.copy(
           file.id,
           { target_parent_id: file.parentId || 'root' },
           file.etag || String(file.version),
+          'auto',
         );
         set('selectedIds', (prev) => {
           if (!prev.has(file.id)) return prev;
@@ -121,13 +148,20 @@ export function useFileActions() {
           next.delete(file.id);
           return next;
         });
+        if ('job_id' in created) {
+          showQueue();
+          notifySubmitted(en ? 'Copy task submitted' : '已提交复制任务');
+          return;
+        }
         await Promise.allSettled([refreshFiles(), refreshUser()]);
         toast(en ? 'Created ' + created.display_name : '已创建 ' + created.display_name, 'success');
       } catch (err) {
         toast(formatError(state.locale, err), 'error');
+      } finally {
+        duplicating.current.delete(file.id);
       }
     },
-    [en, refreshFiles, refreshUser, set, state.locale, toast],
+    [en, notifySubmitted, refreshFiles, refreshUser, set, showQueue, state.locale, toast],
   );
 
   const downloadZip = useCallback(
