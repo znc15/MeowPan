@@ -507,6 +507,10 @@ paths:
       tags: [Uploads]
       summary: 合并提交上传、入账配额并生成版本（幂等可重入）
       parameters:
+        - name: X-Upload-Batch
+          in: header
+          description: 同次选择的多个文件可传相同批次号以合并站内通知。重试沿用原值。仅在首次成功提交时记录，不改变单文件事件与对外投递。
+          schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' }
         - name: id
           in: path
           required: true
@@ -5578,10 +5582,23 @@ paths:
     get:
       operationId: listNotifications
       tags: [Auth]
-      summary: 读取本人收件箱，按入箱顺序倒排
+      summary: 按最新事件倒序读取本人收件箱或一批上传的文件明细
+      description: 同一上传批次在收件箱显示一条，id 和时间取最近一次完成的文件，detail 为最近的文件名。无批次的通知逐条显示。
       security:
         - sessionCookie: []
       parameters:
+        - name: category
+          in: query
+          description: 上传、离线任务、分享与申诉、账户安全、会员、投递失败。省略时返回所有类别。
+          schema: { type: string, enum: [uploads, tasks, shares, account, membership, delivery] }
+        - name: unread
+          in: query
+          description: 传 1 仅返回未读通知
+          schema: { type: string, enum: ['1'] }
+        - name: batch
+          in: query
+          description: 上传汇总通知的 id。逐条返回该批次截至此通知的文件，使用独立游标，与 category 和 unread 互斥。
+          schema: { type: string, pattern: '^[1-9][0-9]*$' }
         - { in: query, name: cursor, schema: { type: string } }
         - {
             in: query,
@@ -5590,7 +5607,7 @@ paths:
           }
       responses:
         '200':
-          description: 游标绑定账户与顺序，有效期 30 分钟
+          description: 游标绑定账户、筛选条件与顺序，有效期 30 分钟
           content:
             application/json:
               schema:
@@ -5628,6 +5645,13 @@ paths:
                                   share.submitted,
                                 ]
                             title: { type: string }
+                            upload_count:
+                              type: integer
+                              minimum: 2
+                              description: 汇总通知中已完成并进入站内通知的文件数（单个文件省略）
+                            file_id:
+                              type: string
+                              description: 单文件通知或批次明细中仍可访问的本人文件 ID
                             report_id: { type: string, description: 仅分享处理结果和申诉通知返回 }
                             share_id:
                               {
@@ -5647,13 +5671,15 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
         '403':
           $ref: '#/components/responses/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/ErrorResponse'
         default:
           $ref: '#/components/responses/ErrorResponse'
   /notifications/unread:
     get:
       operationId: getUnreadNotificationCount
       tags: [Auth]
-      summary: 读取本人的未读通知数
+      summary: 读取本人的未读通知数（同一上传批次计一次）
       parameters:
         - {
             in: query,
@@ -5699,7 +5725,8 @@ paths:
     put:
       operationId: markNotificationsRead
       tags: [Auth]
-      summary: 标记单条或截至指定通知的所有消息为已读
+      summary: 标记单条、多条或截至指定通知的消息为已读
+      description: 上传汇总以所示通知 ID 为界，同批次后续完成的文件仍为未读。category 仅与 through 搭配，请传对应类别列表第一条的 ID。
       security:
         - sessionCookie: []
           csrfToken: []
@@ -5712,9 +5739,20 @@ paths:
               additionalProperties: false
               oneOf:
                 - required: [id]
+                - required: [ids]
                 - required: [through]
+              dependentRequired:
+                category: [through]
               properties:
                 id: { type: string, pattern: '^[1-9][0-9]*$' }
+                ids:
+                  type: array
+                  minItems: 1
+                  maxItems: 100
+                  items: { type: string, pattern: '^[1-9][0-9]*$' }
+                category:
+                  type: string
+                  enum: [uploads, tasks, shares, account, membership, delivery]
                 through:
                   {
                     type: string,

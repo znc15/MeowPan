@@ -118,6 +118,7 @@ GET /api/v1/browse?scope=tree&parent_id=folder-example&extension=zip&updated_fro
 - 自动选盘按策略及配置版本合并探测，同一服务进程内成功结果可复用 30 秒、失败结果可复用 5 秒。手动连接测试会发起新探测。权限、容量及 MIME 限制仍按当前数据判断。
 - 目录首选或加权策略初始化分片失败时，可在创建会话前继续尝试其他符合条件的策略。按响应中的 `policy_id`、`direct_upload`、`chunk_size_bytes` 执行上传。手动指定的策略和已创建的上传会话保持原目标。
 - `POST /uploads` 创建会话，普通失败后用 `GET /uploads/{id}` 找出待补分片。S3 直传先请求 `/uploads/{id}/parts/{part_no}/sign`，上传成功后调用 `confirm`。直传失败可在原会话使用代理。`DELETE /uploads/{id}` 放弃上传并释放预留。
+- 一次选择多个文件时，各文件的 `POST /uploads/{id}/complete` 带同一个 `X-Upload-Batch` 请求头（1 至 64 位英文字母、数字、下划线或连字符），续传时沿用。每次选择生成新值。上传会话、文件计费和邮件、Webhook 投递仍按文件处理。
 - `POST /policy-batches` 预演迁移或导入，`POST /policy-batches/{id}/run` 执行。`MEOWPAN_IMPORT_ROOTS` 指定挂载目录，按操作系统路径列表分隔符分隔，以目录末级名称选择。迁移旧对象保留 24 小时后进入回收流程。
 - `GET /auth/me/version-usage` 分列历史用量与其中的回收站历史。`GET/PUT /files/{id}/version-policy` 控制单文件历史保留数量，默认 10，可设 0 至 100。版本下载和还原分别使用 `GET /files/{id}/versions/{version_id}/download`、`POST /files/{id}/versions/{version_id}/restore`。
 - `POST /files/compress` 和 `POST /files/extract` 生成后台任务。ZIP 处理上限为 2,000 项、512 MiB。启用在线 Office 时将 `MEOWPAN_WOPI_URL` 指向启用 WOPI 的 ONLYOFFICE 服务，并确保该服务能通过 HTTPS 回访本站 `/api/v1/wopi/files/`。
@@ -195,6 +196,8 @@ X-CSRF-Token: {csrf_token}
 - `GET/PUT /shares/{id}/access` 读取或更新 `auth_version,public_read,price_cents,rules`。`GET /shares/incoming` 返回授权项目和组默认分享；`/share-submissions` 供所有者检查及处理匿名投稿。目录直链以 `/d/{token}/` 为前缀，按路径段编码，默认 7 天有效。
 - 全站登录提示使用 `GET /announcement`，确认后 `POST /announcement/read` 传回该次 `revision`。收件箱及订阅、邮件验证和 Webhook 配置使用 `/notifications` 下的接口。
 - 通知中心使用 `GET /notifications/unread?announcements=1`。`unread` 仍为收件箱未读数；`announcements` 单独返回未读数、优先级最高的未读弹窗和 `next_change_at`。客户端以 `server_time` 为基准，在下次生效或到期时刷新。
+- `GET /notifications?category=uploads&unread=1` 读取未读上传通知。可选类别：`uploads`、`tasks`、`shares`、`account`、`membership`、`delivery`。同批上传只计一条，`upload_count` 为已有上传通知的文件数。用 `GET /notifications?batch={id}&limit=10` 读取截至这条通知的明细，按 `file_id` 定位文件。改变筛选条件或切换批次时从首页开始。
+- `PUT /notifications/read` 支持 `{"id":"7"}`、`{"ids":["7","9"]}`（1 至 100 条）或 `{"through":"9","category":"tasks"}`。`through` 取当前列表第一条的 ID，省略 `category` 时覆盖所有类别。读取上传汇总只处理当时已列入的文件，后续完成的文件仍会提醒。
 - `GET /announcements?page=1&limit=10` 只返回当前组已生效的公告。确认时向 `POST /announcements/{id}/read` 提交整数 `revision`，重复确认保留首次阅读时间。公告变更或失效时返回 409，刷新后查看最新内容。
 - `POST /public/reports` 传 `share_id,target,reason,description`，凭返回的单号查询 `GET /public/reports/{id}`。网页查询地址为 `/reports/{id}`，可在原分享撤销后查看状态和时间。管理员在 `/admin/reports` 处理。
 - 分享者在“我的分享 → 处理记录”通过 `GET /reports` 查看本人的 resolved、revoked 记录，`?id=` 精确定位单号。每单可向 `POST /reports/{id}/appeal` 提交一次 `{"reason":"已补充授权证明"}`。分享者只看到单独填写的结论和自己的申诉；举报原文和内部意见仅供后台查看。处理结果只发站内通知。申诉通过后，已撤销的链接仍不可访问。
