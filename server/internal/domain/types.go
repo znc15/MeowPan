@@ -187,6 +187,7 @@ type NodeDTO struct {
 
 // ShareDTO is the API representation of an owner's share link.
 type ShareDTO struct {
+	UploadOnly    bool    `json:"upload_only,omitempty"`
 	IsCollection  bool    `json:"is_collection,omitempty"`
 	ItemCount     *int    `json:"item_count,omitempty"`
 	ID            string  `json:"id"`

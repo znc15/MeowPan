@@ -452,20 +452,22 @@ func CheckIdempotency(ctx context.Context, database *db.DB, actorID, method, pat
 }
 
 // SaveIdempotency records the serialized response for 24 hours.
-func SaveIdempotency(ctx context.Context, database *db.DB, actorID, method, path, idemKey string, reqBody []byte, statusCode int, respBody []byte) {
+func SaveIdempotency(ctx context.Context, database interface {
+	Exec(context.Context, string, ...any) (sql.Result, error)
+}, actorID, method, path, idemKey string, reqBody []byte, statusCode int, respBody []byte) error {
 	idemKey = strings.TrimSpace(idemKey)
 	if idemKey == "" {
-		return
+		return nil
 	}
 	sum := sha256.Sum256(reqBody)
 	reqHash := hex.EncodeToString(sum[:])
 	now := time.Now().UTC()
 	exp := now.Add(24 * time.Hour).Format(time.RFC3339Nano)
-	_, _ = database.Exec(ctx, `
+	return db.Changed(database.Exec(ctx, `
 		INSERT INTO idempotency_keys (idem_key, actor_id, method, path, request_hash, status_code, response_body, expires_at, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(idem_key, actor_id, method, path) DO NOTHING
-	`, idemKey, actorID, method, path, reqHash, statusCode, string(respBody), exp, now.Format(time.RFC3339Nano))
+	`, idemKey, actorID, method, path, reqHash, statusCode, string(respBody), exp, now.Format(time.RFC3339Nano)))
 }
 
 // ReadBodyAndRestore reads body bytes (max 2 MiB) and restores r.Body so handlers can decode JSON normally.

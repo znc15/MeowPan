@@ -600,6 +600,12 @@ func TestRunnerBuiltinCleanupExpiredUploads(t *testing.T) {
 			t.Fatalf("insert reservation: %v", err)
 		}
 	}
+	for key, exp := range map[string]time.Time{"old": now.Add(-time.Hour), "active": now.Add(time.Hour)} {
+		if _, err := env.db.Exec(t.Context(), `INSERT INTO idempotency_keys(idem_key,actor_id,method,path,request_hash,status_code,response_body,expires_at,created_at)
+		VALUES(?,'usr-admin','PUT','/shares/team/content','',200,'{}',?,?)`, key, exp.Format(time.RFC3339Nano), nowStr); err != nil {
+			t.Fatal(err)
+		}
+	}
 	insertUpload("up-old", "op-old", 1000, now.Add(-time.Hour), "drv-up-old")
 	insertUpload("up-new", "op-new", 500, now.Add(24*time.Hour), "drv-up-new")
 	// Add a stale part row for the expired upload to verify cleanup.
@@ -616,6 +622,10 @@ func TestRunnerBuiltinCleanupExpiredUploads(t *testing.T) {
 	}
 	env.waitStatus(jobID, domain.JobSucceeded, 2*time.Second)
 
+	var receipt string
+	if err := env.db.QueryRow(t.Context(), "SELECT MIN(idem_key) FROM idempotency_keys HAVING COUNT(*)=1").Scan(&receipt); err != nil || receipt != "active" {
+		t.Fatal(receipt, err)
+	}
 	var oldStatus, newStatus, oldRes, newRes string
 	_ = env.db.QueryRow(context.Background(), `SELECT status FROM upload_sessions WHERE id = 'up-old'`).Scan(&oldStatus)
 	_ = env.db.QueryRow(context.Background(), `SELECT status FROM upload_sessions WHERE id = 'up-new'`).Scan(&newStatus)

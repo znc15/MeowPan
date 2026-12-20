@@ -496,6 +496,9 @@ func (r *Runner) handleCleanupExpiredUploads(ctx context.Context, payload map[st
 
 	now := time.Now().UTC()
 	nowStr := now.Format(time.RFC3339Nano)
+	if _, err := r.db.Exec(ctx, "DELETE FROM idempotency_keys WHERE expires_at < ?", nowStr); err != nil {
+		return err
+	}
 	for _, u := range uploads {
 		exp, ok := parseTimeStr(u.ExpiresAt)
 		if !ok || exp.After(now) {
