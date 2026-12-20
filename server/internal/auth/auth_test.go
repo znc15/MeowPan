@@ -1307,10 +1307,11 @@ func TestPreferenceMergeAndLoginSync(t *testing.T) {
 		}
 	}
 	patch(map[string]any{"theme": "system", "density": "compact", "shape": "standard", "seed": "sage", "rail_mode": true, "notifications": map[string]bool{"uploadDone": true}}, 200)
-	patch(map[string]any{"default_view": "list", "default_sort": "name", "default_direction": "asc", "page_size": 25, "upload_slots": 1, "minimize_uploads": true, "share_days": 30, "share_code": true, "share_preview": true, "share_download": false, "show_details": false}, 200)
+	patch(map[string]any{"default_view": "list", "default_sort": "name", "default_direction": "asc", "page_size": 25, "upload_slots": 1, "minimize_uploads": true, "download_mode": "browser", "share_days": 30, "share_code": true, "share_preview": true, "share_download": false, "show_details": false}, 200)
 	patch(map[string]any{"theme": "dark"}, 200)
 	patch(map[string]any{"page_size": 500, "share_days": 1}, 400)
 	patch(map[string]any{"upload_slots": 0}, 400)
+	patch(map[string]any{"download_mode": "unknown"}, 400)
 	patch(map[string]any{"default_sort": "bogus"}, 400)
 	patch(map[string]any{"share_code": "true"}, 400)
 	patch(map[string]any{"theme": "auto"}, 400)
@@ -1321,7 +1322,7 @@ func TestPreferenceMergeAndLoginSync(t *testing.T) {
 	me := doRequest(t, env.mux, "GET", "/api/v1/auth/me", nil, []*http.Cookie{sessionCookie(t, other)}, nil)
 	requireStatus(t, me, 200)
 	prefs := dataMap(t, me)["user"].(map[string]any)["preferences"].(map[string]any)
-	if prefs["page_size"] != 25.0 || prefs["share_days"] != 30.0 || prefs["share_download"] != false || prefs["upload_slots"] != 1.0 || prefs["default_view"] != "list" {
+	if prefs["page_size"] != 25.0 || prefs["share_days"] != 30.0 || prefs["share_download"] != false || prefs["upload_slots"] != 1.0 || prefs["download_mode"] != "browser" || prefs["default_view"] != "list" {
 		t.Fatal("file or share defaults were lost")
 	}
 	if prefs["theme"] != "dark" || prefs["seed"] != "sage" || prefs["shape"] != "standard" || prefs["density"] != "compact" || prefs["rail_mode"] != true || prefs["notifications"].(map[string]any)["uploadDone"] != true {

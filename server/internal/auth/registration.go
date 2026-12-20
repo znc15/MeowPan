@@ -198,6 +198,20 @@ func (s *Service) verifyRegistration(ctx context.Context, tx *db.Tx, email, code
 }
 
 func deliverRegistrationCode(ctx context.Context, c db.RegistrationPolicy, password, email, code string) error {
+	return deliverMail(
+		ctx, c, password, email,
+		"MeowPan verification code",
+		fmt.Sprintf("MeowPan 注册验证码：%s，10 分钟内有效。", code),
+	)
+}
+
+func deliverMail(ctx context.Context, c db.RegistrationPolicy, password, email, subject, body string) error {
+	c.Host = strings.TrimSpace(c.Host)
+	c.From = strings.TrimSpace(c.From)
+	c.Username = strings.TrimSpace(c.Username)
+	if strings.ContainsAny(c.From, "\r\n") || strings.ContainsAny(email, "\r\n") || strings.ContainsAny(subject, "\r\n") {
+		return fmt.Errorf("invalid email header")
+	}
 	conn, e := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp", net.JoinHostPort(c.Host, strconv.Itoa(c.Port)))
 	if e != nil {
 		return e
@@ -235,7 +249,7 @@ func deliverRegistrationCode(ctx context.Context, c db.RegistrationPolicy, passw
 	if e != nil {
 		return e
 	}
-	if _, e = fmt.Fprintf(w, "From: %s\r\nTo: %s\r\nSubject: MeowPan verification code\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\nMeowPan 注册验证码：%s，10 分钟内有效。\r\n", c.From, email, code); e != nil {
+	if _, e = fmt.Fprintf(w, "From: %s\r\nTo: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n%s\r\n", c.From, email, subject, body); e != nil {
 		return e
 	}
 	if e = w.Close(); e != nil {

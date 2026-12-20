@@ -166,6 +166,7 @@ func BuildApp(ctx context.Context, cfg *config.Config, openapiPath string) (*Ser
 		features.BillingEnabled = st.BillingEnabled
 		features.DownloadEnabled = st.DownloadEnabled
 		features.WindowsSyncAvailable = hasClient && st.DownloadEnabled
+		features.PasswordResetEnabled = authSvc.PasswordResetEnabled(r.Context())
 		features.DriveEnabled = false
 		if uid != "" {
 			var drive, share, offline int

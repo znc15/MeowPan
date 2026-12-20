@@ -36,9 +36,11 @@ const (
 
 // Service implements domain.AuthService and owns password, session, CSRF, and quota accounting.
 type Service struct {
-	database *db.DB
-	cfg      *config.Config
-	sendCode func(context.Context, db.RegistrationPolicy, string, string, string) error
+	database  *db.DB
+	cfg       *config.Config
+	sendCode  func(context.Context, db.RegistrationPolicy, string, string, string) error
+	sendReset func(context.Context, db.RegistrationPolicy, string, string, string) error
+	now       func() time.Time
 }
 
 var _ domain.AuthService = (*Service)(nil)
@@ -48,7 +50,12 @@ func NewService(database *db.DB, cfg *config.Config) *Service {
 	if cfg == nil {
 		cfg = &config.Config{}
 	}
-	return &Service{database: database, cfg: cfg, sendCode: deliverRegistrationCode}
+	return &Service{
+		database:  database,
+		cfg:       cfg,
+		sendCode:  deliverRegistrationCode,
+		sendReset: deliverPasswordReset,
+	}
 }
 
 // IdentityDTO represents a linked external login identity for the current user.

@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/sha1"
 	"crypto/subtle"
+	"database/sql"
 	"encoding/base32"
 	"encoding/binary"
 	"fmt"
@@ -31,19 +32,71 @@ func (s *Service) bearer(r *http.Request, h string) (*domain.Principal, *domain.
 		return nil, sessionExpiredError()
 	}
 	var p domain.Principal
-	var id string
+	var id, folder string
 	ctx := r.Context()
-	e := s.database.QueryRow(ctx, `SELECT t.id,t.scope,u.id,u.email,u.name,u.role,u.group_id FROM api_tokens t JOIN users u ON u.id=t.user_id WHERE t.token_hash=? AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at>?) AND u.status='active'`, hashToken(token), domain.NowUTC()).Scan(&id, &p.TokenScope, &p.UserID, &p.Email, &p.Name, &p.Role, &p.GroupID)
+	e := s.database.QueryRow(ctx, `SELECT t.id,t.scope,COALESCE(t.folder_id,''),u.id,u.email,u.name,u.role,u.group_id FROM api_tokens t JOIN users u ON u.id=t.user_id WHERE t.token_hash=? AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at>?) AND u.status='active'`, hashToken(token), domain.NowUTC()).Scan(&id, &p.TokenScope, &folder, &p.UserID, &p.Email, &p.Name, &p.Role, &p.GroupID)
 	if e != nil {
 		return nil, sessionExpiredError()
 	}
-	if p.TokenScope != "write" && (p.TokenScope != "read" || r.Method != "GET" && r.Method != "HEAD") {
+	switch p.TokenScope {
+	case "write":
+	case "read":
+		if r.Method != "GET" && r.Method != "HEAD" {
+			return nil, denied()
+		}
+	case "folder_list", "folder_read":
+		if ae := s.authorizeFolderToken(r, &p, folder); ae != nil {
+			return nil, ae
+		}
+	default:
 		return nil, denied()
 	}
 	if _, e = s.database.Exec(ctx, "UPDATE api_tokens SET last_used_at=? WHERE id=?", domain.NowUTC(), id); e != nil {
 		return nil, internalError()
 	}
 	return &p, nil
+}
+
+// Resolve paths on each request: a moved child immediately leaves the grant.
+// The compact /files listing contains direct children only, unlike /browse
+// which includes ancestor breadcrumbs outside the authorized folder.
+func (s *Service) authorizeFolderToken(r *http.Request, p *domain.Principal, folder string) *domain.APIError {
+	if folder == "" || folder == "root" || (r.Method != "GET" && r.Method != "HEAD") {
+		return denied()
+	}
+	var id string
+	switch r.Pattern {
+	case "GET /api/v1/files":
+		q := r.URL.Query()
+		if scope := strings.TrimSpace(q.Get("scope")); scope != "" && scope != "folder" {
+			return denied()
+		}
+		id = strings.TrimSpace(q.Get("parent_id"))
+	case "GET /api/v1/files/{id}/download", "GET /api/v1/files/{id}/preview":
+		if p.TokenScope != "folder_read" {
+			return denied()
+		}
+		id = r.PathValue("id")
+	default:
+		return denied()
+	}
+	if id == "" || id == "root" {
+		return denied()
+	}
+	var ok bool
+	err := s.database.QueryRow(r.Context(), `WITH RECURSIVE ancestors(id,parent_id,kind) AS (
+		SELECT id,parent_id,kind FROM nodes WHERE id=? AND owner_id=? AND deleted_at IS NULL
+		UNION ALL
+		SELECT n.id,n.parent_id,n.kind FROM nodes n JOIN ancestors a ON a.parent_id=n.id
+		WHERE n.owner_id=? AND n.deleted_at IS NULL AND a.id<>?
+	) SELECT EXISTS(SELECT 1 FROM ancestors WHERE id=? AND kind='folder')`, id, p.UserID, p.UserID, folder, folder).Scan(&ok)
+	if err != nil {
+		return internalError()
+	}
+	if !ok {
+		return denied()
+	}
+	return nil
 }
 
 func (s *Service) revokeOthers(r *http.Request) (any, error) {
@@ -59,7 +112,9 @@ func (s *Service) tokens(r *http.Request) (any, error) {
 	ctx := r.Context()
 	p := domain.PrincipalFromContext(ctx)
 	if r.Method == "GET" {
-		return db.Project(ctx, s.database, "SELECT id,name,token_prefix,scope,expires_at,last_used_at,revoked_at,created_at FROM api_tokens WHERE user_id=? ORDER BY created_at DESC", p.UserID)
+		return db.Project(ctx, s.database, `SELECT t.id,t.name,t.token_prefix,t.scope,t.folder_id,n.display_name AS folder_name,t.expires_at,t.last_used_at,t.revoked_at,t.created_at
+		FROM api_tokens t LEFT JOIN nodes n ON n.id=t.folder_id AND n.owner_id=t.user_id AND n.deleted_at IS NULL
+		WHERE t.user_id=? ORDER BY t.created_at DESC`, p.UserID)
 	}
 	if p.TokenScope != "" {
 		return nil, denied()
@@ -69,13 +124,26 @@ func (s *Service) tokens(r *http.Request) (any, error) {
 	}
 	var req struct {
 		Name, Scope string
+		FolderID    string `json:"folder_id"`
 		Expiry      string `json:"expires_at"`
 	}
 	if e := httpwrap.DecodeJSON(r, &req); e != nil {
 		return nil, e
 	}
-	if strings.TrimSpace(req.Name) == "" || req.Scope != "read" && req.Scope != "write" {
+	restricted := req.Scope == "folder_list" || req.Scope == "folder_read"
+	req.FolderID = strings.TrimSpace(req.FolderID)
+	if restricted != (req.FolderID != "") || strings.TrimSpace(req.Name) == "" || !restricted && req.Scope != "read" && req.Scope != "write" {
 		return nil, domain.NewAPIError(400, domain.CodeInvalidArgument, "请填写名称并选择权限", false)
+	}
+	var folderName string
+	if restricted {
+		err := s.database.QueryRow(ctx, `SELECT display_name FROM nodes WHERE owner_id=? AND id=? AND kind='folder' AND deleted_at IS NULL`, p.UserID, req.FolderID).Scan(&folderName)
+		if err != nil {
+			if err != sql.ErrNoRows {
+				return nil, internalError()
+			}
+			return nil, domain.NewAPIError(400, domain.CodeInvalidArgument, "请选择本人可用的文件夹", false)
+		}
 	}
 	exp, e := db.Expiry(req.Expiry)
 	if e != nil {
@@ -87,11 +155,16 @@ func (s *Service) tokens(r *http.Request) (any, error) {
 	}
 	t = "mp_" + t
 	id, now := uuid.NewString(), domain.NowUTC()
-	_, e = s.database.Exec(ctx, "INSERT INTO api_tokens(id,user_id,name,token_prefix,token_hash,scope,expires_at,created_at) VALUES(?,?,?,?,?,?,?,?)", id, p.UserID, req.Name, t[:11], hashToken(t), req.Scope, exp, now)
+	_, e = s.database.Exec(ctx, "INSERT INTO api_tokens(id,user_id,name,token_prefix,token_hash,scope,expires_at,created_at,folder_id) VALUES(?,?,?,?,?,?,?,?,NULLIF(?,''))", id, p.UserID, req.Name, t[:11], hashToken(t), req.Scope, exp, now, req.FolderID)
 	if e == nil {
 		s.recordAudit(r, "token.create", p.UserID, p.Role, "api_token", id, nil)
 	}
-	return map[string]any{"id": id, "token": t, "token_prefix": t[:11], "name": req.Name, "scope": req.Scope, "expires_at": exp, "created_at": now}, e
+	out := map[string]any{"id": id, "token": t, "token_prefix": t[:11], "name": req.Name, "scope": req.Scope, "expires_at": exp, "created_at": now}
+	if restricted {
+		out["folder_id"] = req.FolderID
+		out["folder_name"] = folderName
+	}
+	return out, e
 }
 
 func totpCode(key []byte, counter int64) string {

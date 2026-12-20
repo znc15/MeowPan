@@ -212,6 +212,46 @@ func TestUpgradeJourney(t *testing.T) {
 		t.Fatal("direct link encryption")
 	}
 	call("DELETE", "direct-links/"+link["id"].(string), nil, 204)
+	t.Run("folder credentials", func(t *testing.T) {
+		root := call("POST", "folders", data{"name": "exports"}, 201)["id"].(string)
+		child := call("POST", "folders", data{"name": "docs", "parent_id": root}, 201)["id"].(string)
+		doc := call("POST", "files/markdown", data{"name": "shared", "parent_id": child, "content": "report"}, 201)["id"].(string)
+		call("POST", "auth/tokens", data{"name": "bad", "scope": "folder_read", "folder_id": doc}, 400)
+		call("POST", "auth/tokens", data{"name": "bad", "scope": "write", "folder_id": root}, 400)
+		for _, scope := range []string{"folder_list", "folder_read"} {
+			v := call("POST", "auth/tokens", data{"name": scope, "scope": scope, "folder_id": root}, 201)
+			if v["folder_name"] != "exports" {
+				t.Fatal("missing bound folder")
+			}
+			bearer = v["token"].(string)
+			for _, path := range []string{"files?parent_id=root", "files?scope=all&parent_id=" + root, "browse?parent_id=" + child, "auth/me", "files/" + id + "/preview", "files/" + id + "/download", "auth/me/space-report", "admin/overview"} {
+				raw("GET", "/api/v1/"+path, nil, 403)
+			}
+			raw("POST", "/api/v1/folders", data{"name": "no", "parent_id": child}, 403)
+			if !bytes.Contains(raw("GET", "/api/v1/files?parent_id="+root, nil, 200), []byte(child)) || !bytes.Contains(raw("GET", "/api/v1/files?parent_id="+child, nil, 200), []byte(doc)) {
+				t.Fatal("missing children")
+			}
+			want := 403
+			if scope == "folder_read" {
+				want = 200
+			}
+			raw("GET", "/api/v1/files/"+doc+"/preview", nil, want)
+			raw("HEAD", "/api/v1/files/"+doc+"/download", nil, want)
+			raw("GET", "/api/v1/files/"+doc+"/download", nil, want)
+			bearer = ""
+			if scope == "folder_read" {
+				call("PATCH", "files/"+child, data{"parent_id": "root"}, 200)
+				bearer = v["token"].(string)
+				raw("GET", "/api/v1/files?parent_id="+child, nil, 403)
+				raw("GET", "/api/v1/files/"+doc+"/download", nil, 403)
+				bearer = ""
+			}
+			call("DELETE", "auth/tokens/"+v["id"].(string), nil, 204)
+			bearer = v["token"].(string)
+			raw("GET", "/api/v1/files?parent_id="+root, nil, 401)
+			bearer = ""
+		}
+	})
 	account := call("POST", "webdav/accounts", data{"name": "client"}, 201)
 	davLogin = account["username"].(string)
 	davPassword = account["password"].(string)
