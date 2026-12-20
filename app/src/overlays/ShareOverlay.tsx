@@ -3,7 +3,7 @@ import ShareCheckout from '../features/ShareCheckout';
 import ShareExpiry from '../features/ShareExpiry';
 import ReportButton from '../features/ReportButton';
 import ThemeButton from '../components/ui/ThemeButton';
-import Pagination, { usePagination } from '../components/ui/Pagination';
+import Pagination from '../components/ui/Pagination';
 import Spinner from '../components/ui/Spinner';
 import {
   lazy,
@@ -17,13 +17,7 @@ import {
   type ReactNode,
 } from 'react';
 import { Icon } from '../components/ui/Icon';
-import {
-  ApiError,
-  api,
-  requestData,
-  type AdminPage,
-  type PublicShareDTO as BasePublicShare,
-} from '../lib/api';
+import { ApiError, api, SHARE_PAGE_SIZE, type AdminPage, type PublicShareDTO } from '../lib/api';
 import { formatBytes, getFileMeta } from '../lib/format';
 import type { Locale } from '../lib/i18n';
 import { LanguageButton } from '../lib/i18n/AppearanceButtons';
@@ -34,21 +28,9 @@ import ShareDocument from './ShareDocument';
 const SaveShare = lazy(() => import('../features/SaveShare'));
 const DropUpload = lazy(() => import('../features/DropUpload'));
 
-type PublicShareDTO = BasePublicShare & {
-  payment_required?: boolean;
-  price_cents?: number;
-  auth_version?: number;
-  node?: SharedNode;
-  children?: SharedNode[];
-};
-function focusedPath(token: string, action = '') {
-  const id = new URLSearchParams(window.location.search).get('node_id');
-  return (
-    '/api/v1/public/shares/' +
-    encodeURIComponent(token) +
-    action +
-    (id ? '?node_id=' + encodeURIComponent(id) : '')
-  );
+function focusedPage() {
+  const node_id = new URLSearchParams(window.location.search).get('node_id') || undefined;
+  return { node_id, page: 1, limit: SHARE_PAGE_SIZE };
 }
 interface PreviewTarget {
   id?: string;
@@ -58,7 +40,9 @@ interface PreviewTarget {
   mediaKind?: string;
 }
 
-type FolderCrumb = SharedNode;
+type FolderPosition = { filter: string; page: number };
+type FolderCrumb = { node: SharedNode; parent: FolderPosition };
+type ReloadShare = (collectionPosition?: FolderPosition) => void;
 
 interface LoadState {
   token: string;
@@ -298,10 +282,7 @@ function UnlockCard({
     setSubmitting(true);
     setUnlockError(null);
     try {
-      const unlocked = await requestData<PublicShareDTO>(focusedPath(token, '/unlock'), {
-        method: 'POST',
-        body: { code: trimmed },
-      });
+      const unlocked = await api.shares.unlockPublic(token, trimmed, focusedPage());
       if (unlocked.locked) {
         setUnlockError(en ? 'Could not verify the code. Try again.' : '提取码验证失败，请重试');
         inputRef.current?.focus();
@@ -533,79 +514,82 @@ function NoPreviewCard() {
   );
 }
 
+const firstPage = { page: 1, filter: '' };
+
 function useFolderPage(
   token: string,
   data: PublicShareDTO,
-  folderId: string | undefined,
-  revision: number,
+  folder: SharedNode | undefined,
+  reload: ReloadShare,
+  collectionPosition?: FolderPosition,
 ) {
-  const [filter, setFilter] = useState('');
-  const [page, setPage] = useState(1);
-  const paged = data.is_collection && folderId !== data.share_id;
-  const embedded = !paged && folderId === data.node?.id && revision === 0;
-  const query = filter.trim();
-  const q = paged ? query : '';
-  const request = useMemo(() => ({ folderId, page, q, revision }), [folderId, page, q, revision]);
-  const [result, setResult] = useState<{
-    request: typeof request;
-    items?: SharedNode[];
-    page?: AdminPage<SharedNode>;
-    error?: unknown;
-  }>();
+  const folderId = folder?.kind === 'folder' && can(folder, 'list') ? folder.id : undefined;
+  const collectionRoot = data.is_collection && folderId === data.share_id;
+  const [view, setView] = useState<
+    FolderPosition & { result?: AdminPage<SharedNode>; error?: unknown; typing?: boolean }
+  >(() => ({
+    ...(collectionRoot && collectionPosition ? collectionPosition : firstPage),
+    result: data.children_page,
+  }));
 
   useEffect(() => {
-    if (embedded || !request.folderId) return;
+    if (!folderId || collectionRoot || view.result || view.error) return;
     const controller = new AbortController();
     const { signal } = controller;
-    const { folderId: parent, page, q } = request;
+    const q = view.filter.trim();
     const timer = window.setTimeout(
       async () => {
         try {
-          if (paged) {
-            const response = await api.shares.collectionPage(token, parent, page, q, signal);
-            if (!signal.aborted) setResult({ request, page: response });
-          } else {
-            const items = await api.shares.listPublicChildren(token, parent);
-            if (!signal.aborted) setResult({ request, items });
-          }
+          const result = await api.shares.publicChildrenPage(token, folderId, view.page, q, signal);
+          if (!signal.aborted) setView({ filter: view.filter, page: result.page, result });
         } catch (error) {
-          if (!signal.aborted) setResult({ request, error });
+          if (signal.aborted) return;
+          if (error instanceof ApiError && [401, 403, 404, 410].includes(error.status)) {
+            reload();
+            return;
+          }
+          setView({ ...view, error });
         }
       },
-      q && page === 1 ? 240 : 0,
+      view.typing && q ? 240 : 0,
     );
     return () => {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [token, request, paged, embedded]);
+  }, [token, folderId, collectionRoot, view, reload]);
 
-  const current = result?.request === request ? result : null;
-  const items = embedded ? data.children : current?.items;
-  const filtered = useMemo(() => {
-    if (!query || !items) return items ?? [];
-    const keyword = query.toLowerCase();
-    return items.filter((item) => item.display_name.toLowerCase().includes(keyword));
-  }, [items, query]);
-  const local = usePagination(filtered, 10, query);
-  const remote = current?.page;
+  // The virtual root keeps every disambiguated member for whole-collection saves.
+  const list = useMemo(() => {
+    if (!collectionRoot) return view.result;
+    const members = data.children ?? [];
+    const term = view.filter.trim().toLowerCase();
+    const matches = term
+      ? members.filter((item) => item.display_name.toLowerCase().includes(term))
+      : members;
+    const total_pages = Math.ceil(matches.length / SHARE_PAGE_SIZE);
+    const page = Math.min(view.page, Math.max(1, total_pages));
+    const start = (page - 1) * SHARE_PAGE_SIZE;
+    return {
+      page,
+      total_pages,
+      total: matches.length,
+      items: matches.slice(start, start + SHARE_PAGE_SIZE),
+    };
+  }, [collectionRoot, data.children, view]);
+
+  const position = { page: list?.page ?? view.page, filter: view.filter };
   return {
-    filter,
-    changeFilter: (value: string) => {
-      setFilter(value);
-      setPage(1);
+    list,
+    position,
+    error: view.error,
+    loading: Boolean(folderId && !list && !view.error),
+    changeFilter: (filter: string) => setView({ page: 1, filter, typing: true }),
+    show: (next: FolderPosition) => setView({ ...next }),
+    refresh: () => {
+      if (collectionRoot) reload(position);
+      else setView(({ filter, page }) => ({ filter, page }));
     },
-    loading: Boolean(folderId && !embedded && !current),
-    error: current?.error,
-    list: remote
-      ? {
-          items: remote.items,
-          page: remote.page,
-          pages: remote.total_pages,
-          total: remote.total,
-          setPage,
-        }
-      : local,
   };
 }
 
@@ -615,38 +599,31 @@ function FolderBrowser({
   downloadsEnabled,
   rootName,
   trail,
-  revision,
+  browser,
   selectedFile,
   saveButton,
   onOpenFolder,
   onGoCrumb,
   onSelectFile,
-  onRetry,
 }: {
   token: string;
   data: PublicShareDTO;
   downloadsEnabled: boolean;
   rootName: string;
   trail: FolderCrumb[];
-  revision: number;
+  browser: ReturnType<typeof useFolderPage>;
   selectedFile: SharedNode | null;
   saveButton: (node: SharedNode, compact?: boolean) => ReactNode;
   onOpenFolder: (node: SharedNode) => void;
   onGoCrumb: (index: number) => void;
-  onSelectFile: (node: SharedNode | null) => void;
-  onRetry: () => void;
+  onSelectFile: (node: SharedNode) => void;
 }) {
   const { locale } = useApp().state;
   const en = locale === 'en-US';
-  const folder = trail.at(-1) ?? data.node;
+  const folder = trail.at(-1)?.node ?? data.node;
   const canList = can(folder, 'list');
-  const {
-    filter,
-    changeFilter,
-    loading,
-    error: loadError,
-    list,
-  } = useFolderPage(token, data, canList ? folder?.id : undefined, revision);
+  const { position, changeFilter, loading, error: loadError, list, refresh } = browser;
+  const { filter } = position;
   const error = loadError ? formatError(locale, loadError) : null;
   const query = filter.trim();
   const top = useRef<HTMLDivElement>(null);
@@ -654,7 +631,7 @@ function FolderBrowser({
   const search = useRef<HTMLInputElement>(null);
   const atRoot = trail.length === 0;
   const folderSave = !atRoot && !selectedFile && folder && saveButton(folder);
-  const showList = canList && !selectedFile && !loading && !error;
+  const showList = canList && !selectedFile && list !== undefined;
   const filterLabel = en ? 'Filter this folder by name' : '按文件名筛选当前目录';
   const rootLabel = en ? 'All files' : '全部文件';
   const canPreview = (item: SharedNode) =>
@@ -666,7 +643,7 @@ function FolderBrowser({
 
   useEffect(() => {
     if (crumbs.current) crumbs.current.scrollLeft = crumbs.current.scrollWidth;
-  }, [trail, list.total]);
+  }, [trail, list?.total]);
 
   function openItem(item: SharedNode) {
     top.current?.scrollIntoView({ block: 'start' });
@@ -688,7 +665,6 @@ function FolderBrowser({
             onClick={() => {
               if (atRoot && !selectedFile && !data.is_collection) {
                 changeFilter('');
-                list.setPage(1);
               } else onGoCrumb(-1);
             }}
             aria-current={atRoot ? 'location' : undefined}
@@ -700,7 +676,7 @@ function FolderBrowser({
           </button>
           {!atRoot && (
             <div className="mp-chip-strip min-w-0" ref={crumbs}>
-              {trail.map((crumb, index) => (
+              {trail.map(({ node: crumb }, index) => (
                 <span key={crumb.id} className="flex items-center gap-1">
                   <Icon name="chevron-right" className="h-3.5 w-3.5 md-text-variant" />
                   <button
@@ -717,7 +693,7 @@ function FolderBrowser({
               ))}
             </div>
           )}
-          {showList && list.total > 0 && (query || !atRoot || !data.is_collection) && (
+          {showList && list.total > 0 && (query || !atRoot || folder?.id !== data.share_id) && (
             <span
               role="status"
               className="shrink-0 text-[12px] font-normal tabular-nums md-text-variant"
@@ -728,31 +704,46 @@ function FolderBrowser({
         </nav>
         {folderSave}
         {canList && !selectedFile && (
-          <div className="md-container flex h-10 min-w-0 shrink-0 items-center gap-2 rounded-[12px] pl-3 md-text-variant sm:w-64">
-            <Icon name="search" className="h-4 w-4 shrink-0" />
-            <input
-              aria-busy={loading}
-              id="share-filter"
-              ref={search}
-              type="search"
-              aria-label={filterLabel}
-              placeholder={filterLabel}
-              autoComplete="off"
-              className="h-full min-w-0 flex-1 bg-transparent pr-2 text-[14px] md-text [&::-webkit-search-cancel-button]:hidden"
-              value={filter}
-              onChange={(event) => changeFilter(event.target.value)}
-            />
-            {filter && (
+          <div className="flex min-w-0 items-center gap-1 sm:w-72">
+            <div className="md-container flex h-10 min-w-0 flex-1 items-center gap-2 rounded-[12px] pl-3 md-text-variant">
+              <Icon name="search" className="h-4 w-4 shrink-0" />
+              <input
+                aria-busy={loading}
+                id="share-filter"
+                ref={search}
+                type="search"
+                aria-label={filterLabel}
+                placeholder={filterLabel}
+                autoComplete="off"
+                className="h-full min-w-0 flex-1 bg-transparent pr-2 text-[14px] md-text [&::-webkit-search-cancel-button]:hidden"
+                value={filter}
+                onChange={(event) => changeFilter(event.target.value)}
+              />
+              {filter && (
+                <button
+                  type="button"
+                  aria-label={en ? 'Clear filter' : '清除筛选'}
+                  className="md-btn-text grid h-10 w-10 shrink-0 place-items-center rounded-[10px]"
+                  onClick={() => {
+                    changeFilter('');
+                    search.current?.focus();
+                  }}
+                >
+                  <Icon name="x" className="h-4 w-4" />
+                </button>
+              )}
+            </div>
+            {!error && (
               <button
                 type="button"
-                aria-label={en ? 'Clear filter' : '清除筛选'}
-                className="md-btn-text grid h-10 w-10 shrink-0 place-items-center rounded-[10px]"
-                onClick={() => {
-                  changeFilter('');
-                  search.current?.focus();
-                }}
+                id="share-refresh-btn"
+                aria-label={en ? 'Refresh' : '刷新'}
+                title={en ? 'Refresh' : '刷新'}
+                className="md-btn-text grid h-10 w-10 shrink-0 place-items-center rounded-[10px] disabled:opacity-50"
+                disabled={loading}
+                onClick={refresh}
               >
-                <Icon name="x" className="h-4 w-4" />
+                <Icon name="refresh-cw" className="h-4 w-4" />
               </button>
             )}
           </div>
@@ -765,7 +756,7 @@ function FolderBrowser({
             <button
               id="share-preview-back"
               type="button"
-              onClick={() => onSelectFile(null)}
+              onClick={() => onGoCrumb(trail.length - 1)}
               className="md-btn-text inline-flex h-10 items-center gap-1.5 rounded-[10px] px-2 text-[14px] font-semibold"
             >
               <Icon name="arrow-left" className="h-4 w-4" />
@@ -807,8 +798,6 @@ function FolderBrowser({
             <NoPreviewCard />
           )}
         </div>
-      ) : loading ? (
-        <Spinner />
       ) : error ? (
         <div
           role="alert"
@@ -820,7 +809,7 @@ function FolderBrowser({
           </div>
           <button
             type="button"
-            onClick={onRetry}
+            onClick={refresh}
             className="md-btn-tonal h-10 rounded-[10px] px-3 text-[14px] font-semibold"
           >
             {en ? 'Reload' : '重新加载'}
@@ -828,6 +817,8 @@ function FolderBrowser({
         </div>
       ) : !canList ? (
         <p className="px-2 text-[12px] md-text-variant">{en ? 'Collaboration only' : '仅协作'}</p>
+      ) : !list ? (
+        <Spinner />
       ) : list.total === 0 ? (
         <div
           role="status"
@@ -915,9 +906,9 @@ function FolderBrowser({
       {showList && (
         <Pagination
           page={list.page}
-          pages={list.pages}
+          pages={list.total_pages}
           onChange={(page) => {
-            list.setPage(page);
+            browser.show({ filter, page });
             top.current?.scrollIntoView({ block: 'start' });
           }}
         />
@@ -952,10 +943,12 @@ function UnlockedView({
   token,
   data,
   reload,
+  collectionPosition,
 }: {
   token: string;
   data: PublicShareDTO;
-  reload: () => void;
+  reload: ReloadShare;
+  collectionPosition?: FolderPosition;
 }) {
   const { state } = useApp();
   const en = state.locale === 'en-US';
@@ -970,8 +963,8 @@ function UnlockedView({
   const [selectedFile, setSelectedFile] = useState<SharedNode | null>(null);
   const [savingNode, setSavingNode] = useState<SharedNode | null>(null);
   const goLogin = useShareLogin();
-  const [revision, setRevision] = useState(0);
-  const currentFolder = trail.at(-1) ?? rootNode;
+  const currentFolder = trail.at(-1)?.node ?? rootNode;
+  const browser = useFolderPage(token, data, currentFolder, reload, collectionPosition);
   const current = selectedFile ?? currentFolder;
   const loginToSave = (node: SharedNode) => goLogin(node.id === rootNode?.id ? undefined : node.id);
   const saveLabel = state.authenticated
@@ -1018,15 +1011,20 @@ function UnlockedView({
   }
   const rootSave = rootNode && current === rootNode && saveButton(rootNode);
 
-  const refreshFolder = () => setRevision((value) => value + 1);
+  const openFolder = (node: SharedNode) => {
+    setTrail((prev) => [...prev, { node, parent: browser.position }]);
+    browser.show(firstPage);
+  };
   const goCrumb = (index: number) => {
-    if (index < 0 && data.is_collection) {
-      // The owner may have changed the collection, including its access settings.
-      reload();
+    // Restore only the search and page. Read permissions and contents again on return.
+    const position = trail[index + 1]?.parent ?? browser.position;
+    if (index < 0 && data.is_collection && !focusedMember) {
+      reload(position);
       return;
     }
     setTrail((prev) => prev.slice(0, index + 1));
     setSelectedFile(null);
+    browser.show(position);
   };
 
   return (
@@ -1107,16 +1105,14 @@ function UnlockedView({
           version={data.auth_version}
           changed={(action) => {
             if (action === 'upload') {
-              refreshFolder();
+              browser.refresh();
               return;
             }
             if (current.id === rootNode?.id) {
               reload();
               return;
             }
-            if (!selectedFile) setTrail((prev) => prev.slice(0, -1));
-            setSelectedFile(null);
-            refreshFolder();
+            goCrumb(trail.length - (selectedFile ? 1 : 2));
           }}
         />
       ) : null}
@@ -1128,13 +1124,12 @@ function UnlockedView({
           downloadsEnabled={downloadsEnabled}
           rootName={rootName}
           trail={trail}
-          revision={revision}
+          browser={browser}
           selectedFile={selectedFile}
           saveButton={saveButton}
-          onOpenFolder={(node) => setTrail((prev) => [...prev, node])}
+          onOpenFolder={openFolder}
           onGoCrumb={goCrumb}
           onSelectFile={setSelectedFile}
-          onRetry={refreshFolder}
         />
       ) : data.allow_preview ? (
         <PreviewPanel
@@ -1161,7 +1156,7 @@ function UnlockedView({
               data.is_collection && savingNode.id === data.share_id ? data.children : undefined
             }
             onClose={() => setSavingNode(null)}
-            onReload={reload}
+            onReload={() => reload()}
             onLogin={() => loginToSave(savingNode)}
           />
         </Suspense>
@@ -1180,29 +1175,53 @@ function ShareBody({ token }: { token: string }) {
     error: null,
   });
   const [attempt, setAttempt] = useState(0);
+  const [collectionPosition, setCollectionPosition] = useState<FolderPosition>();
+  const reload = useCallback(
+    (position?: FolderPosition) => {
+      setCollectionPosition(position);
+      setLoad({ token, status: 'loading', data: null, error: null });
+      setAttempt((value) => value + 1);
+    },
+    [token],
+  );
 
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    requestData<PublicShareDTO>(focusedPath(token), { signal })
-      .then((res) => {
-        if (signal.aborted) return;
-        setLoad({ token, status: 'ready', data: res, error: null });
-      })
-      .catch((err) => {
-        if (signal.aborted) return;
-        setLoad({ token, status: 'error', data: null, error: err });
-      });
-    return () => controller.abort();
+    const timer = window.setTimeout(async () => {
+      try {
+        const data = await api.shares.getPublic(token, focusedPage(), signal);
+        if (!signal.aborted) setLoad({ token, status: 'ready', data, error: null });
+      } catch (error) {
+        if (!signal.aborted) setLoad({ token, status: 'error', data: null, error });
+      }
+    }, 0);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
   }, [token, attempt]);
 
-  const loading = load.token !== token || load.status === 'loading';
+  const expiry = load.data?.expires_at;
+  const expired = isExpired(expiry);
+  useEffect(() => {
+    if (!expiry || expired) return;
+    const at = Date.parse(expiry);
+    if (!Number.isFinite(at)) return;
+    let timer: number;
+    function schedule() {
+      const remaining = at - Date.now();
+      if (remaining <= 0) reload();
+      else timer = window.setTimeout(schedule, Math.min(remaining, 2_147_483_647));
+    }
+    schedule();
+    return () => window.clearTimeout(timer);
+  }, [expiry, expired, reload]);
 
-  if (loading && !load.data) {
+  if (load.token !== token || load.status === 'loading') {
     return <Spinner className="my-auto" />;
   }
 
-  const expired = isExpired(load.data?.expires_at);
   if (load.status === 'error' || !load.data || expired) {
     return (
       <ShareErrorCard
@@ -1213,31 +1232,22 @@ function ShareBody({ token }: { token: string }) {
               : '该分享已过期'
             : describeShareError(load.error, locale)
         }
-        onRetry={() => {
-          setLoad({ token: '', status: 'loading', data: null, error: null });
-          setAttempt((value) => value + 1);
-        }}
+        onRetry={() => reload(collectionPosition)}
       />
     );
   }
 
   const data = load.data;
 
-  const reload = () => {
-    setLoad({ token, status: 'loading', data, error: null });
-    setAttempt((v) => v + 1);
-  };
   return (
     <>
       <div className="mb-2 flex flex-wrap justify-end gap-2">
-        {!loading && !data.locked && !data.payment_required && !data.upload_only && (
+        {!data.locked && !data.payment_required && !data.upload_only && (
           <CopyShareLink token={token} />
         )}
         <ReportButton shareId={data.share_id} />
       </div>
-      {loading ? (
-        <Spinner />
-      ) : data.locked ? (
+      {data.locked ? (
         <UnlockCard
           token={token}
           data={data}
@@ -1268,11 +1278,16 @@ function ShareBody({ token }: { token: string }) {
         ) : (
           <ShareErrorCard
             message={en ? 'This link is not accepting files.' : '此链接已停止收集文件'}
-            onRetry={reload}
+            onRetry={() => reload()}
           />
         )
       ) : (
-        <UnlockedView token={token} data={data} reload={reload} />
+        <UnlockedView
+          token={token}
+          data={data}
+          reload={reload}
+          collectionPosition={collectionPosition}
+        />
       )}
     </>
   );

@@ -410,9 +410,16 @@ export interface ShareDTO {
   created_at: string;
 }
 
+export const SHARE_PAGE_SIZE = 10;
+type PublicShareQuery = { node_id?: string; page: number; limit: number };
+type PublicShareNode = NodeDTO & { actions?: string[] };
+
 export interface PublicShareDTO {
   upload_only?: boolean;
   max_upload_bytes?: string;
+  payment_required?: boolean;
+  price_cents?: number;
+  auth_version?: number;
   is_collection?: boolean;
   item_count?: number;
   share_id: string;
@@ -424,8 +431,9 @@ export interface PublicShareDTO {
   file_type: NodeDTO['file_type'];
   allow_preview?: boolean;
   allow_download?: boolean;
-  node?: NodeDTO;
-  children?: NodeDTO[];
+  node?: PublicShareNode;
+  children?: PublicShareNode[];
+  children_page?: AdminPage<PublicShareNode>;
 }
 
 export interface TrashItemDTO {
@@ -898,6 +906,25 @@ function saveShare(token: string, body: SaveShareRequest, background?: CopyBackg
   return requestData<CopyResult>(path + query({ background }), { method: 'POST', body });
 }
 
+function publicChildrenPage(
+  token: string,
+  parentId: string,
+  page: number,
+  q: string,
+  signal?: AbortSignal,
+) {
+  const params = new URLSearchParams({
+    parent_id: parentId,
+    page: String(page),
+    limit: String(SHARE_PAGE_SIZE),
+    q,
+  });
+  return requestData<AdminPage<PublicShareNode>>(
+    `/api/v1/public/shares/${encodeURIComponent(token)}/children?${params}`,
+    { signal },
+  );
+}
+
 const adminBase = '/api/v1/admin';
 const resource = (name: string, id: string) =>
   adminBase + '/' + name + '/' + encodeURIComponent(id);
@@ -1368,13 +1395,16 @@ export const api = {
         { method: 'POST', body: password ? { password } : {} },
       );
     },
-    getPublic(token: string) {
-      return requestData<PublicShareDTO>(`/api/v1/public/shares/${encodeURIComponent(token)}`);
+    getPublic(token: string, params?: PublicShareQuery, signal?: AbortSignal) {
+      return requestData<PublicShareDTO>(
+        `/api/v1/public/shares/${encodeURIComponent(token)}` + query(params),
+        { signal },
+      );
     },
     save: saveShare,
-    unlockPublic(token: string, code: string) {
+    unlockPublic(token: string, code: string, params?: PublicShareQuery) {
       return requestData<PublicShareDTO>(
-        `/api/v1/public/shares/${encodeURIComponent(token)}/unlock`,
+        `/api/v1/public/shares/${encodeURIComponent(token)}/unlock` + query(params),
         {
           method: 'POST',
           body: { code },
@@ -1387,18 +1417,8 @@ export const api = {
         `/api/v1/public/shares/${encodeURIComponent(token)}/children${q}`,
       );
     },
-    collectionPage(token: string, parentId: string, page: number, q: string, signal?: AbortSignal) {
-      const params = new URLSearchParams({
-        parent_id: parentId,
-        page: String(page),
-        limit: '10',
-        q,
-      });
-      return requestData<AdminPage<NodeDTO>>(
-        `/api/v1/public/shares/${encodeURIComponent(token)}/children?${params}`,
-        { signal },
-      );
-    },
+    publicChildrenPage,
+    collectionPage: publicChildrenPage,
     publicArchiveUrl(token: string) {
       return apiUrl(`/api/v1/public/shares/${encodeURIComponent(token)}/archive`);
     },
