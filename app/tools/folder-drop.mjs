@@ -180,6 +180,16 @@ await withTestDrive(async ({ page, db, tmp, errors }) => {
   await waitForCount('ended', 108);
   await click('[data-transfer-filter="all"]');
   assert.equal(creates.length, 107);
+  const inbox = async () =>
+    page.evaluate(async () => {
+      const { requestData } = await import('/src/lib/api.ts');
+      const [list, count] = await Promise.all([
+        requestData('/api/v1/notifications?category=uploads'),
+        requestData('/api/v1/notifications/unread'),
+      ]);
+      return { files: list.map((event) => event.upload_count), unread: count.unread };
+    });
+  assert.deepEqual(await inbox(), { files: [107], unread: 1 });
   const stored = nodes();
   assert.equal(stored.filter((n) => n.kind === 'file').length, 107);
   assert.equal(stored.filter((n) => n.kind === 'folder').length, 5);
@@ -254,6 +264,7 @@ await withTestDrive(async ({ page, db, tmp, errors }) => {
   await waitForCount('ended', 2);
   assert.equal(creates.length, 109);
   assert.equal(lookups.length, 1);
+  assert.deepEqual(await inbox(), { files: [2, 107], unread: 2 });
   assert.deepEqual(
     nodes()
       .map((n) => n.path)

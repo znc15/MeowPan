@@ -70,6 +70,7 @@ try {
     const trace = (window.trace = {
       creates: [],
       parts: [],
+      batches: [],
       ids: {},
       active: 0,
       peak: 0,
@@ -118,6 +119,7 @@ try {
         return real(url, options);
       if (!path.startsWith('/api/v1/uploads')) return ok([]);
       options.headers['X-Test-User'] = user.id;
+      if (path.endsWith('/complete')) trace.batches.push(options.headers['X-Upload-Batch']);
       if (path.endsWith('/uploads')) {
         const body = JSON.parse(options.body);
         const name = body.display_name;
@@ -349,11 +351,15 @@ try {
   assert.equal(await parts(), '1223');
   assert.equal(await page.evaluate(() => window.trace.creates.length), 1);
 
-  await upload('reload.txt');
+  await upload('reload.txt', 'sibling.txt');
   await rowText('reload.txt', '分片上传中断');
+  await rowText('sibling.txt', '100%');
+  const originalBatch = await page.evaluate(() => window.trace.batches.at(-1));
+  assert.ok(originalBatch);
   await page.reload({ waitUntil: 'domcontentloaded' });
   await upload('reload.txt');
   await rowText('reload.txt', '100%');
+  assert.equal(await page.evaluate(() => window.trace.batches[0]), originalBatch);
   assert.equal(await parts(), '2');
   assert.equal(await page.evaluate(() => window.trace.creates.length), 0);
 

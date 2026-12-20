@@ -92,13 +92,20 @@ func TestUploadBrowser(t *testing.T) {
 	if got := interrupted.Load(); got != 5 {
 		t.Fatalf("interrupted PUTs = %d, want 5", got)
 	}
-	checkUploadQuota(t, h, 11*3072+9, 0)
+	checkUploadQuota(t, h, 12*3072+9, 0)
+	var count int
+	if err := h.db.QueryRow(ctx, `SELECT COUNT(*) FROM notify_events WHERE user_id='usr-a'
+		AND detail IN ('reload.txt','sibling.txt') AND upload_batch_id=(
+			SELECT upload_batch_id FROM notify_events WHERE user_id='usr-a' AND detail='reload.txt'
+		)`).Scan(&count); err != nil || count != 2 {
+		t.Fatalf("batch after resuming: %d uploads, err=%v", count, err)
+	}
 	var parent string
 	if err := h.db.QueryRow(ctx, "SELECT parent_id FROM nodes WHERE display_name = 'child.txt'").Scan(&parent); err != nil || parent != folder.ID {
 		t.Fatalf("existing directory not reused: %q, err=%v", parent, err)
 	}
 	var sessions int
-	if err := h.db.QueryRow(ctx, "SELECT COUNT(*) FROM upload_sessions").Scan(&sessions); err != nil || sessions != 20 {
+	if err := h.db.QueryRow(ctx, "SELECT COUNT(*) FROM upload_sessions").Scan(&sessions); err != nil || sessions != 21 {
 		t.Fatalf("expected one session per file, got %d, err=%v", sessions, err)
 	}
 }
