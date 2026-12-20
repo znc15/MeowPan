@@ -193,3 +193,35 @@ test('remaining time is localized', () => {
   assert.equal(formatRemainingTime(90, true), '1m 30s left');
   assert.equal(formatRemainingTime(3600, false), '剩余 1小时');
 });
+
+test('single-file and ZIP downloads stay outside upload batches', () => {
+  const transfers = [
+    file('u1', '项目/a.txt', { batchId: 'batch', status: 'uploading' }),
+    file('u2', '项目/b.txt', { batchId: 'batch', status: 'queued' }),
+    file('dl', '报告.pdf', {
+      downloadId: 'node-report',
+      batchId: 'batch',
+      status: 'downloading',
+      size: 4000,
+      confirmedBytes: 1000,
+      progress: 25,
+    }),
+    file('zip', '项目', {
+      archiveIds: ['node-a', 'node-b'],
+      batchId: 'batch',
+      status: 'downloading',
+    }),
+  ];
+  const groups = groupTransfers(transfers);
+  assert.deepEqual(
+    groups.map((group) => group.batchId),
+    ['batch'],
+  );
+  assert.deepEqual(
+    groups[0].items.map((item) => item.id),
+    ['u1', 'u2'],
+  );
+  assert.deepEqual(groups[0].pausable, ['u1', 'u2']);
+  assert.equal(groups[0].totalBytes, 2000);
+  assert.deepEqual(groupTransfers([transfers[2], transfers[3]], 'batch'), []);
+});
