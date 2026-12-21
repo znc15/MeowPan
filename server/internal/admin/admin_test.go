@@ -21,7 +21,9 @@ import (
 
 // ---------- fakes ----------
 
-type fakeAuth struct{}
+type fakeAuth struct {
+	denyRecentAuth bool
+}
 
 func principalFromRequest(r *http.Request) *domain.Principal {
 	if p := domain.PrincipalFromContext(r.Context()); p != nil {
@@ -71,7 +73,7 @@ func (f *fakeAuth) RequireRole(roles ...string) func(http.Handler) http.Handler 
 	}
 }
 func (f *fakeAuth) RequireCSRF(next http.Handler) http.Handler             { return next }
-func (f *fakeAuth) VerifyRecentAuth(*domain.Principal, time.Duration) bool { return true }
+func (f *fakeAuth) VerifyRecentAuth(*domain.Principal, time.Duration) bool { return !f.denyRecentAuth }
 func (f *fakeAuth) CreateSessionForUser(ctx context.Context, w http.ResponseWriter, r *http.Request, userID string, rememberMe bool) (string, string, error) {
 	return "sess-" + userID, "csrf", nil
 }
@@ -111,6 +113,7 @@ type adminEnv struct {
 	t        *testing.T
 	db       *db.DB
 	cfg      *config.Config
+	auth     *fakeAuth
 	svc      *Service
 	mux      *http.ServeMux
 	metrics  *httpwrap.Metrics
@@ -149,10 +152,11 @@ func newAdminEnv(t *testing.T) *adminEnv {
 		{ID: "pol-local", Name: "本地 SSD", Driver: "local", Enabled: true, IsDefault: true},
 		{ID: "pol-s3", Name: "S3 兼容存储", Driver: "s3", Enabled: false},
 	}}
-	svc := NewService(database, cfg, &fakeAuth{}, registry, metrics)
+	auth := &fakeAuth{}
+	svc := NewService(database, cfg, auth, registry, metrics)
 	mux := http.NewServeMux()
 	svc.RegisterRoutes(mux)
-	return &adminEnv{t: t, db: database, cfg: cfg, svc: svc, mux: mux, metrics: metrics, registry: registry}
+	return &adminEnv{t: t, db: database, cfg: cfg, auth: auth, svc: svc, mux: mux, metrics: metrics, registry: registry}
 }
 
 func (e *adminEnv) do(method, target string, body []byte, userID, role string) *httptest.ResponseRecorder {

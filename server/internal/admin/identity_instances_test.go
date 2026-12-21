@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/meowpan/server/internal/db"
+	"github.com/meowpan/server/internal/domain"
 )
 
 func TestIdentityDiscoveryAndSettings(t *testing.T) {
@@ -342,4 +343,54 @@ func TestBuiltinAndQQDeleteAndReconfigure(t *testing.T) {
 	if !restoredQQ.Configured || !restoredQQ.Enabled || !restoredQQ.Ready || !restoredQQ.Available || restoredQQ.ClientID != "qq-app-2" {
 		t.Fatalf("expected restored qq: %+v", restoredQQ)
 	}
+}
+
+func TestIdentityInstanceSaveAndDeleteAuthPolicy(t *testing.T) {
+	e := newAdminEnv(t)
+	e.cfg.BaseURL = "https://drive.example"
+	e.auth.denyRecentAuth = true
+
+	const target = "/api/v1/admin/settings/oauth-login/miaomc-stale"
+	payload := `{
+		"display_name": "MIAOMC 通行证",
+		"enabled": true,
+		"client_id": "app-miaomc-stale",
+		"client_secret": "sensitive-value"
+	}`
+
+	// Browser admin session without recent auth (>15m) can save and delete.
+	var created db.Provider
+	e.call("PATCH", "settings/oauth-login/miaomc-stale", payload, http.StatusOK, &created)
+	if created.ProviderKey != "miaomc-stale" || created.Protocol != "miaomc" || !created.Available {
+		t.Fatalf("unexpected miaomc provider: %+v", created)
+	}
+
+	// API token principal is still rejected with 403 on both PATCH and DELETE.
+	tokenPrincipal := &domain.Principal{
+		UserID:     "usr-admin",
+		Email:      "admin@test.local",
+		Role:       domain.RoleAdmin,
+		TokenScope: "admin:write",
+	}
+	doWithToken := func(method, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, target, strings.NewReader(body))
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		req = req.WithContext(domain.ContextWithPrincipal(req.Context(), tokenPrincipal))
+		rec := httptest.NewRecorder()
+		e.mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	if rec := doWithToken(http.MethodPatch, payload); rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for API token PATCH, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := doWithToken(http.MethodDelete, ""); rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for API token DELETE, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Browser admin session without recent auth can delete the provider.
+	e.call("DELETE", "settings/oauth-login/miaomc-stale", "", http.StatusNoContent, nil)
+	e.checkInt(0, "SELECT COUNT(*) FROM oauth_providers WHERE provider_key='miaomc-stale'")
 }

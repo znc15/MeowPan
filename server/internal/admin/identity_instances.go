@@ -235,8 +235,8 @@ func (s *Service) saveInstance(r *http.Request, key string, req loginChange) (an
 	if key != "qq" && !instanceKey.MatchString(key) {
 		return nil, invalid("provider_key", "实例标识无效")
 	}
-	if actor.TokenScope != "" || !s.authSvc.VerifyRecentAuth(actor, 15*time.Minute) {
-		return nil, domain.NewAPIError(403, domain.CodePermissionDenied, "请重新登录后修改身份服务", false)
+	if actor == nil || actor.TokenScope != "" {
+		return nil, domain.NewAPIError(403, domain.CodePermissionDenied, "请使用浏览器管理员会话修改身份服务", false)
 	}
 
 	protoReq := ""
@@ -624,8 +624,8 @@ func (s *Service) saveInstance(r *http.Request, key string, req loginChange) (an
 func (s *Service) deleteLogin(r *http.Request) (any, error) {
 	ctx, key := r.Context(), r.PathValue("provider_key")
 	actor := domain.PrincipalFromContext(ctx)
-	if actor == nil || actor.TokenScope != "" || !s.authSvc.VerifyRecentAuth(actor, 15*time.Minute) {
-		return nil, domain.NewAPIError(403, domain.CodePermissionDenied, "请重新登录后删除身份服务", false)
+	if actor == nil || actor.TokenScope != "" {
+		return nil, domain.NewAPIError(403, domain.CodePermissionDenied, "请使用浏览器管理员会话删除身份服务", false)
 	}
 	isSeededBuiltin := key == "google" || key == "entra" || key == "github"
 	err := s.mutate(r, "login.delete", "oauth_provider", key, func(tx *db.Tx) error {
