@@ -18,6 +18,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -30,18 +31,83 @@ import (
 )
 
 const (
-	oauthSIDCookieName = "meowpan_oauth_sid"
-	oauthStateTTL      = 10 * time.Minute
+	oauthSIDCookieName      = "meowpan_oauth_sid"
+	oauthStateTTL           = 10 * time.Minute
+	callbackFlightRetention = 60 * time.Second
+	callbackWorkTimeout     = 30 * time.Second
 )
+
+type oauthExchangeError struct {
+	stage  string
+	reason string
+	err    error
+}
+
+func (e *oauthExchangeError) Error() string {
+	if e.err != nil {
+		return e.err.Error()
+	}
+	return e.stage + ":" + e.reason
+}
+
+func (e *oauthExchangeError) Unwrap() error { return e.err }
+
+func classifyExchangeError(defaultStage string, err error) (string, string) {
+	if err == nil {
+		return defaultStage, "unknown"
+	}
+	var ex *oauthExchangeError
+	if errors.As(err, &ex) {
+		return ex.stage, ex.reason
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return defaultStage, "timeout"
+	}
+	if errors.Is(err, context.Canceled) {
+		return defaultStage, "canceled"
+	}
+	return defaultStage, "exchange_failed"
+}
+
+type callbackFlight struct {
+	providerKey string
+	purpose     string
+	sessionID   string
+	userID      string
+	origin      string
+
+	done chan struct{}
+
+	// Populated before closing done.
+	redirectTo  string
+	loginUserID string
+	loginRole   string
+	apiErr      *domain.APIError
+
+	loginAuditOnce sync.Once
+
+	// Guarded by Service.callbacksMu.
+	completed bool
+	expiresAt time.Time
+}
+
+type callbackOutcome struct {
+	redirectTo  string
+	loginUserID string
+	loginRole   string
+	apiErr      *domain.APIError
+}
 
 // Service implements the OAuth2/OIDC provider registry and callback flows.
 type Service struct {
-	db         *db.DB
-	cfg        *config.Config
-	authSvc    domain.AuthService
-	vault      *Vault
-	httpClient *http.Client
-	jwks       *jwksCache
+	db          *db.DB
+	cfg         *config.Config
+	authSvc     domain.AuthService
+	vault       *Vault
+	httpClient  *http.Client
+	jwks        *jwksCache
+	callbacksMu sync.Mutex
+	callbacks   map[string]*callbackFlight
 }
 
 // NewService constructs an OAuth service.
@@ -56,6 +122,7 @@ func NewService(database *db.DB, cfg *config.Config, authSvc domain.AuthService,
 		vault:      vault,
 		httpClient: httpClient,
 		jwks:       newJWKSCache(),
+		callbacks:  make(map[string]*callbackFlight),
 	}
 }
 
@@ -562,6 +629,136 @@ func (s *Service) doStart(w http.ResponseWriter, r *http.Request, prov *provider
 	})
 }
 
+func (s *Service) cleanupCallbacksLocked(now time.Time) {
+	for k, f := range s.callbacks {
+		if now.After(f.expiresAt) {
+			delete(s.callbacks, k)
+		}
+	}
+}
+
+func (s *Service) lookupCallbackFlight(stateHash string) *callbackFlight {
+	now := time.Now()
+	s.callbacksMu.Lock()
+	defer s.callbacksMu.Unlock()
+	if s.callbacks == nil {
+		return nil
+	}
+	s.cleanupCallbacksLocked(now)
+	return s.callbacks[stateHash]
+}
+
+func (s *Service) acquireOrJoinCallbackFlight(stateHash string, candidate *callbackFlight) (*callbackFlight, bool) {
+	now := time.Now()
+	s.callbacksMu.Lock()
+	defer s.callbacksMu.Unlock()
+	if s.callbacks == nil {
+		s.callbacks = make(map[string]*callbackFlight)
+	}
+	s.cleanupCallbacksLocked(now)
+	if existing, ok := s.callbacks[stateHash]; ok {
+		return existing, false
+	}
+	candidate.expiresAt = now.Add(callbackWorkTimeout + callbackFlightRetention)
+	s.callbacks[stateHash] = candidate
+	return candidate, true
+}
+
+func (s *Service) finishCallbackFlight(stateHash string, f *callbackFlight, retain bool) {
+	now := time.Now()
+	s.callbacksMu.Lock()
+	defer s.callbacksMu.Unlock()
+	f.completed = true
+	if retain {
+		f.expiresAt = now.Add(callbackFlightRetention)
+	} else if s.callbacks[stateHash] == f {
+		delete(s.callbacks, stateHash)
+	}
+	s.cleanupCallbacksLocked(now)
+}
+
+func (s *Service) consumeCallbackFlight(stateHash string, f *callbackFlight) {
+	s.callbacksMu.Lock()
+	defer s.callbacksMu.Unlock()
+	if s.callbacks[stateHash] == f {
+		delete(s.callbacks, stateHash)
+	}
+}
+
+func (s *Service) callbackSessionMatches(r *http.Request, f *callbackFlight, providerKey, routePurpose string) bool {
+	if f == nil || f.providerKey != providerKey {
+		return false
+	}
+	if f.purpose != routePurpose && !(routePurpose == "login" && (f.purpose == "bind" || f.purpose == "add")) {
+		return false
+	}
+	if f.purpose == "login" {
+		c, err := r.Cookie(oauthSIDCookieName)
+		if err != nil || c.Value == "" || len(c.Value) != len(f.sessionID) {
+			return false
+		}
+		return subtle.ConstantTimeCompare([]byte(c.Value), []byte(f.sessionID)) == 1
+	}
+	principal := domain.PrincipalFromContext(r.Context())
+	if principal == nil || principal.UserID == "" || principal.UserID != f.userID ||
+		principal.SessionID == "" || len(principal.SessionID) != len(f.sessionID) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(principal.SessionID), []byte(f.sessionID)) == 1
+}
+
+func (s *Service) deliverCallbackFlight(w http.ResponseWriter, r *http.Request, f *callbackFlight) bool {
+	if r.Context().Err() != nil {
+		return false
+	}
+	if f.origin != "" {
+		r = r.WithContext(context.WithValue(r.Context(), frontendOriginKey{}, f.origin))
+	}
+	if f.redirectTo != "" && f.loginUserID != "" {
+		if s.authSvc == nil {
+			httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "认证服务不可用", true))
+			return r.Context().Err() == nil
+		}
+		ctx := r.Context()
+		if f.purpose == "add" {
+			ctx = auth.WithAccountAddition(ctx)
+			r = r.WithContext(ctx)
+		}
+		if _, _, err := s.authSvc.CreateSessionForUser(ctx, w, r, f.loginUserID, false); err != nil {
+			redirectOAuthError(w, r, f.redirectTo, "session_failed")
+			return r.Context().Err() == nil
+		}
+		f.loginAuditOnce.Do(func() {
+			s.audit(context.WithoutCancel(ctx), "oauth.login", f.loginUserID, f.loginRole, "user", f.loginUserID, "", map[string]any{
+				"provider_key": f.providerKey,
+			})
+		})
+		redirectSuccess(w, r, f.redirectTo)
+		return r.Context().Err() == nil
+	}
+	if f.redirectTo != "" {
+		redirectSuccess(w, r, f.redirectTo)
+		return r.Context().Err() == nil
+	}
+	if f.apiErr != nil {
+		httpwrap.WriteError(w, r, f.apiErr)
+		return r.Context().Err() == nil
+	}
+	httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "授权处理失败", true))
+	return r.Context().Err() == nil
+}
+
+func (s *Service) replayCallbackFlight(w http.ResponseWriter, r *http.Request, stateHash string, f *callbackFlight) {
+	select {
+	case <-f.done:
+	case <-r.Context().Done():
+		return
+	}
+	if s.deliverCallbackFlight(w, r, f) {
+		s.consumeCallbackFlight(stateHash, f)
+	}
+}
+
 func (s *Service) handleCallback(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
@@ -569,7 +766,8 @@ func (s *Service) handleCallback(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 
 	providerKey := r.PathValue("provider")
-	purpose := r.PathValue("purpose")
+	routePurpose := r.PathValue("purpose")
+	purpose := routePurpose
 	if p := domain.PrincipalFromContext(r.Context()); purpose == "drive" && (p == nil || p.Role != domain.RoleAdmin) {
 		httpwrap.WriteError(w, r, domain.NewAPIError(403, domain.CodePermissionDenied, "仅限管理员使用存储授权", false))
 		return
@@ -634,6 +832,10 @@ func (s *Service) handleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if consumedNull.Valid && consumedNull.String != "" {
+		if flight := s.lookupCallbackFlight(stateHash); s.callbackSessionMatches(r, flight, providerKey, routePurpose) {
+			s.replayCallbackFlight(w, r, stateHash, flight)
+			return
+		}
 		httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusBadRequest, domain.CodeInvalidArgument, "授权状态已被使用，请重新发起授权", false))
 		return
 	}
@@ -685,21 +887,10 @@ func (s *Service) handleCallback(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Atomically consume the state exactly once.
-	res, err := s.db.Exec(r.Context(), `
-		UPDATE oauth_states SET consumed_at = ? WHERE state_hash = ? AND consumed_at IS NULL
-	`, time.Now().UTC().Format(time.RFC3339Nano), stateHash)
-	if err != nil {
-		httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "消费授权状态失败", true))
-		return
-	}
-	if n, _ := res.RowsAffected(); n != 1 {
-		httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusBadRequest, domain.CodeInvalidArgument, "授权状态已被使用，请重新发起授权", false))
-		return
-	}
-
+	var origin string
 	if target, e := url.Parse(returnTo); e == nil && target.IsAbs() && target.User == nil {
-		if origin := s.frontendOrigin(target.Scheme + "://" + target.Host); origin != "" {
+		if o := s.frontendOrigin(target.Scheme + "://" + target.Host); o != "" {
+			origin = o
 			r = r.WithContext(context.WithValue(r.Context(), frontendOriginKey{}, origin))
 			returnTo = strings.TrimPrefix(returnTo, origin)
 		}
@@ -709,63 +900,118 @@ func (s *Service) handleCallback(w http.ResponseWriter, r *http.Request) {
 		safeReturn = "/"
 	}
 
-	if prov.Protocol == "miaomc" {
-		ident, err := s.completeMIAOMCCallback(r.Context(), prov, stateParam)
-		if err != nil {
-			s.audit(r.Context(), "oauth.token_exchange_failed", "", "", "", "", "warn", map[string]any{
-				"provider_key": providerKey, "purpose": purpose,
-			})
-			redirectOAuthError(w, r, safeReturn, "token_exchange_failed")
+	// Register the flight before atomically consuming oauth_states so concurrent
+	// same-session callbacks never observe consumed_at != NULL without an active flight.
+	flight, leader := s.acquireOrJoinCallbackFlight(stateHash, &callbackFlight{
+		providerKey: providerKey,
+		purpose:     purpose,
+		sessionID:   sessionID,
+		userID:      stateUserID,
+		origin:      origin,
+		done:        make(chan struct{}),
+	})
+	if !leader {
+		if s.callbackSessionMatches(r, flight, providerKey, routePurpose) {
+			s.replayCallbackFlight(w, r, stateHash, flight)
 			return
+		}
+		httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusBadRequest, domain.CodeInvalidArgument, "授权状态已被使用，请重新发起授权", false))
+		return
+	}
+
+	delivered := false
+	retainOnCancel := true
+	defer func() {
+		s.finishCallbackFlight(stateHash, flight, retainOnCancel && !delivered)
+		close(flight.done)
+	}()
+
+	// Atomically consume the state exactly once.
+	res, err := s.db.Exec(r.Context(), `
+		UPDATE oauth_states SET consumed_at = ? WHERE state_hash = ? AND consumed_at IS NULL
+	`, time.Now().UTC().Format(time.RFC3339Nano), stateHash)
+	if err != nil {
+		retainOnCancel = false
+		flight.apiErr = domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "消费授权状态失败", true)
+		delivered = s.deliverCallbackFlight(w, r, flight)
+		return
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		retainOnCancel = false
+		flight.apiErr = domain.NewAPIError(http.StatusBadRequest, domain.CodeInvalidArgument, "授权状态已被使用，请重新发起授权", false)
+		delivered = s.deliverCallbackFlight(w, r, flight)
+		return
+	}
+
+	// Detach upstream redemption and DB completion from request cancellation so a
+	// premature browser disconnect or duplicate navigation never aborts mid-flight.
+	workCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), callbackWorkTimeout)
+	defer cancel()
+
+	outcome := s.executeCallbackWork(workCtx, prov, providerKey, purpose, stateParam, stateHash, verifierEnc, nonce, safeReturn, q, principal)
+	flight.redirectTo = outcome.redirectTo
+	flight.loginUserID = outcome.loginUserID
+	flight.loginRole = outcome.loginRole
+	flight.apiErr = outcome.apiErr
+
+	delivered = s.deliverCallbackFlight(w, r, flight)
+}
+
+func (s *Service) executeCallbackWork(
+	workCtx context.Context,
+	prov *providerRow,
+	providerKey, purpose, stateParam, stateHash, verifierEnc, nonce, safeReturn string,
+	q url.Values,
+	principal *domain.Principal,
+) callbackOutcome {
+	if prov.Protocol == "miaomc" {
+		ident, err := s.completeMIAOMCCallback(workCtx, prov, stateParam)
+		if err != nil {
+			stage, reason := classifyExchangeError("token_exchange", err)
+			s.audit(workCtx, "oauth.token_exchange_failed", "", "", "", "", "warn", map[string]any{
+				"provider_key": providerKey, "purpose": purpose, "stage": stage, "reason": reason,
+			})
+			return callbackOutcome{redirectTo: oauthErrorRedirectTarget(safeReturn, "token_exchange_failed")}
 		}
 		switch purpose {
 		case "add", "login":
-			if purpose == "add" {
-				r = r.WithContext(auth.WithAccountAddition(r.Context()))
-			}
-			s.completeLoginWithIdentity(w, r, prov, ident, safeReturn)
+			return s.resolveLoginWithIdentity(workCtx, prov, ident, safeReturn)
 		case "bind":
-			s.completeBindWithIdentity(w, r, prov, ident, safeReturn, principal)
+			return s.resolveBindWithIdentity(workCtx, prov, ident, safeReturn, principal)
 		}
-		return
+		return callbackOutcome{redirectTo: safeReturn}
 	}
 
 	if prov.Protocol == "rainbow" {
 		code := strings.TrimSpace(q.Get("code"))
 		if code == "" {
-			redirectOAuthError(w, r, safeReturn, "invalid_request")
-			return
+			return callbackOutcome{redirectTo: oauthErrorRedirectTarget(safeReturn, "invalid_request")}
 		}
 		expectedChannel := strings.ToLower(strings.TrimSpace(nonce))
 		queryType := strings.ToLower(strings.TrimSpace(q.Get("type")))
 		if queryType != "" && expectedChannel != "" && queryType != expectedChannel {
-			redirectOAuthError(w, r, safeReturn, "invalid_request")
-			return
+			return callbackOutcome{redirectTo: oauthErrorRedirectTarget(safeReturn, "invalid_request")}
 		}
 		allowed := prov.rainbowTypes()
 		loginType := firstNonEmptyStr(expectedChannel, queryType, allowed[0])
 		if !slices.Contains(allowed, loginType) {
-			redirectOAuthError(w, r, safeReturn, "invalid_request")
-			return
+			return callbackOutcome{redirectTo: oauthErrorRedirectTarget(safeReturn, "invalid_request")}
 		}
-		ident, err := s.completeRainbowCallback(r.Context(), prov, loginType, code)
+		ident, err := s.completeRainbowCallback(workCtx, prov, loginType, code)
 		if err != nil {
-			s.audit(r.Context(), "oauth.token_exchange_failed", "", "", "", "", "warn", map[string]any{
-				"provider_key": providerKey, "purpose": purpose,
+			stage, reason := classifyExchangeError("rainbow_callback", err)
+			s.audit(workCtx, "oauth.token_exchange_failed", "", "", "", "", "warn", map[string]any{
+				"provider_key": providerKey, "purpose": purpose, "stage": stage, "reason": reason,
 			})
-			redirectOAuthError(w, r, safeReturn, "token_exchange_failed")
-			return
+			return callbackOutcome{redirectTo: oauthErrorRedirectTarget(safeReturn, "token_exchange_failed")}
 		}
 		switch purpose {
 		case "add", "login":
-			if purpose == "add" {
-				r = r.WithContext(auth.WithAccountAddition(r.Context()))
-			}
-			s.completeLoginWithIdentity(w, r, prov, ident, safeReturn)
+			return s.resolveLoginWithIdentity(workCtx, prov, ident, safeReturn)
 		case "bind":
-			s.completeBindWithIdentity(w, r, prov, ident, safeReturn, principal)
+			return s.resolveBindWithIdentity(workCtx, prov, ident, safeReturn, principal)
 		}
-		return
+		return callbackOutcome{redirectTo: safeReturn}
 	}
 
 	if providerErr := q.Get("error"); providerErr != "" {
@@ -773,44 +1019,39 @@ func (s *Service) handleCallback(w http.ResponseWriter, r *http.Request) {
 		if providerErr != "access_denied" {
 			errCode = "provider_error"
 		}
-		s.audit(r.Context(), "oauth.callback_denied", "", "", "", "", "", map[string]any{
+		s.audit(workCtx, "oauth.callback_denied", "", "", "", "", "", map[string]any{
 			"provider_key": providerKey, "purpose": purpose, "error": errCode,
 		})
-		redirectOAuthError(w, r, safeReturn, errCode)
-		return
+		return callbackOutcome{redirectTo: oauthErrorRedirectTarget(safeReturn, errCode)}
 	}
 	code := q.Get("code")
 	if code == "" {
-		redirectOAuthError(w, r, safeReturn, "invalid_request")
-		return
+		return callbackOutcome{redirectTo: oauthErrorRedirectTarget(safeReturn, "invalid_request")}
 	}
 	verifier, err := s.openStateValue(verifierEnc, "oauth_state|"+stateHash)
 	if err != nil {
-		httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "无法解密授权校验值", true))
-		return
+		return callbackOutcome{apiErr: domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "无法解密授权校验值", true)}
 	}
 
 	secret := s.resolveClientSecret(prov)
-	tok, err := s.exchangeCode(r.Context(), prov, code, verifier, secret)
+	tok, err := s.exchangeCode(workCtx, prov, code, verifier, secret)
 	if err != nil {
-		s.audit(r.Context(), "oauth.token_exchange_failed", "", "", "", "", "", map[string]any{
-			"provider_key": providerKey, "purpose": purpose,
+		stage, reason := classifyExchangeError("token_exchange", err)
+		s.audit(workCtx, "oauth.token_exchange_failed", "", "", "", "", "", map[string]any{
+			"provider_key": providerKey, "purpose": purpose, "stage": stage, "reason": reason,
 		})
-		redirectOAuthError(w, r, safeReturn, "token_exchange_failed")
-		return
+		return callbackOutcome{redirectTo: oauthErrorRedirectTarget(safeReturn, "token_exchange_failed")}
 	}
 
 	switch purpose {
 	case "add", "login":
-		if purpose == "add" {
-			r = r.WithContext(auth.WithAccountAddition(r.Context()))
-		}
-		s.completeLogin(w, r, prov, tok, nonce, safeReturn)
+		return s.resolveLogin(workCtx, prov, tok, nonce, safeReturn)
 	case "bind":
-		s.completeBind(w, r, prov, tok, nonce, safeReturn, principal)
+		return s.resolveBind(workCtx, prov, tok, nonce, safeReturn, principal)
 	case "drive":
-		s.completeDrive(w, r, prov, tok, safeReturn, principal)
+		return s.resolveDrive(workCtx, prov, tok, safeReturn, principal)
 	}
+	return callbackOutcome{redirectTo: safeReturn}
 }
 
 type frontendOriginKey struct{}
@@ -828,7 +1069,7 @@ func (s *Service) frontendOrigin(origin string) string {
 	return ""
 }
 
-func redirectOAuthError(w http.ResponseWriter, r *http.Request, returnTo, code string) {
+func oauthErrorRedirectTarget(returnTo, code string) string {
 	u, err := url.Parse(returnTo)
 	if err != nil || u.Scheme != "" || u.Host != "" {
 		u = &url.URL{Path: "/"}
@@ -836,7 +1077,11 @@ func redirectOAuthError(w http.ResponseWriter, r *http.Request, returnTo, code s
 	q := u.Query()
 	q.Set("oauth_error", code)
 	u.RawQuery = q.Encode()
-	redirectSuccess(w, r, u.String())
+	return u.String()
+}
+
+func redirectOAuthError(w http.ResponseWriter, r *http.Request, returnTo, code string) {
+	redirectSuccess(w, r, oauthErrorRedirectTarget(returnTo, code))
 }
 
 func redirectSuccess(w http.ResponseWriter, r *http.Request, returnTo string) {
@@ -1132,17 +1377,16 @@ func (s *Service) fetchGitHubVerifiedEmail(ctx context.Context, prov *providerRo
 	return "", false
 }
 
-func (s *Service) completeLogin(w http.ResponseWriter, r *http.Request, prov *providerRow, tok *tokenResponse, nonce, safeReturn string) {
-	ident, err := s.resolveIdentity(r.Context(), prov, tok, nonce)
+func (s *Service) resolveLogin(ctx context.Context, prov *providerRow, tok *tokenResponse, nonce, safeReturn string) callbackOutcome {
+	ident, err := s.resolveIdentity(ctx, prov, tok, nonce)
 	if err != nil {
-		s.audit(r.Context(), "oauth.oidc_validation_failed", "", "", "", "", "warn", map[string]any{
+		s.audit(ctx, "oauth.oidc_validation_failed", "", "", "", "", "warn", map[string]any{
 			"provider_key": prov.ProviderKey, "purpose": "login",
 		})
-		redirectOAuthError(w, r, safeReturn, "oidc_validation_failed")
-		return
+		return callbackOutcome{redirectTo: oauthErrorRedirectTarget(safeReturn, "oidc_validation_failed")}
 	}
 	tok.AccessToken = ""
-	s.completeLoginWithIdentity(w, r, prov, ident, safeReturn)
+	return s.resolveLoginWithIdentity(ctx, prov, ident, safeReturn)
 }
 
 func sanitizeKey(key string) string {
@@ -1161,32 +1405,28 @@ func sanitizeKey(key string) string {
 	return out
 }
 
-func (s *Service) completeLoginWithIdentity(w http.ResponseWriter, r *http.Request, prov *providerRow, ident *externalIdentity, safeReturn string) {
+func (s *Service) resolveLoginWithIdentity(ctx context.Context, prov *providerRow, ident *externalIdentity, safeReturn string) callbackOutcome {
 	var userID string
-	err := s.db.QueryRow(r.Context(), `
+	err := s.db.QueryRow(ctx, `
 		SELECT user_id FROM user_identities WHERE provider_key = ? AND issuer = ? AND subject = ?
 	`, prov.ProviderKey, ident.Issuer, ident.Subject).Scan(&userID)
 	if err != nil && err != sql.ErrNoRows {
-		httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "查询绑定身份失败", true))
-		return
+		return callbackOutcome{apiErr: domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "查询绑定身份失败", true)}
 	}
 	if err == sql.ErrNoRows {
 		// Never auto-merge with an existing local account by email.
 		if ident.Email != "" {
 			var existingID string
-			err := s.db.QueryRow(r.Context(), `SELECT id FROM users WHERE lower(email) = ?`, strings.ToLower(ident.Email)).Scan(&existingID)
+			err := s.db.QueryRow(ctx, `SELECT id FROM users WHERE lower(email) = ?`, strings.ToLower(ident.Email)).Scan(&existingID)
 			if err == nil {
-				redirectOAuthError(w, r, safeReturn, "account_exists_bind_required")
-				return
+				return callbackOutcome{redirectTo: oauthErrorRedirectTarget(safeReturn, "account_exists_bind_required")}
 			}
 			if err != sql.ErrNoRows {
-				httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "查询账户失败", true))
-				return
+				return callbackOutcome{apiErr: domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "查询账户失败", true)}
 			}
 		}
 		if prov.ProviderKey == "qq" {
-			redirectOAuthError(w, r, safeReturn, "qq_bind_required")
-			return
+			return callbackOutcome{redirectTo: oauthErrorRedirectTarget(safeReturn, "qq_bind_required")}
 		}
 		if ident.Email == "" {
 			requireEmail := true
@@ -1196,60 +1436,44 @@ func (s *Service) completeLoginWithIdentity(w http.ResponseWriter, r *http.Reque
 				requireEmail = false
 			}
 			if requireEmail {
-				redirectOAuthError(w, r, safeReturn, "email_required")
-				return
+				return callbackOutcome{redirectTo: oauthErrorRedirectTarget(safeReturn, "email_required")}
 			}
 			ident.Email = fmt.Sprintf("%s_%s@oauth.meowpan.local", sanitizeKey(prov.ProviderKey), sha256Hex(ident.Issuer + "|" + ident.Subject)[:16])
 			ident.SyntheticEmail = true
 			ident.EmailVerified = false
 		}
-		newUserID, err := s.createExternalUser(r.Context(), prov, ident)
+		newUserID, err := s.createExternalUser(ctx, prov, ident)
 		if err != nil {
 			if errors.Is(err, errDomainDenied) {
-				redirectOAuthError(w, r, safeReturn, "registration_domain_denied")
-				return
+				return callbackOutcome{redirectTo: oauthErrorRedirectTarget(safeReturn, "registration_domain_denied")}
 			}
 			if errors.Is(err, errRegistrationDisabled) {
-				redirectOAuthError(w, r, safeReturn, "registration_disabled")
-				return
+				return callbackOutcome{redirectTo: oauthErrorRedirectTarget(safeReturn, "registration_disabled")}
 			}
 			if errors.Is(err, errEmailExists) {
-				redirectOAuthError(w, r, safeReturn, "account_exists_bind_required")
-				return
+				return callbackOutcome{redirectTo: oauthErrorRedirectTarget(safeReturn, "account_exists_bind_required")}
 			}
-			s.audit(r.Context(), "oauth.register_failed", "", "", "", "", "error", map[string]any{"provider_key": prov.ProviderKey})
-			redirectOAuthError(w, r, safeReturn, "oauth_failed")
-			return
+			s.audit(ctx, "oauth.register_failed", "", "", "", "", "error", map[string]any{"provider_key": prov.ProviderKey})
+			return callbackOutcome{redirectTo: oauthErrorRedirectTarget(safeReturn, "oauth_failed")}
 		}
 		userID = newUserID
 	}
 
 	var status, role string
-	if err := s.db.QueryRow(r.Context(), `SELECT status, role FROM users WHERE id = ?`, userID).Scan(&status, &role); err != nil {
+	if err := s.db.QueryRow(ctx, `SELECT status, role FROM users WHERE id = ?`, userID).Scan(&status, &role); err != nil {
 		if err == sql.ErrNoRows {
-			redirectOAuthError(w, r, safeReturn, "oauth_failed")
-			return
+			return callbackOutcome{redirectTo: oauthErrorRedirectTarget(safeReturn, "oauth_failed")}
 		}
-		httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "读取用户失败", true))
-		return
+		return callbackOutcome{apiErr: domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "读取用户失败", true)}
 	}
 	if status != "active" {
-		redirectOAuthError(w, r, safeReturn, "account_disabled")
-		return
+		return callbackOutcome{redirectTo: oauthErrorRedirectTarget(safeReturn, "account_disabled")}
 	}
-
-	if s.authSvc == nil {
-		httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "认证服务不可用", true))
-		return
+	return callbackOutcome{
+		redirectTo:  safeReturn,
+		loginUserID: userID,
+		loginRole:   role,
 	}
-	if _, _, err := s.authSvc.CreateSessionForUser(r.Context(), w, r, userID, false); err != nil {
-		redirectOAuthError(w, r, safeReturn, "session_failed")
-		return
-	}
-	s.audit(r.Context(), "oauth.login", userID, role, "user", userID, "", map[string]any{
-		"provider_key": prov.ProviderKey,
-	})
-	redirectSuccess(w, r, safeReturn)
 }
 
 var errDomainDenied = errors.New("email domain denied")
@@ -1372,62 +1596,55 @@ func isUniqueConstraintError(err error) bool {
 	return strings.Contains(msg, "unique") || strings.Contains(msg, "duplicate key") || strings.Contains(msg, "constraint")
 }
 
-func (s *Service) completeBind(w http.ResponseWriter, r *http.Request, prov *providerRow, tok *tokenResponse, nonce, safeReturn string, principal *domain.Principal) {
-	ident, err := s.resolveIdentity(r.Context(), prov, tok, nonce)
+func (s *Service) resolveBind(ctx context.Context, prov *providerRow, tok *tokenResponse, nonce, safeReturn string, principal *domain.Principal) callbackOutcome {
+	ident, err := s.resolveIdentity(ctx, prov, tok, nonce)
 	if err != nil {
-		redirectOAuthError(w, r, safeReturn, "oidc_validation_failed")
-		return
+		return callbackOutcome{redirectTo: oauthErrorRedirectTarget(safeReturn, "oidc_validation_failed")}
 	}
 	tok.AccessToken = ""
-	s.completeBindWithIdentity(w, r, prov, ident, safeReturn, principal)
+	return s.resolveBindWithIdentity(ctx, prov, ident, safeReturn, principal)
 }
 
-func (s *Service) completeBindWithIdentity(w http.ResponseWriter, r *http.Request, prov *providerRow, ident *externalIdentity, safeReturn string, principal *domain.Principal) {
+func (s *Service) resolveBindWithIdentity(ctx context.Context, prov *providerRow, ident *externalIdentity, safeReturn string, principal *domain.Principal) callbackOutcome {
 	if principal == nil {
-		redirectOAuthError(w, r, safeReturn, "session_expired")
-		return
+		return callbackOutcome{redirectTo: oauthErrorRedirectTarget(safeReturn, "session_expired")}
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	var existingUserID, existingIdentityID string
-	err := s.db.QueryRow(r.Context(), `
+	err := s.db.QueryRow(ctx, `
 		SELECT id, user_id FROM user_identities WHERE provider_key = ? AND issuer = ? AND subject = ?
 	`, prov.ProviderKey, ident.Issuer, ident.Subject).Scan(&existingIdentityID, &existingUserID)
 	if err == nil {
 		if existingUserID != principal.UserID {
-			redirectOAuthError(w, r, safeReturn, "identity_in_use")
-			return
+			return callbackOutcome{redirectTo: oauthErrorRedirectTarget(safeReturn, "identity_in_use")}
 		}
-		s.audit(r.Context(), "oauth.bind", principal.UserID, principal.Role, "user_identity", existingIdentityID, "", map[string]any{
+		s.audit(ctx, "oauth.bind", principal.UserID, principal.Role, "user_identity", existingIdentityID, "", map[string]any{
 			"provider_key": prov.ProviderKey, "already_bound": true,
 		})
-		redirectSuccess(w, r, safeReturn)
-		return
+		return callbackOutcome{redirectTo: safeReturn}
 	}
 	if err != sql.ErrNoRows {
-		httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "查询绑定身份失败", true))
-		return
+		return callbackOutcome{apiErr: domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "查询绑定身份失败", true)}
 	}
 	verified := 0
 	if ident.EmailVerified {
 		verified = 1
 	}
 	identityID := "idn-" + uuid.NewString()
-	_, err = s.db.Exec(r.Context(), `
+	_, err = s.db.Exec(ctx, `
 		INSERT INTO user_identities (id, user_id, provider_key, issuer, subject, email, email_verified, tenant_id, display_name, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, identityID, principal.UserID, prov.ProviderKey, ident.Issuer, ident.Subject, ident.Email, verified, ident.TenantID, ident.DisplayName, now, now)
 	if err != nil {
 		if isUniqueConstraintError(err) {
-			redirectOAuthError(w, r, safeReturn, "identity_in_use")
-			return
+			return callbackOutcome{redirectTo: oauthErrorRedirectTarget(safeReturn, "identity_in_use")}
 		}
-		httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "绑定身份失败", true))
-		return
+		return callbackOutcome{apiErr: domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "绑定身份失败", true)}
 	}
-	s.audit(r.Context(), "oauth.bind", principal.UserID, principal.Role, "user_identity", identityID, "", map[string]any{
+	s.audit(ctx, "oauth.bind", principal.UserID, principal.Role, "user_identity", identityID, "", map[string]any{
 		"provider_key": prov.ProviderKey, "issuer": ident.Issuer,
 	})
-	redirectSuccess(w, r, safeReturn)
+	return callbackOutcome{redirectTo: safeReturn}
 }
 
 type driveTokenPayload struct {
@@ -1624,22 +1841,19 @@ func (s *Service) fetchDriveProfile(ctx context.Context, prov *providerRow, acce
 	}
 }
 
-func (s *Service) completeDrive(w http.ResponseWriter, r *http.Request, prov *providerRow, tok *tokenResponse, safeReturn string, principal *domain.Principal) {
+func (s *Service) resolveDrive(ctx context.Context, prov *providerRow, tok *tokenResponse, safeReturn string, principal *domain.Principal) callbackOutcome {
 	if principal == nil {
-		redirectOAuthError(w, r, safeReturn, "session_expired")
-		return
+		return callbackOutcome{redirectTo: oauthErrorRedirectTarget(safeReturn, "session_expired")}
 	}
 	if prov.ProviderKey == "google_drive" && strings.TrimSpace(tok.Scope) != "" && !containsString(strings.Fields(tok.Scope), "https://www.googleapis.com/auth/drive.file") {
-		s.audit(r.Context(), "oauth.drive_scope_missing", principal.UserID, principal.Role, "oauth_provider", prov.ProviderKey, "warn", map[string]any{
+		s.audit(ctx, "oauth.drive_scope_missing", principal.UserID, principal.Role, "oauth_provider", prov.ProviderKey, "warn", map[string]any{
 			"provider_key": prov.ProviderKey,
 		})
-		redirectOAuthError(w, r, safeReturn, "drive_scope_missing")
-		return
+		return callbackOutcome{redirectTo: oauthErrorRedirectTarget(safeReturn, "drive_scope_missing")}
 	}
-	profile, err := s.fetchDriveProfile(r.Context(), prov, tok.AccessToken)
+	profile, err := s.fetchDriveProfile(ctx, prov, tok.AccessToken)
 	if err != nil {
-		redirectOAuthError(w, r, safeReturn, "drive_profile_failed")
-		return
+		return callbackOutcome{redirectTo: oauthErrorRedirectTarget(safeReturn, "drive_profile_failed")}
 	}
 	remoteSubject := profile.Subject
 
@@ -1650,7 +1864,7 @@ func (s *Service) completeDrive(w http.ResponseWriter, r *http.Request, prov *pr
 	var oldVersion int
 	var oldCiphertext, oldNonce, oldWrapped, oldKeyVersion string
 	existing := false
-	err = s.db.QueryRow(r.Context(), `
+	err = s.db.QueryRow(ctx, `
 		SELECT id, record_version, token_ciphertext, token_nonce, wrapped_dek, key_version
 		FROM cloud_connections WHERE user_id = ? AND provider_key = ? AND remote_subject = ?
 	`, principal.UserID, prov.ProviderKey, remoteSubject).Scan(&connID, &oldVersion, &oldCiphertext, &oldNonce, &oldWrapped, &oldKeyVersion)
@@ -1659,8 +1873,7 @@ func (s *Service) completeDrive(w http.ResponseWriter, r *http.Request, prov *pr
 	} else if err == sql.ErrNoRows {
 		connID = "conn-" + uuid.NewString()
 	} else {
-		httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "查询云盘连接失败", true))
-		return
+		return callbackOutcome{apiErr: domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "查询云盘连接失败", true)}
 	}
 
 	refreshToken := tok.RefreshToken
@@ -1688,14 +1901,12 @@ func (s *Service) completeDrive(w http.ResponseWriter, r *http.Request, prov *pr
 		Scope:        strings.Join(scopes, " "),
 	})
 	if s.vault == nil {
-		httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "凭据保险库未配置", true))
-		return
+		return callbackOutcome{apiErr: domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "凭据保险库未配置", true)}
 	}
 	aad := driveTokenAAD(principal.UserID, prov.ProviderKey, connID, newVersion)
 	ct, nonce, wrapped, kv, err := s.vault.Encrypt(payload, aad)
 	if err != nil {
-		httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "加密云盘凭据失败", true))
-		return
+		return callbackOutcome{apiErr: domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "加密云盘凭据失败", true)}
 	}
 	expiresIn := tok.ExpiresIn
 	if expiresIn <= 0 {
@@ -1705,7 +1916,7 @@ func (s *Service) completeDrive(w http.ResponseWriter, r *http.Request, prov *pr
 	scopesJSON, _ := json.Marshal(scopes)
 
 	if existing {
-		_, err = s.db.Exec(r.Context(), `
+		_, err = s.db.Exec(ctx, `
 			UPDATE cloud_connections SET
 				remote_email = ?, remote_name = ?, scopes_json = ?, status = 'connected',
 				token_ciphertext = ?, token_nonce = ?, wrapped_dek = ?, key_version = ?, record_version = ?,
@@ -1713,19 +1924,18 @@ func (s *Service) completeDrive(w http.ResponseWriter, r *http.Request, prov *pr
 			WHERE id = ?
 		`, profile.Email, profile.Name, string(scopesJSON), ct, nonce, wrapped, kv, newVersion, accessExp, "", nowStr, connID)
 	} else {
-		_, err = s.db.Exec(r.Context(), `
+		_, err = s.db.Exec(ctx, `
 			INSERT INTO cloud_connections (id, user_id, provider_key, remote_subject, remote_email, remote_name, scopes_json, status, token_ciphertext, token_nonce, wrapped_dek, key_version, record_version, access_expires_at, refresh_lease_until, revoke_attempts, last_error_code, created_at, updated_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, 'connected', ?, ?, ?, ?, ?, ?, NULL, 0, '', ?, ?)
 		`, connID, principal.UserID, prov.ProviderKey, remoteSubject, profile.Email, profile.Name, string(scopesJSON), ct, nonce, wrapped, kv, newVersion, accessExp, nowStr, nowStr)
 	}
 	if err != nil {
-		httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "保存云盘连接失败", true))
-		return
+		return callbackOutcome{apiErr: domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "保存云盘连接失败", true)}
 	}
-	s.audit(r.Context(), "drive.connect", principal.UserID, principal.Role, "cloud_connection", connID, "", map[string]any{
+	s.audit(ctx, "drive.connect", principal.UserID, principal.Role, "cloud_connection", connID, "", map[string]any{
 		"provider_key":   prov.ProviderKey,
 		"remote_subject": remoteSubject,
 		"remote_email":   profile.Email,
 	})
-	redirectSuccess(w, r, safeReturn)
+	return callbackOutcome{redirectTo: safeReturn}
 }

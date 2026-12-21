@@ -134,10 +134,69 @@ func miaomcStatusFailed(status any) bool {
 	}
 }
 
+var (
+	errMIAOMCCredentials = errors.New("miaomc credentials not configured")
+	errMIAOMCEndpoint    = errors.New("invalid miaomc endpoint")
+	errMIAOMCRequest     = errors.New("miaomc request failed")
+	errMIAOMCRead        = errors.New("miaomc response read failed")
+	errMIAOMCDecode      = errors.New("miaomc response decode failed")
+)
+
+type miaomcStatusError struct {
+	code int
+}
+
+func (e *miaomcStatusError) Error() string {
+	return fmt.Sprintf("miaomc status %d", e.code)
+}
+
+func (p *providerRow) miaomcRequiresEmail() bool {
+	return p.RequireEmail != nil && *p.RequireEmail
+}
+
+func classifyMIAOMCReason(err error) string {
+	if err == nil {
+		return "unknown"
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "timeout"
+	}
+	if errors.Is(err, context.Canceled) {
+		return "canceled"
+	}
+	var st *miaomcStatusError
+	if errors.As(err, &st) {
+		switch {
+		case st.code >= 500:
+			return "status_5xx"
+		case st.code == http.StatusUnauthorized || st.code == http.StatusForbidden:
+			return "status_401_403"
+		case st.code >= 400:
+			return "status_4xx"
+		default:
+			return "status_unexpected"
+		}
+	}
+	switch {
+	case errors.Is(err, errMIAOMCCredentials):
+		return "credentials_missing"
+	case errors.Is(err, errMIAOMCEndpoint):
+		return "invalid_endpoint"
+	case errors.Is(err, errMIAOMCRead):
+		return "read_failed"
+	case errors.Is(err, errMIAOMCDecode):
+		return "decode_failed"
+	case errors.Is(err, errMIAOMCRequest):
+		return "network_error"
+	default:
+		return "exchange_failed"
+	}
+}
+
 func (s *Service) miaomcRequest(ctx context.Context, prov *providerRow, method, path, introspectToken string, payload any, out any) error {
 	secret := s.resolveClientSecret(prov)
 	if prov.ClientID == "" || secret == "" {
-		return errors.New("miaomc credentials not configured")
+		return errMIAOMCCredentials
 	}
 	var rawBody []byte
 	var bodyReader io.Reader
@@ -152,7 +211,7 @@ func (s *Service) miaomcRequest(ctx context.Context, prov *providerRow, method, 
 	endpoint := prov.miaomcBaseURL() + path
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, bodyReader)
 	if err != nil {
-		return errors.New("invalid miaomc endpoint")
+		return errMIAOMCEndpoint
 	}
 	headers := prov.miaomcHeaderNames()
 	nonce := uuid.NewString()
@@ -173,20 +232,26 @@ func (s *Service) miaomcRequest(ctx context.Context, prov *providerRow, method, 
 
 	resp, err := s.identityClient(prov).Do(req)
 	if err != nil {
-		return errors.New("miaomc request failed")
+		if errors.Is(err, context.DeadlineExceeded) {
+			return fmt.Errorf("%w: %w", errMIAOMCRequest, context.DeadlineExceeded)
+		}
+		if errors.Is(err, context.Canceled) {
+			return fmt.Errorf("%w: %w", errMIAOMCRequest, context.Canceled)
+		}
+		return errMIAOMCRequest
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return errors.New("miaomc response read failed")
+		return errMIAOMCRead
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("miaomc status %d", resp.StatusCode)
+		return &miaomcStatusError{code: resp.StatusCode}
 	}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.UseNumber()
 	if err := dec.Decode(out); err != nil {
-		return errors.New("miaomc response decode failed")
+		return errMIAOMCDecode
 	}
 	return nil
 }
@@ -243,49 +308,66 @@ func (s *Service) completeMIAOMCCallback(ctx context.Context, prov *providerRow,
 	if err := s.miaomcRequest(ctx, prov, http.MethodPost, "/oauth/ticket/redeem", "", struct {
 		Ticket string `json:"ticket"`
 	}{Ticket: ticket}, &redeemResp); err != nil {
-		return nil, err
+		return nil, &oauthExchangeError{stage: "ticket_redeem", reason: classifyMIAOMCReason(err), err: err}
 	}
 	token := strings.TrimSpace(redeemResp.Data.IntrospectToken)
 	if miaomcStatusFailed(redeemResp.Status) || token == "" {
-		return nil, errors.New("miaomc ticket redeem failed")
+		return nil, &oauthExchangeError{stage: "ticket_redeem", reason: "status_failed", err: errors.New("miaomc ticket redeem failed")}
 	}
 
+	type miaomcRequiredData struct {
+		DisplayName string `json:"display_name"`
+		Username    string `json:"username"`
+		Email       string `json:"email"`
+		Player      *struct {
+			UUID string `json:"uuid"`
+			Name string `json:"name"`
+		} `json:"player"`
+	}
 	var introspectResp struct {
 		Status  any    `json:"status"`
 		Code    any    `json:"code"`
 		Message string `json:"message"`
 		Data    struct {
 			IntrospectData struct {
-				AppID       flexString `json:"app_id"`
-				SubjectType string     `json:"subject_type"`
-				SubjectID   flexString `json:"subject_id"`
-				SubjectName string     `json:"subject_name"`
+				AppID        flexString          `json:"app_id"`
+				AppScope     []string            `json:"app_scope"`
+				SubjectType  string              `json:"subject_type"`
+				SubjectID    flexString          `json:"subject_id"`
+				SubjectName  string              `json:"subject_name"`
+				RequiredData *miaomcRequiredData `json:"required_data"`
 			} `json:"introspect_data"`
-			RequiredData struct {
-				DisplayName string `json:"display_name"`
-				Username    string `json:"username"`
-				Email       string `json:"email"`
-				Player      *struct {
-					UUID string `json:"uuid"`
-					Name string `json:"name"`
-				} `json:"player"`
-			} `json:"required_data"`
+			RequiredData miaomcRequiredData `json:"required_data"`
 		} `json:"data"`
 	}
 	if err := s.miaomcRequest(ctx, prov, http.MethodGet, "/oauth/introspect/redeem", token, nil, &introspectResp); err != nil {
-		return nil, err
+		return nil, &oauthExchangeError{stage: "introspect_redeem", reason: classifyMIAOMCReason(err), err: err}
 	}
 	if miaomcStatusFailed(introspectResp.Status) {
-		return nil, errors.New("miaomc introspect redeem failed")
+		return nil, &oauthExchangeError{stage: "introspect_redeem", reason: "status_failed", err: errors.New("miaomc introspect redeem failed")}
 	}
 	info := introspectResp.Data.IntrospectData
 	reqData := introspectResp.Data.RequiredData
+	if info.RequiredData != nil {
+		if strings.TrimSpace(reqData.DisplayName) == "" {
+			reqData.DisplayName = info.RequiredData.DisplayName
+		}
+		if strings.TrimSpace(reqData.Username) == "" {
+			reqData.Username = info.RequiredData.Username
+		}
+		if strings.TrimSpace(reqData.Email) == "" {
+			reqData.Email = info.RequiredData.Email
+		}
+		if reqData.Player == nil {
+			reqData.Player = info.RequiredData.Player
+		}
+	}
 	if appID := strings.TrimSpace(string(info.AppID)); appID != "" && appID != prov.ClientID {
-		return nil, errors.New("miaomc app_id mismatch")
+		return nil, &oauthExchangeError{stage: "introspect_redeem", reason: "app_id_mismatch", err: errors.New("miaomc app_id mismatch")}
 	}
 	subjectID := strings.TrimSpace(string(info.SubjectID))
 	if subjectID == "" {
-		return nil, errors.New("miaomc missing subject_id")
+		return nil, &oauthExchangeError{stage: "introspect_redeem", reason: "missing_subject", err: errors.New("miaomc missing subject_id")}
 	}
 	subjectType := strings.TrimSpace(info.SubjectType)
 	subject := subjectID
@@ -294,7 +376,14 @@ func (s *Service) completeMIAOMCCallback(ctx context.Context, prov *providerRow,
 	}
 
 	email := strings.TrimSpace(reqData.Email)
-	if email == "" {
+	hasEmailScope := false
+	for _, sc := range info.AppScope {
+		if strings.TrimSpace(sc) == "passport:identity:email" {
+			hasEmailScope = true
+			break
+		}
+	}
+	if email == "" && (hasEmailScope || (len(info.AppScope) == 0 && prov.miaomcRequiresEmail())) {
 		// Best-effort request for optional email scope; ignore failures if app lacks email permission.
 		var reqEmailResp struct {
 			Status any `json:"status"`
