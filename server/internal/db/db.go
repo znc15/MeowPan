@@ -80,20 +80,25 @@ func Open(databaseURL string) (*DB, error) {
 				return nil, fmt.Errorf("mkdir db dir: %w", err)
 			}
 		}
-		dsn = fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)", filepath.ToSlash(dsn))
+		// WAL with NORMAL sync, IMMEDIATE transactions (so cross-process read-to-write
+		// upgrades honor busy_timeout instead of returning instant SQLITE_BUSY), and a
+		// 256 MiB mmap window keeps concurrent uploads and split api/worker processes
+		// fast while staying crash-safe.
+		dsn = fmt.Sprintf("file:%s?_txlock=immediate&_pragma=busy_timeout(15000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-32768)&_pragma=mmap_size(268435456)", filepath.ToSlash(dsn))
 	} else if dsn == ":memory:" {
-		dsn = "file::memory:?cache=shared&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)"
+		dsn = "file::memory:?cache=shared&_pragma=busy_timeout(15000)&_pragma=foreign_keys(ON)&_pragma=temp_store(MEMORY)"
 	}
 
 	conn, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
-	// Single connection for :memory: shared stability; small pool for file WAL.
-	if strings.Contains(dsn, ":memory:") {
+	// Single connection for :memory: shared stability; eight readers for file WAL.
+	if strings.Contains(dsn, ":memory:") || strings.Contains(dsn, "mode=memory") {
 		conn.SetMaxOpenConns(1)
 	} else {
-		conn.SetMaxOpenConns(4)
+		conn.SetMaxOpenConns(8)
+		conn.SetMaxIdleConns(8)
 	}
 	if _, err := conn.Exec("PRAGMA foreign_keys = ON;"); err != nil {
 		_ = conn.Close()

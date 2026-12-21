@@ -135,6 +135,10 @@ func (r *statusRecorder) Flush() {
 	}
 }
 
+func (r *statusRecorder) Unwrap() http.ResponseWriter {
+	return r.ResponseWriter
+}
+
 // Middleware attaches X-Request-Id, security headers, origin checks, logging, and metrics.
 func Middleware(logger *slog.Logger, metrics *Metrics, allowedOrigins []string, trustedProxy string) func(http.Handler) http.Handler {
 	proxy, _ := netip.ParseAddr(trustedProxy)
@@ -143,6 +147,9 @@ func Middleware(logger *slog.Logger, metrics *Metrics, allowedOrigins []string, 
 		originSet[strings.TrimRight(o, "/")] = struct{}{}
 	}
 	return func(next http.Handler) http.Handler {
+		// Compression wraps the handler once; the per-request writer decides
+		// from the actual status and Content-Type whether to compress.
+		compressed := Gzip(next)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
 			reqID := strings.TrimSpace(r.Header.Get("X-Request-Id"))
@@ -188,7 +195,7 @@ func Middleware(logger *slog.Logger, metrics *Metrics, allowedOrigins []string, 
 					}
 				}
 			}
-			next.ServeHTTP(rec, request)
+			compressed.ServeHTTP(rec, request)
 
 			durMs := time.Since(start).Milliseconds()
 			if metrics != nil {

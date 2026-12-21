@@ -12,6 +12,7 @@ import (
 	"maps"
 	"mime"
 	"net/http"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,6 +23,7 @@ import (
 	"github.com/meowpan/server/internal/db"
 	"github.com/meowpan/server/internal/domain"
 	"github.com/meowpan/server/internal/httpwrap"
+	"github.com/meowpan/server/internal/storage"
 )
 
 func (s *Service) handleListFiles(w http.ResponseWriter, r *http.Request) {
@@ -1696,6 +1698,17 @@ func (s *Service) serveDownload(w http.ResponseWriter, r *http.Request, byPath b
 		httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusRequestedRangeNotSatisfiable, domain.CodeInvalidArgument, "请求范围无效", false))
 		return
 	}
+	var policyOptionsJSON string
+	if err := s.database.QueryRow(r.Context(), "SELECT options_json FROM storage_policies WHERE id = ?", snap.policyID).Scan(&policyOptionsJSON); err != nil && err != sql.ErrNoRows {
+		httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "读取存储策略失败", true))
+		return
+	}
+	policyOpts := storage.ParseUploadOptionsJSON(policyOptionsJSON)
+	linkID := r.PathValue("link_id")
+	if linkID != "" && !policyOpts.EnableDirectLink {
+		httpwrap.WriteError(w, r, statusErr(http.StatusForbidden, domain.CodePermissionDenied, "当前存储策略已禁用直链访问", false))
+		return
+	}
 	driver, apiErr := domain.DriverForIO(r.Context(), s.storageReg, snap.policyID)
 	if apiErr != nil {
 		httpwrap.WriteError(w, r, apiErr)
@@ -1719,16 +1732,21 @@ func (s *Service) serveDownload(w http.ResponseWriter, r *http.Request, byPath b
 		return
 	}
 	defer rc.Close()
-	if linkID := r.PathValue("link_id"); linkID != "" && r.Method != http.MethodHead {
+	if linkID != "" && r.Method != http.MethodHead {
 		if db.Changed(s.database.Exec(r.Context(), `UPDATE direct_links SET downloads=downloads+1 WHERE id=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?) AND (max_downloads=0 OR downloads<max_downloads)`, linkID, domain.NowUTC())) != nil {
 			httpwrap.WriteError(w, r, errNotFound())
 			return
 		}
 	}
+	disposition := "attachment"
+	if !policyOpts.ForceDownload && !activeDownloadType(mimeType, snap.displayName) {
+		disposition = "inline"
+	}
 	w.Header().Set("Content-Type", mimeType)
 	w.Header().Set("Accept-Ranges", "bytes")
 	w.Header().Set("ETag", etag)
-	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": sanitizeFilename(snap.displayName)}))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": sanitizeFilename(snap.displayName)}))
 	w.Header().Set("Content-Length", strconv.FormatInt(length, 10))
 	status := http.StatusOK
 	if isRange {
@@ -1737,8 +1755,25 @@ func (s *Service) serveDownload(w http.ResponseWriter, r *http.Request, byPath b
 	}
 	w.WriteHeader(status)
 	if length > 0 && r.Method != http.MethodHead {
-		_, _ = io.Copy(httpwrap.ThrottleDownload(r, s.database, p.UserID, w), io.LimitReader(rc, length))
+		_, _ = storage.CopyBuffer(httpwrap.ThrottleDownload(r, s.database, p.UserID, w), io.LimitReader(rc, length))
 	}
+}
+
+func activeDownloadType(mimeType, name string) bool {
+	mt := strings.ToLower(strings.TrimSpace(mimeType))
+	if i := strings.Index(mt, ";"); i >= 0 {
+		mt = strings.TrimSpace(mt[:i])
+	}
+	switch mt {
+	case "text/html", "application/xhtml+xml", "image/svg+xml",
+		"application/javascript", "text/javascript", "application/ecmascript", "text/ecmascript":
+		return true
+	}
+	switch strings.ToLower(path.Ext(name)) {
+	case ".html", ".htm", ".xhtml", ".svg", ".js", ".mjs", ".cjs":
+		return true
+	}
+	return false
 }
 
 func previewContentType(head []byte, declared string) string {
@@ -1828,6 +1863,6 @@ func (s *Service) handlePreviewFile(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(status)
 	if length > 0 && r.Method != "HEAD" {
-		_, _ = io.Copy(httpwrap.ThrottleDownload(r, s.database, p.UserID, w), io.LimitReader(rc, length))
+		_, _ = storage.CopyBuffer(httpwrap.ThrottleDownload(r, s.database, p.UserID, w), io.LimitReader(rc, length))
 	}
 }

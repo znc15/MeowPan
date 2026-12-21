@@ -350,6 +350,20 @@ func DriverCatalog() []DriverCatalogItem {
 		if v.Driver == "upyun" {
 			v.Category = DriverCategoryS3Compatible
 		}
+		switch v.Driver {
+		case "s3", "oss", "cos", "obs", "r2", "b2", "qiniu":
+			v.Fields = append(v.Fields, DriverField{
+				Key:     "storage_class",
+				Label:   "存储类别",
+				Type:    "select",
+				Options: []string{"", "STANDARD", "STANDARD_IA", "GLACIER"},
+			})
+		case "google_drive":
+			v.Fields = append(v.Fields,
+				textField("root_folder_id", "根目录 ID", "可选，留空使用 My Drive 根目录", false),
+				textField("drive_id", "共享云端硬盘 ID", "可选，团队盘 ID", false),
+			)
+		}
 		switch v.Category {
 		case DriverCategoryLocal:
 			v.SetupGuide = "设置节点位置和访问权限，测试读写后分配用户组。"

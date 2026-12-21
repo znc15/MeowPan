@@ -69,9 +69,33 @@ func CloudConfig(cfg *config.Config, driver, tenant string) config.OAuthClientCo
 	return c
 }
 
+const (
+	googleResumableThreshold = 5 << 20
+	googleResumableChunkSize = 8 << 20
+	googleMaxRetryAttempts   = 5
+)
+
+var googleRetryBaseDelay = 200 * time.Millisecond
+
 func (r *Registry) cloud(row *policyRow, opts map[string]any, creds map[string]string) *cloudDriver {
 	c := CloudConfig(r.cfg, row.Driver, optionString(opts, "tenant_id"))
-	return &cloudDriver{reg: r, row: row, opts: opts, creds: creds, api: strings.TrimRight(firstNonEmpty(row.Endpoint, c.DriveAPIBaseURL), "/"), upload: strings.TrimRight(firstNonEmpty(optionString(opts, "upload_url"), row.Endpoint, c.DriveUploadBaseURL), "/"), tokenURL: firstNonEmpty(optionString(opts, "token_url"), c.TokenURL), client: &http.Client{Timeout: 30 * time.Minute}}
+	return &cloudDriver{
+		reg:      r,
+		row:      row,
+		opts:     opts,
+		creds:    creds,
+		api:      strings.TrimRight(firstNonEmpty(row.Endpoint, c.DriveAPIBaseURL), "/"),
+		upload:   strings.TrimRight(firstNonEmpty(optionString(opts, "upload_url"), row.Endpoint, c.DriveUploadBaseURL), "/"),
+		tokenURL: firstNonEmpty(optionString(opts, "token_url"), c.TokenURL),
+		client:   &http.Client{Transport: r.httpTransport(), Timeout: 30 * time.Minute},
+	}
+}
+
+func (d *cloudDriver) cacheScope() string {
+	if d.row != nil && d.row.ID != "" {
+		return d.row.ID
+	}
+	return d.Kind() + ":" + d.api
 }
 
 func (d *cloudDriver) Kind() string { return d.row.Driver }
@@ -209,8 +233,14 @@ func SecureOptions(opts map[string]any, cfg *config.Config) (string, error) {
 			if !ok || !strings.HasPrefix(s, encryptedOptionPrefix) || decryptSecretString(s, cfg) == s {
 				return "", errors.New("存储密钥加密失败")
 			}
-		} else if _, ok := v.([]any); ok {
-			return "", errors.New("存储选项应为标量或对象")
+		} else if arr, ok := v.([]any); ok {
+			for _, item := range arr {
+				switch item.(type) {
+				case string, float64, bool, nil:
+				default:
+					return "", errors.New("存储选项列表只能包含标量")
+				}
+			}
 		} else if m, ok := v.(map[string]any); ok {
 			if _, e := SecureOptions(m, cfg); e != nil {
 				return "", e
@@ -297,7 +327,13 @@ func (d *cloudDriver) full(key string) (string, error) {
 
 type cloudEntry struct{ ID, Name, Type, MimeType string }
 
-func (d *cloudDriver) lookup(ctx context.Context, parent, name string, folder, create bool) (string, error) {
+func (d *cloudDriver) lookup(ctx context.Context, parent, name string, folder, create bool) (string, bool, error) {
+	scope := d.cacheScope()
+	if folder && d.reg != nil {
+		if cached, ok := d.reg.getFolderID(scope, parent, name); ok {
+			return cached, true, nil
+		}
+	}
 	google := d.Kind() == "google_drive"
 	query := url.Values{}
 	endpoint := d.api + "/folders/" + url.PathEscape(parent) + "/items"
@@ -316,11 +352,17 @@ func (d *cloudDriver) lookup(ctx context.Context, parent, name string, folder, c
 			Next           string `json:"next_marker"`
 		}
 		if e := d.json(ctx, "GET", endpoint+"?"+query.Encode(), nil, &list); e != nil {
-			return "", e
+			if e == cloudStatus(404) && d.reg != nil {
+				d.reg.deleteFolderID(scope, parent, name)
+			}
+			return "", false, e
 		}
 		for _, item := range append(list.Files, list.Entries...) {
 			if item.Name == name && (item.Type == "folder" || item.MimeType == "application/vnd.google-apps.folder") == folder {
-				return item.ID, nil
+				if folder && d.reg != nil {
+					d.reg.setFolderID(scope, parent, name, item.ID)
+				}
+				return item.ID, false, nil
 			}
 		}
 		if list.NextPageToken != "" {
@@ -332,7 +374,10 @@ func (d *cloudDriver) lookup(ctx context.Context, parent, name string, folder, c
 		}
 	}
 	if !create {
-		return "", cloudStatus(404)
+		if d.reg != nil {
+			d.reg.deleteFolderID(scope, parent, name)
+		}
+		return "", false, cloudStatus(404)
 	}
 	data := map[string]any{"name": name}
 	endpoint = d.api + "/folders"
@@ -348,27 +393,50 @@ func (d *cloudDriver) lookup(ctx context.Context, parent, name string, folder, c
 	if e == nil && result.ID == "" {
 		e = errors.New("未返回云盘目录 ID")
 	}
-	return result.ID, e
+	if e == nil && folder && d.reg != nil {
+		d.reg.setFolderID(scope, parent, name, result.ID)
+	}
+	return result.ID, false, e
 }
 
 func (d *cloudDriver) locate(ctx context.Context, full string, write bool) (string, error) {
-	parent := "root"
-	if d.Kind() == "box" {
-		parent = "0"
-	}
-	parts := strings.Split(strings.Trim(full, "/"), "/")
-	for i, name := range parts {
-		last := i == len(parts)-1
-		if write && last {
-			break
+	for attempt := 0; attempt < 2; attempt++ {
+		parent := "root"
+		if d.Kind() == "box" {
+			parent = "0"
 		}
-		var e error
-		parent, e = d.lookup(ctx, parent, name, !last, write)
-		if e != nil {
-			return "", e
+		if d.Kind() == "google_drive" {
+			if root := strings.TrimSpace(optionString(d.opts, "root_folder_id")); root != "" {
+				parent = root
+			}
 		}
+		usedCache := false
+		parts := strings.Split(strings.Trim(full, "/"), "/")
+		var lookupErr error
+		for i, name := range parts {
+			last := i == len(parts)-1
+			if write && last {
+				break
+			}
+			var fromCache bool
+			parent, fromCache, lookupErr = d.lookup(ctx, parent, name, !last, write)
+			if fromCache {
+				usedCache = true
+			}
+			if lookupErr != nil {
+				break
+			}
+		}
+		if lookupErr == nil {
+			return parent, nil
+		}
+		if lookupErr == cloudStatus(404) && usedCache && attempt == 0 && d.reg != nil {
+			d.reg.clearPolicyFolders(d.cacheScope())
+			continue
+		}
+		return "", lookupErr
 	}
-	return parent, nil
+	return "", cloudStatus(404)
 }
 
 func (d *cloudDriver) diskURL(ctx context.Context, full, op string) (string, error) {
@@ -399,9 +467,16 @@ func (d *cloudDriver) PutObject(ctx context.Context, key, mime string, r io.Read
 		if e != nil {
 			return nil, e
 		}
+		name := path.Base(full)
+		if d.Kind() == "google_drive" && (size > googleResumableThreshold || size < 0) {
+			written, etag, e := d.googleDriveResumableUpload(ctx, full, parent, name, firstNonEmpty(mime, "application/octet-stream"), body, size)
+			if e != nil {
+				return nil, e
+			}
+			return &domain.ObjectMeta{StorageKey: key, SizeBytes: written, SHA256: fmt.Sprintf("%x", sum.Sum(nil)), ETag: etag}, nil
+		}
 		var prefix bytes.Buffer
 		mw := multipart.NewWriter(&prefix)
-		name := path.Base(full)
 		if d.Kind() == "google_drive" {
 			uri = d.upload + "/files?uploadType=multipart"
 			h.Set("Content-Type", "multipart/related; boundary="+mw.Boundary())
@@ -509,6 +584,9 @@ func (d *cloudDriver) DeleteObject(ctx context.Context, key string) error {
 		if e == nil {
 			e = d.json(ctx, "DELETE", d.api+"/files/"+url.PathEscape(id), nil, nil)
 		}
+		if d.reg != nil {
+			d.reg.clearPolicyFolders(d.cacheScope())
+		}
 	case "dropbox":
 		e = d.json(ctx, "POST", d.api+"/files/delete_v2", map[string]string{"path": full}, nil)
 	case "yandex_disk":
@@ -569,16 +647,258 @@ func (d *cloudDriver) AbortMultipart(ctx context.Context, key, id string) error 
 }
 
 func (d *cloudDriver) CompleteMultipart(ctx context.Context, key, id string, parts []domain.CompletedPart) (*domain.ObjectMeta, error) {
-	f, n, _, cleanup, e := stageAssembleTemp(id, parts)
+	rc, n, e := stageOpenOrderedReader(id, parts)
 	if e != nil {
 		return nil, e
 	}
-	defer cleanup()
-	meta, e := d.PutObject(ctx, key, "application/octet-stream", f, n)
+	meta, e := d.PutObject(ctx, key, "application/octet-stream", rc, n)
+	_ = rc.Close()
 	if e == nil {
 		_ = stageRemove(id)
 	}
 	return meta, e
+}
+
+func isRetryableGoogleStatus(code int) bool {
+	return code == http.StatusTooManyRequests ||
+		code == http.StatusInternalServerError ||
+		code == http.StatusBadGateway ||
+		code == http.StatusServiceUnavailable ||
+		code == http.StatusGatewayTimeout
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+func parseGoogleRangeEnd(header string) (int64, bool) {
+	header = strings.TrimSpace(header)
+	if header == "" {
+		return 0, false
+	}
+	header = strings.TrimPrefix(header, "bytes=")
+	_, endStr, ok := strings.Cut(header, "-")
+	if !ok {
+		return 0, false
+	}
+	end, err := strconv.ParseInt(strings.TrimSpace(endStr), 10, 64)
+	if err != nil || end < 0 {
+		return 0, false
+	}
+	return end, true
+}
+
+func (d *cloudDriver) startGoogleResumableSession(ctx context.Context, parent, name, mime string, size int64) (string, error) {
+	metaBytes, err := json.Marshal(map[string]any{"name": name, "parents": []string{parent}})
+	if err != nil {
+		return "", err
+	}
+	initURI := d.upload + "/files?uploadType=resumable"
+	var rejected string
+	for attempt := 0; attempt < googleMaxRetryAttempts; attempt++ {
+		tok, err := d.token(ctx, rejected)
+		if err != nil {
+			return "", err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, initURI, bytes.NewReader(metaBytes))
+		if err != nil {
+			return "", errors.New("云盘地址无效")
+		}
+		req.ContentLength = int64(len(metaBytes))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("Content-Type", "application/json; charset=UTF-8")
+		req.Header.Set("X-Upload-Content-Type", mime)
+		if size >= 0 {
+			req.Header.Set("X-Upload-Content-Length", strconv.FormatInt(size, 10))
+		}
+		resp, err := d.client.Do(req)
+		if err != nil {
+			if attempt+1 < googleMaxRetryAttempts && ctx.Err() == nil {
+				if sleepErr := sleepWithContext(ctx, googleRetryBaseDelay<<attempt); sleepErr != nil {
+					return "", sleepErr
+				}
+				continue
+			}
+			return "", errors.New("云盘请求失败")
+		}
+		loc := strings.TrimSpace(resp.Header.Get("Location"))
+		status := resp.StatusCode
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		resp.Body.Close()
+
+		if status == http.StatusUnauthorized && rejected == "" {
+			rejected = tok
+			continue
+		}
+		if isRetryableGoogleStatus(status) && attempt+1 < googleMaxRetryAttempts {
+			if sleepErr := sleepWithContext(ctx, googleRetryBaseDelay<<attempt); sleepErr != nil {
+				return "", sleepErr
+			}
+			continue
+		}
+		if status < 200 || status >= 300 {
+			return "", cloudStatus(status)
+		}
+		if loc == "" {
+			return "", errors.New("云盘未返回续传会话地址")
+		}
+		if baseURL, parseErr := url.Parse(initURI); parseErr == nil {
+			if ref, refErr := url.Parse(loc); refErr == nil {
+				loc = baseURL.ResolveReference(ref).String()
+			}
+		}
+		return loc, nil
+	}
+	return "", errors.New("云盘续传会话创建失败")
+}
+
+func (d *cloudDriver) putGoogleResumableChunk(ctx context.Context, sessionURL, mime string, chunk []byte, start, total int64) (status int, rangeHeader, etag string, err error) {
+	var contentRange string
+	if len(chunk) == 0 {
+		contentRange = fmt.Sprintf("bytes */%d", total)
+	} else {
+		end := start + int64(len(chunk)) - 1
+		if total >= 0 {
+			contentRange = fmt.Sprintf("bytes %d-%d/%d", start, end, total)
+		} else {
+			contentRange = fmt.Sprintf("bytes %d-%d/*", start, end)
+		}
+	}
+	var rejected string
+	for attempt := 0; attempt < googleMaxRetryAttempts; attempt++ {
+		tok, tokErr := d.token(ctx, rejected)
+		if tokErr != nil {
+			return 0, "", "", tokErr
+		}
+		var body io.Reader
+		if len(chunk) > 0 {
+			body = bytes.NewReader(chunk)
+		}
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodPut, sessionURL, body)
+		if reqErr != nil {
+			return 0, "", "", errors.New("云盘续传地址无效")
+		}
+		req.ContentLength = int64(len(chunk))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("Content-Type", mime)
+		req.Header.Set("Content-Range", contentRange)
+
+		resp, doErr := d.client.Do(req)
+		if doErr != nil {
+			if attempt+1 < googleMaxRetryAttempts && ctx.Err() == nil {
+				if sleepErr := sleepWithContext(ctx, googleRetryBaseDelay<<attempt); sleepErr != nil {
+					return 0, "", "", sleepErr
+				}
+				continue
+			}
+			return 0, "", "", errors.New("云盘续传请求失败")
+		}
+		code := resp.StatusCode
+		rHdr := resp.Header.Get("Range")
+		eHdr := resp.Header.Get("ETag")
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		resp.Body.Close()
+
+		if code == http.StatusUnauthorized && rejected == "" {
+			rejected = tok
+			continue
+		}
+		if isRetryableGoogleStatus(code) && attempt+1 < googleMaxRetryAttempts {
+			if sleepErr := sleepWithContext(ctx, googleRetryBaseDelay<<attempt); sleepErr != nil {
+				return 0, "", "", sleepErr
+			}
+			continue
+		}
+		return code, rHdr, eHdr, nil
+	}
+	return 0, "", "", errors.New("云盘分片上传重试耗尽")
+}
+
+func (d *cloudDriver) googleDriveResumableUpload(ctx context.Context, full, parent, name, mime string, body io.Reader, size int64) (int64, string, error) {
+	sessionURL, err := d.startGoogleResumableSession(ctx, parent, name, mime, size)
+	if err == cloudStatus(404) && d.reg != nil {
+		// Cached parent folder may have been deleted remotely; refresh folder hierarchy once.
+		d.reg.clearPolicyFolders(d.cacheScope())
+		parent, err = d.locate(ctx, full, true)
+		if err != nil {
+			return 0, "", err
+		}
+		sessionURL, err = d.startGoogleResumableSession(ctx, parent, name, mime, size)
+	}
+	if err != nil {
+		return 0, "", err
+	}
+
+	buf := make([]byte, googleResumableChunkSize)
+	var offset int64
+	var etag string
+	for {
+		n, readErr := io.ReadFull(body, buf)
+		if readErr != nil && readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
+			return 0, "", readErr
+		}
+		if n == 0 {
+			if size >= 0 && offset != size {
+				return 0, "", errors.New("云盘上传内容长度不匹配")
+			}
+			// Finalize empty file or unknown-size stream whose previous chunk ended on an exact chunk boundary.
+			code, _, eHdr, putErr := d.putGoogleResumableChunk(ctx, sessionURL, mime, nil, offset, offset)
+			if putErr != nil {
+				return 0, "", putErr
+			}
+			if code != http.StatusOK && code != http.StatusCreated {
+				return 0, "", cloudStatus(code)
+			}
+			etag = eHdr
+			return offset, etag, nil
+		}
+
+		isLast := readErr == io.ErrUnexpectedEOF || (size >= 0 && offset+int64(n) >= size)
+		total := size
+		if size < 0 && isLast {
+			total = offset + int64(n)
+		}
+
+		chunk := buf[:n]
+		chunkStart := offset
+		for len(chunk) > 0 {
+			code, rangeHdr, eHdr, putErr := d.putGoogleResumableChunk(ctx, sessionURL, mime, chunk, chunkStart, total)
+			if putErr != nil {
+				return 0, "", putErr
+			}
+			switch code {
+			case http.StatusOK, http.StatusCreated:
+				offset = chunkStart + int64(len(chunk))
+				etag = eHdr
+				return offset, etag, nil
+			case http.StatusPermanentRedirect: // 308 Resume Incomplete
+				nextOffset := chunkStart + int64(len(chunk))
+				if end, ok := parseGoogleRangeEnd(rangeHdr); ok && end+1 > chunkStart && end+1 < nextOffset {
+					advance := (end + 1) - chunkStart
+					chunk = chunk[advance:]
+					chunkStart = end + 1
+					continue
+				}
+				offset = nextOffset
+				chunk = nil
+			default:
+				return 0, "", cloudStatus(code)
+			}
+		}
+		if isLast {
+			return offset, etag, nil
+		}
+	}
 }
 
 // The Dropbox RPC header requires non-ASCII paths to be JSON escaped.

@@ -60,7 +60,7 @@ func NewPresetS3Driver(kind string, cfg config.S3Config, httpClient *http.Client
 func newS3Driver(kind string, cfg config.S3Config, httpClient *http.Client) *S3Driver {
 	s := &S3Driver{cfg: cfg, kind: kind}
 	if httpClient == nil {
-		s.client = &http.Client{Timeout: 5 * time.Minute}
+		s.client = defaultCloudClient
 	} else {
 		s.client = httpClient
 	}
@@ -367,7 +367,7 @@ func spoolToTemp(ctx context.Context, r io.Reader) (*os.File, int64, string, err
 		_ = os.Remove(tmp.Name())
 	}
 	hasher := sha256.New()
-	written, err := io.Copy(io.MultiWriter(tmp, hasher), ctxReader{ctx: ctx, r: r})
+	written, err := copyBuffer(io.MultiWriter(tmp, hasher), ctxReader{ctx: ctx, r: r})
 	if err != nil {
 		cleanup()
 		return nil, 0, "", fmt.Errorf("spool upload body: %w", err)

@@ -103,6 +103,22 @@ func TestLocalDriverBasics(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "objects", "dir", "small.txt")); err != nil {
 		t.Fatalf("object file missing: %v", err)
 	}
+	localPath, ok := drv.LocalObjectPath("dir/small.txt")
+	if !ok || !filepath.IsAbs(localPath) {
+		t.Fatalf("LocalObjectPath(dir/small.txt) = (%q, %v), want absolute path", localPath, ok)
+	}
+	if gotBytes, err := os.ReadFile(localPath); err != nil || string(gotBytes) != string(data) {
+		t.Fatalf("read LocalObjectPath = (%q, %v)", string(gotBytes), err)
+	}
+	if _, ok := drv.LocalObjectPath("dir"); ok {
+		t.Fatal("LocalObjectPath should reject directory")
+	}
+	if _, ok := drv.LocalObjectPath("../escape.txt"); ok {
+		t.Fatal("LocalObjectPath should reject path traversal")
+	}
+	if _, ok := drv.LocalObjectPath("does/not/exist.bin"); ok {
+		t.Fatal("LocalObjectPath should reject missing file")
+	}
 
 	cases := []struct {
 		name   string

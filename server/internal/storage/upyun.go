@@ -42,7 +42,7 @@ func NewUpyunDriver(cfg UpyunConfig, clients ...*http.Client) *UpyunDriver {
 	if len(clients) > 0 && clients[0] != nil {
 		d.client = clients[0]
 	} else {
-		d.client = &http.Client{Timeout: 5 * time.Minute}
+		d.client = defaultCloudClient
 	}
 	d.prefix = normalizePrefix(cfg.Prefix)
 	d.bucket = strings.Trim(strings.TrimSpace(cfg.Bucket), "/")

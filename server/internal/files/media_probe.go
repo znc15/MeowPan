@@ -56,6 +56,26 @@ func (o *appObject) probeMedia(ctx context.Context) (mediaMetadata, error) {
 			m.duration(count, uint32(m.SampleRate))
 		}
 		return m, nil
+	case string(b[:4]) == "OggS" && len(b) >= 36:
+		numSegs := int(b[26])
+		dataOff := 27 + numSegs
+		if dataOff+16 <= len(b) {
+			hdr := b[dataOff:]
+			switch {
+			case string(hdr[:8]) == "OpusHead" && len(hdr) >= 16:
+				m.Format = "opus"
+				m.Codec = "Opus"
+				m.Channels = int(hdr[9])
+				m.SampleRate = 48000
+				return m, nil
+			case hdr[0] == 0x01 && string(hdr[1:7]) == "vorbis" && len(hdr) >= 16:
+				m.Format = "ogg"
+				m.Codec = "Vorbis"
+				m.Channels = int(hdr[11])
+				m.SampleRate = int(le.Uint32(hdr[12:16]))
+				return m, nil
+			}
+		}
 	case string(b[4:8]) == "ftyp":
 		m.Format = "mp4"
 		// A non-fast-start file may keep moov after gigabytes of sample data.

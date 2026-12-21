@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -67,6 +68,37 @@ type uploadSession struct {
 	ExpiresAt      string
 	CreatedAt      string
 	UpdatedAt      string
+}
+
+func (s *Service) checkGroupUploadExtension(ctx context.Context, userID, displayName string) *domain.APIError {
+	var raw string
+	err := s.database.QueryRow(ctx, `SELECT g.options_json FROM users u JOIN groups g ON g.id = u.group_id WHERE u.id = ?`, userID).Scan(&raw)
+	if err != nil {
+		return nil
+	}
+	opts := domain.ParseGroupOptions(raw)
+	if len(opts.AllowedExtensions) == 0 && len(opts.BlockedExtensions) == 0 {
+		return nil
+	}
+	ext := strings.ToLower(strings.TrimPrefix(path.Ext(displayName), "."))
+	for _, blocked := range opts.BlockedExtensions {
+		if ext != "" && strings.EqualFold(strings.TrimPrefix(blocked, "."), ext) {
+			return statusErr(http.StatusForbidden, domain.CodePermissionDenied, "当前用户组禁止上传该文件类型", false)
+		}
+	}
+	if len(opts.AllowedExtensions) > 0 {
+		allowed := false
+		for _, item := range opts.AllowedExtensions {
+			if ext != "" && strings.EqualFold(strings.TrimPrefix(item, "."), ext) {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return statusErr(http.StatusForbidden, domain.CodePermissionDenied, "当前用户组不允许上传该文件类型", false)
+		}
+	}
+	return nil
 }
 
 func (s *Service) loadUploadSession(ctx context.Context, userID, uploadID string) (*uploadSession, error) {
@@ -138,6 +170,10 @@ func (s *Service) handleCreateUpload(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if ae := s.checkGroupUploadExtension(ctx, p.UserID, displayName); ae != nil {
+		httpwrap.WriteError(w, r, ae)
+		return
+	}
 	mimeType := sniffMimeByName(displayName, req.MimeType)
 	st, err := db.Settings(ctx, s.database, s.cfg)
 	if err != nil {
@@ -146,6 +182,7 @@ func (s *Service) handleCreateUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	uploadID, opID := newID("up"), newID("upq")
 	storageKey := "u/" + p.UserID + "/" + uploadID
+	renderTime := time.Now().UTC()
 	var driver domain.StorageDriver
 	var policyID, driverUploadID string
 	var chunkSize int64
@@ -172,6 +209,11 @@ func (s *Service) handleCreateUpload(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		uploadOpts = storage.ParseUploadOptionsJSON(rule.OptionsJSON)
+		if ae := enforceUploadPolicy(uploadOpts, displayName, totalSize); ae != nil {
+			apiErr = ae
+			break
+		}
+		storageKey = storage.RenderObjectKey(uploadOpts, p.UserID, uploadID, displayName, renderTime)
 		chunkSize, direct = st.DefaultChunkBytes, 0
 		if uploadOpts.ChunkSizeMiB > 0 {
 			chunkSize = uploadOpts.ChunkSizeMiB << 20
@@ -257,13 +299,39 @@ func (s *Service) handleCreateUpload(w http.ResponseWriter, r *http.Request) {
 		"expires_at":       expiresAt,
 		"policy_id":        policyID,
 		"direct_upload":    direct == 1,
-		"parallel_parts":   uploadOpts.ParallelParts,
+		"parallel_parts":   storage.EffectiveParallelParts(uploadOpts.ParallelParts, st.DefaultParallelParts),
 		"confirmed_bytes":  domain.FormatBytesString(0),
 	}
 	s.recordAudit(r.Context(), r, p, "upload.create", "upload", uploadID, map[string]any{
 		"parent_id": parentID, "display_name": displayName, "total_size_bytes": totalSize, "policy_id": policyID,
 	})
 	s.writeIdempotent(w, r.WithContext(context.WithoutCancel(r.Context())), p.UserID, idemKey, reqBody, http.StatusCreated, result)
+}
+
+func enforceUploadPolicy(opts storage.UploadOptions, displayName string, size int64) *domain.APIError {
+	if opts.MinFileSizeBytes > 0 && size < opts.MinFileSizeBytes {
+		ae := errInvalid(fmt.Sprintf("文件大小不能低于 %d 字节", opts.MinFileSizeBytes))
+		ae.FieldErrors = map[string]string{"total_size_bytes": ae.Message}
+		return ae
+	}
+	if opts.ExtFilterMode == "" || len(opts.ExtFilterList) == 0 {
+		return nil
+	}
+	ext := strings.ToLower(strings.TrimPrefix(path.Ext(displayName), "."))
+	matched := false
+	for _, item := range opts.ExtFilterList {
+		if ext != "" && strings.EqualFold(ext, item) {
+			matched = true
+			break
+		}
+	}
+	denied := opts.ExtFilterMode == "allow" && !matched || opts.ExtFilterMode == "deny" && matched
+	if !denied {
+		return nil
+	}
+	ae := errInvalid("当前存储策略不允许上传该文件类型")
+	ae.FieldErrors = map[string]string{"display_name": ae.Message}
+	return ae
 }
 
 func (s *Service) handleGetUpload(w http.ResponseWriter, r *http.Request) {
@@ -317,7 +385,12 @@ func (s *Service) handleGetUpload(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, statusErr(http.StatusInternalServerError, domain.CodeInternalError, "读取上传策略失败", true))
 		return
 	}
-	parallelParts := storage.ParseUploadOptionsJSON(optionsJSON).ParallelParts
+	st, err := db.Settings(r.Context(), s.database, s.cfg)
+	if err != nil {
+		httpwrap.WriteError(w, r, nil)
+		return
+	}
+	parallelParts := storage.EffectiveParallelParts(storage.ParseUploadOptionsJSON(optionsJSON).ParallelParts, st.DefaultParallelParts)
 	if u.Status == "open" && u.expired() {
 		u.Status = "expired"
 	}

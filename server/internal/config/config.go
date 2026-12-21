@@ -20,14 +20,16 @@ const (
 
 // FeatureFlags exposes M0-M3 gated capabilities to the frontend bootstrap contract.
 type FeatureFlags struct {
-	PasswordResetEnabled bool `json:"password_reset_enabled"`
-	PublicShareEnabled   bool `json:"public_share_enabled"`
-	RegistrationEnabled  bool `json:"registration_enabled"`
-	OfflineEnabled       bool `json:"offline_enabled"`
-	BillingEnabled       bool `json:"billing_enabled"`
-	DownloadEnabled      bool `json:"download_enabled"`
-	WindowsSyncAvailable bool `json:"windows_sync_available"`
-	DriveEnabled         bool `json:"drive_enabled"`
+	PasswordResetEnabled      bool `json:"password_reset_enabled"`
+	EmailVerificationRequired bool `json:"email_verification_required"`
+	SMTPConfigured            bool `json:"smtp_configured"`
+	PublicShareEnabled        bool `json:"public_share_enabled"`
+	RegistrationEnabled       bool `json:"registration_enabled"`
+	OfflineEnabled            bool `json:"offline_enabled"`
+	BillingEnabled            bool `json:"billing_enabled"`
+	DownloadEnabled           bool `json:"download_enabled"`
+	WindowsSyncAvailable      bool `json:"windows_sync_available"`
+	DriveEnabled              bool `json:"drive_enabled"`
 }
 
 // S3Config holds optional S3-compatible policy credentials.
@@ -73,6 +75,7 @@ type Config struct {
 	TrustedProxy          string
 	DataDir               string
 	WindowsSyncPath       string
+	FFmpegPath            string
 	DatabaseURL           string // postgres://... or sqlite path (default ./data/meowpan.db)
 	CookieSecure          bool
 	CookieSameSite        string // lax | none (for cross-origin standalone frontend over HTTPS)
@@ -88,6 +91,10 @@ type Config struct {
 	DefaultChunkBytes  int64
 	MaxUploadBytes     int64
 	TrashRetentionDays int
+
+	// DefaultParallelParts is the site-wide multipart concurrency used when a
+	// storage policy does not override it.
+	DefaultParallelParts int
 
 	AdminEmail            string
 	AdminPassword         string
@@ -175,6 +182,13 @@ func Load() *Config {
 	s3Endpoint := os.Getenv("MEOWPAN_S3_ENDPOINT")
 	s3Bucket := os.Getenv("MEOWPAN_S3_BUCKET")
 
+	parallelParts := envInt("MEOWPAN_DEFAULT_PARALLEL_PARTS", 10)
+	if parallelParts < 1 {
+		parallelParts = 1
+	} else if parallelParts > 32 {
+		parallelParts = 32
+	}
+
 	rememberDays := envInt("MEOWPAN_SESSION_REMEMBER_DAYS", 7)
 	if rememberDays < 1 {
 		rememberDays = 1
@@ -212,6 +226,7 @@ func Load() *Config {
 		TrustedProxy:    strings.TrimSpace(os.Getenv("MEOWPAN_TRUSTED_PROXY")),
 		DataDir:         dataDir,
 		WindowsSyncPath: strings.TrimSpace(os.Getenv("MEOWPAN_WINDOWS_SYNC_PATH")),
+		FFmpegPath:      envStr("MEOWPAN_FFMPEG_PATH", "ffmpeg"),
 		DatabaseURL:     dbURL,
 		CookieSecure:    envBool("MEOWPAN_COOKIE_SECURE", strings.HasPrefix(baseURL, "https://")),
 		CookieSameSite:  strings.ToLower(envStr("MEOWPAN_COOKIE_SAMESITE", "lax")),
@@ -227,6 +242,8 @@ func Load() *Config {
 		DefaultChunkBytes:  8 * 1024 * 1024,
 		MaxUploadBytes:     5 * 1024 * 1024 * 1024,
 		TrashRetentionDays: envInt("MEOWPAN_TRASH_RETENTION_DAYS", 30),
+
+		DefaultParallelParts: parallelParts,
 
 		AdminEmail:            envStr("MEOWPAN_ADMIN_EMAIL", "admin@meowpan.local"),
 		AdminPassword:         adminPass,

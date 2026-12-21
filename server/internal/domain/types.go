@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -112,6 +113,7 @@ type User struct {
 	Bio                string         `json:"bio"`
 	AvatarText         string         `json:"avatar_text"`
 	AvatarBg           string         `json:"avatar_bg"`
+	AvatarURL          string         `json:"avatar_url,omitempty"`
 	GroupID            string         `json:"group_id"`
 	GroupName          string         `json:"group_name,omitempty"`
 	Role               string         `json:"role"`
@@ -262,4 +264,103 @@ type AuditEventDTO struct {
 	ErrorCode       string         `json:"error_code,omitempty"`
 	DurationMs      int64          `json:"duration_ms"`
 	Details         map[string]any `json:"details,omitempty"`
+}
+
+// GroupOptions stores rich, extensible per-group capabilities and limits.
+type GroupOptions struct {
+	AllowViewShares          *bool    `json:"allow_view_shares,omitempty"`
+	ShareFreePaid            bool     `json:"share_free_paid,omitempty"`
+	AllowAnonymousWriteShare bool     `json:"allow_anonymous_write_share,omitempty"`
+	MaxShareCount            int      `json:"max_share_count,omitempty"`
+	MaxShareExpiryDays       int      `json:"max_share_expiry_days,omitempty"`
+	AllowArchiveCompress     *bool    `json:"allow_archive_compress,omitempty"`
+	AllowArchiveExtract      *bool    `json:"allow_archive_extract,omitempty"`
+	AllowSelectOfflineNode   *bool    `json:"allow_select_offline_node,omitempty"`
+	AllowedOfflineNodeIDs    []string `json:"allowed_offline_node_ids,omitempty"`
+	MaxWalkFiles             int      `json:"max_walk_files,omitempty"`
+	MaxVersions              int      `json:"max_versions,omitempty"`
+	ServerArchiveDownload    *bool    `json:"server_archive_download,omitempty"`
+	DirectLinkEnabled        *bool    `json:"direct_link_enabled,omitempty"`
+	DirectLinkBatchLimit     int      `json:"direct_link_batch_limit,omitempty"`
+	DirectLinkRedirect       *bool    `json:"direct_link_redirect,omitempty"`
+	DirectLinkReuse          *bool    `json:"direct_link_reuse,omitempty"`
+	AllowDirDirectLink       bool     `json:"allow_dir_direct_link,omitempty"`
+	UploadSpeedLimitKBPS     int      `json:"upload_speed_limit_kbps,omitempty"`
+	MaxConcurrentUploads     int      `json:"max_concurrent_uploads,omitempty"`
+	AllowedExtensions        []string `json:"allowed_extensions,omitempty"`
+	BlockedExtensions        []string `json:"blocked_extensions,omitempty"`
+	AllowAdvancedDelete      bool     `json:"allow_advanced_delete,omitempty"`
+	CustomNote               string   `json:"custom_note,omitempty"`
+}
+
+func boolPtr(v bool) *bool { return &v }
+
+// DefaultGroupOptions returns backward-compatible defaults for groups with empty options_json.
+func DefaultGroupOptions() GroupOptions {
+	return GroupOptions{
+		AllowViewShares:        boolPtr(true),
+		AllowArchiveCompress:   boolPtr(true),
+		AllowArchiveExtract:    boolPtr(true),
+		AllowSelectOfflineNode: boolPtr(true),
+		MaxWalkFiles:           100000,
+		ServerArchiveDownload:  boolPtr(true),
+		DirectLinkEnabled:      boolPtr(true),
+		DirectLinkBatchLimit:   10,
+		DirectLinkRedirect:     boolPtr(true),
+		DirectLinkReuse:        boolPtr(true),
+		MaxConcurrentUploads:   3,
+		AllowedOfflineNodeIDs:  []string{},
+		AllowedExtensions:      []string{},
+		BlockedExtensions:      []string{},
+	}
+}
+
+// ParseGroupOptions decodes options_json on top of backward-compatible defaults.
+func ParseGroupOptions(raw string) GroupOptions {
+	opts := DefaultGroupOptions()
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "{}" {
+		return opts
+	}
+	_ = json.Unmarshal([]byte(raw), &opts)
+	if opts.AllowViewShares == nil {
+		opts.AllowViewShares = boolPtr(true)
+	}
+	if opts.AllowArchiveCompress == nil {
+		opts.AllowArchiveCompress = boolPtr(true)
+	}
+	if opts.AllowArchiveExtract == nil {
+		opts.AllowArchiveExtract = boolPtr(true)
+	}
+	if opts.AllowSelectOfflineNode == nil {
+		opts.AllowSelectOfflineNode = boolPtr(true)
+	}
+	if opts.ServerArchiveDownload == nil {
+		opts.ServerArchiveDownload = boolPtr(true)
+	}
+	if opts.DirectLinkEnabled == nil {
+		opts.DirectLinkEnabled = boolPtr(true)
+	}
+	if opts.DirectLinkRedirect == nil {
+		opts.DirectLinkRedirect = boolPtr(true)
+	}
+	if opts.DirectLinkReuse == nil {
+		opts.DirectLinkReuse = boolPtr(true)
+	}
+	if opts.MaxWalkFiles <= 0 {
+		opts.MaxWalkFiles = 100000
+	}
+	if opts.MaxConcurrentUploads <= 0 {
+		opts.MaxConcurrentUploads = 3
+	}
+	if opts.AllowedOfflineNodeIDs == nil {
+		opts.AllowedOfflineNodeIDs = []string{}
+	}
+	if opts.AllowedExtensions == nil {
+		opts.AllowedExtensions = []string{}
+	}
+	if opts.BlockedExtensions == nil {
+		opts.BlockedExtensions = []string{}
+	}
+	return opts
 }

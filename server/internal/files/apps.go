@@ -42,6 +42,7 @@ type appObject struct {
 	driver domain.StorageDriver
 	key    string
 	size   int64
+	policy string
 }
 
 func (s *Service) appObject(ctx context.Context, uid, id string) (*appObject, *domain.APIError) {
@@ -53,7 +54,7 @@ func (s *Service) appObject(ctx context.Context, uid, id string) (*appObject, *d
 	if ae != nil {
 		return nil, ae
 	}
-	return &appObject{n, d, key, size}, nil
+	return &appObject{node: n, driver: d, key: key, size: size, policy: policy}, nil
 }
 func (o *appObject) open(ctx context.Context, offset, length int64) (io.ReadCloser, error) {
 	rc, _, err := o.driver.OpenRange(ctx, o.key, offset, length)

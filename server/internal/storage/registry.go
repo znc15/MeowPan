@@ -20,6 +20,60 @@ import (
 	"github.com/meowpan/server/internal/httpwrap"
 )
 
+const (
+	cloudFolderCacheTTL     = 5 * time.Minute
+	cloudFolderCacheMaxSize = 4096
+)
+
+type folderCacheEntry struct {
+	id        string
+	expiresAt time.Time
+}
+
+func newCloudTransport() *http.Transport {
+	var tr *http.Transport
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		tr = base.Clone()
+	} else {
+		tr = &http.Transport{}
+	}
+	// Multipart uploads keep up to 32 part connections per policy in flight;
+	// keep enough idle sockets that a 10-part upload never re-handshakes.
+	tr.MaxIdleConns = 256
+	tr.MaxIdleConnsPerHost = 64
+	tr.IdleConnTimeout = 90 * time.Second
+	tr.WriteBufferSize = 256 << 10
+	tr.ReadBufferSize = 256 << 10
+	tr.ForceAttemptHTTP2 = true
+	return tr
+}
+
+var defaultCloudTransport = newCloudTransport()
+
+// defaultCloudClient is the fallback shared client for drivers constructed
+// outside a Registry (tests, probes of drafts).
+var defaultCloudClient = &http.Client{Transport: defaultCloudTransport, Timeout: 5 * time.Minute}
+
+const (
+	cloudDriverCacheMaxSize = 256
+	cloudDriverCacheTTL     = 30 * time.Second
+)
+
+type driverCacheEntry struct {
+	driver    domain.StorageDriver
+	expiresAt time.Time
+}
+
+// cacheKey identifies the exact policy snapshot a driver was built from. Any
+// policy field change produces a new key, so a direct SQL edit can never serve
+// a stale driver.
+func (row *policyRow) cacheKey() string {
+	return strings.Join([]string{
+		row.ID, normalizeDriver(row.Driver), row.Region, row.Endpoint, row.Bucket, row.Prefix,
+		row.SecretRef, row.OptionsJSON, row.UpdatedAt,
+	}, "\x00")
+}
+
 // Registry resolves storage policies from the database into live StorageDrivers.
 type Registry struct {
 	refresh  singleflight.Group
@@ -28,13 +82,173 @@ type Registry struct {
 
 	probeMu sync.Mutex
 	probes  map[string]*policyProbe
+
+	folderCacheMu  sync.RWMutex
+	folderCache    map[string]folderCacheEntry
+	cloudTransport *http.Transport
+	cloudClient    *http.Client
+
+	driverCacheMu sync.RWMutex
+	driverCache   map[string]driverCacheEntry
 }
 
 var _ domain.StorageRegistry = (*Registry)(nil)
 
 // NewRegistry creates a storage policy registry.
 func NewRegistry(database *db.DB, cfg *config.Config) *Registry {
-	return &Registry{database: database, cfg: cfg, probes: make(map[string]*policyProbe)}
+	tr := newCloudTransport()
+	return &Registry{
+		database:       database,
+		cfg:            cfg,
+		probes:         make(map[string]*policyProbe),
+		folderCache:    make(map[string]folderCacheEntry),
+		driverCache:    make(map[string]driverCacheEntry),
+		cloudTransport: tr,
+		cloudClient:    &http.Client{Transport: tr, Timeout: 5 * time.Minute},
+	}
+}
+
+func (r *Registry) httpTransport() *http.Transport {
+	if r != nil && r.cloudTransport != nil {
+		return r.cloudTransport
+	}
+	return defaultCloudTransport
+}
+
+// httpClient is the single connection pool shared by every HTTP-backed driver
+// of this registry. Multipart uploads issue dozens of concurrent requests per
+// policy; a per-driver client would multiply handshakes and idle sockets.
+func (r *Registry) httpClient() *http.Client {
+	if r != nil && r.cloudClient != nil {
+		return r.cloudClient
+	}
+	if r != nil && r.cloudTransport != nil {
+		return &http.Client{Transport: r.cloudTransport, Timeout: 5 * time.Minute}
+	}
+	return defaultCloudClient
+}
+
+func (r *Registry) cachedDriver(key string) (domain.StorageDriver, bool) {
+	if r == nil {
+		return nil, false
+	}
+	now := time.Now()
+	r.driverCacheMu.RLock()
+	entry, ok := r.driverCache[key]
+	r.driverCacheMu.RUnlock()
+	if !ok {
+		return nil, false
+	}
+	if !now.Before(entry.expiresAt) {
+		r.driverCacheMu.Lock()
+		if cur, exists := r.driverCache[key]; exists && !now.Before(cur.expiresAt) {
+			delete(r.driverCache, key)
+		}
+		r.driverCacheMu.Unlock()
+		return nil, false
+	}
+	return entry.driver, true
+}
+
+func (r *Registry) storeDriver(key string, driver domain.StorageDriver) {
+	if r == nil || driver == nil {
+		return
+	}
+	now := time.Now()
+	r.driverCacheMu.Lock()
+	if r.driverCache == nil {
+		r.driverCache = make(map[string]driverCacheEntry)
+	}
+	if len(r.driverCache) >= cloudDriverCacheMaxSize {
+		for k, v := range r.driverCache {
+			if !now.Before(v.expiresAt) {
+				delete(r.driverCache, k)
+			}
+		}
+		if len(r.driverCache) >= cloudDriverCacheMaxSize {
+			clear(r.driverCache)
+		}
+	}
+	r.driverCache[key] = driverCacheEntry{driver: driver, expiresAt: now.Add(cloudDriverCacheTTL)}
+	r.driverCacheMu.Unlock()
+}
+
+func folderCacheKey(policyID, parentID, name string) string {
+	return policyID + "\x00" + parentID + "\x00" + name
+}
+
+func (r *Registry) getFolderID(policyID, parentID, name string) (string, bool) {
+	if r == nil {
+		return "", false
+	}
+	key := folderCacheKey(policyID, parentID, name)
+	now := time.Now()
+	r.folderCacheMu.RLock()
+	entry, ok := r.folderCache[key]
+	r.folderCacheMu.RUnlock()
+	if !ok {
+		return "", false
+	}
+	if !now.Before(entry.expiresAt) {
+		r.folderCacheMu.Lock()
+		if cur, exists := r.folderCache[key]; exists && !now.Before(cur.expiresAt) {
+			delete(r.folderCache, key)
+		}
+		r.folderCacheMu.Unlock()
+		return "", false
+	}
+	return entry.id, true
+}
+
+func (r *Registry) setFolderID(policyID, parentID, name, id string) {
+	if r == nil || id == "" {
+		return
+	}
+	key := folderCacheKey(policyID, parentID, name)
+	now := time.Now()
+	r.folderCacheMu.Lock()
+	if r.folderCache == nil {
+		r.folderCache = make(map[string]folderCacheEntry)
+	}
+	if len(r.folderCache) >= cloudFolderCacheMaxSize {
+		for k, v := range r.folderCache {
+			if !now.Before(v.expiresAt) {
+				delete(r.folderCache, k)
+			}
+		}
+		if len(r.folderCache) >= cloudFolderCacheMaxSize {
+			clear(r.folderCache)
+		}
+	}
+	r.folderCache[key] = folderCacheEntry{
+		id:        id,
+		expiresAt: now.Add(cloudFolderCacheTTL),
+	}
+	r.folderCacheMu.Unlock()
+}
+
+func (r *Registry) deleteFolderID(policyID, parentID, name string) {
+	if r == nil {
+		return
+	}
+	key := folderCacheKey(policyID, parentID, name)
+	r.folderCacheMu.Lock()
+	delete(r.folderCache, key)
+	r.folderCacheMu.Unlock()
+}
+
+func (r *Registry) clearPolicyFolders(policyID string) {
+	if r == nil {
+		return
+	}
+	prefix := policyID + "\x00"
+	r.folderCacheMu.Lock()
+	for k := range r.folderCache {
+		if strings.HasPrefix(k, prefix) {
+			delete(r.folderCache, k)
+		}
+	}
+	r.folderCacheMu.Unlock()
 }
 
 type policyRow struct {
@@ -61,7 +275,7 @@ type policyRow struct {
 const policySelectColumns = `
 	p.id, p.name, p.label, p.driver, p.region, p.endpoint, p.bucket, p.prefix, p.secret_ref,
 	p.max_file_size_bytes, p.allowed_mime_types, p.capabilities_json, p.options_json, p.is_default, p.enabled,
-	p.quota_total_bytes,
+	p.quota_total_bytes, p.updated_at,
 	` + PolicyUsageSQL + `
 `
 
@@ -70,7 +284,7 @@ func scanPolicyRow(scan func(dest ...any) error) (*policyRow, error) {
 	err := scan(
 		&row.ID, &row.Name, &row.Label, &row.Driver, &row.Region, &row.Endpoint, &row.Bucket, &row.Prefix, &row.SecretRef,
 		&row.MaxFileSizeBytes, &row.AllowedMimeTypes, &row.CapabilitiesJSON, &row.OptionsJSON, &row.IsDefault, &row.Enabled,
-		&row.QuotaTotalBytes, &row.QuotaUsedBytes,
+		&row.QuotaTotalBytes, &row.UpdatedAt, &row.QuotaUsedBytes,
 	)
 	if err != nil {
 		return nil, err
@@ -246,20 +460,36 @@ func firstNonEmpty(values ...string) string {
 }
 
 func (r *Registry) buildDriver(row *policyRow) (domain.StorageDriver, *domain.APIError) {
+	key := row.cacheKey()
+	if driver, ok := r.cachedDriver(key); ok {
+		return driver, nil
+	}
+	driver, apiErr := r.buildDriverUncached(row)
+	if apiErr != nil {
+		return nil, apiErr
+	}
+	r.storeDriver(key, driver)
+	return driver, nil
+}
+
+// buildDriverUncached constructs a fresh driver. Credential resolution decrypts
+// every secret option, which is far too expensive to repeat for each part.
+func (r *Registry) buildDriverUncached(row *policyRow) (domain.StorageDriver, *domain.APIError) {
 	driver := normalizeDriver(row.Driver)
 	opts := decryptOptionsMap(parseOptionsJSON(row.OptionsJSON), r.cfg)
 	creds := r.resolveCredentials(row, opts)
+	client := r.httpClient()
 
 	switch driver {
 	case "local":
 		return NewLocalDriver(r.localRootForPolicy(row)), nil
 	case "s3":
-		return NewS3Driver(r.s3ConfigForPolicy(row, opts, creds), nil), nil
+		return NewS3Driver(r.s3ConfigForPolicy(row, opts, creds), client), nil
 	case "oss", "cos", "obs", "r2", "b2", "qiniu":
 		if _, ok := s3PresetFor(driver); !ok {
 			break
 		}
-		return NewPresetS3Driver(driver, r.presetS3ConfigForPolicy(row, opts, creds), nil), nil
+		return NewPresetS3Driver(driver, r.presetS3ConfigForPolicy(row, opts, creds), client), nil
 	case "upyun":
 		cfg := UpyunConfig{
 			Endpoint: firstNonEmpty(row.Endpoint, optionString(opts, "endpoint")),
@@ -268,7 +498,7 @@ func (r *Registry) buildDriver(row *policyRow) (domain.StorageDriver, *domain.AP
 			Operator: credValue(creds, "operator", "username", "user", "access_key", "access_key_id", "accesskey", "accesskeyid"),
 			Password: credValue(creds, "password", "secret_key", "secret_access_key", "secret", "secretkey", "secretaccesskey"),
 		}
-		return NewUpyunDriver(cfg), nil
+		return NewUpyunDriver(cfg, client), nil
 	case "remote":
 		cfg := RemoteConfig{
 			Endpoint:  firstNonEmpty(row.Endpoint, optionString(opts, "endpoint")),
@@ -277,7 +507,7 @@ func (r *Registry) buildDriver(row *policyRow) (domain.StorageDriver, *domain.AP
 			AccessKey: credValue(creds, "access_key", "access_key_id", "accesskey", "accesskeyid"),
 			SecretKey: credValue(creds, "secret_key", "secret_access_key", "signing_secret", "signingsecret", "secret", "secretkey", "secretaccesskey", "token", "password"),
 		}
-		return NewRemoteDriver(cfg), nil
+		return NewRemoteDriver(cfg, client), nil
 	case "webdav":
 		cfg := WebDAVConfig{
 			Endpoint: firstNonEmpty(row.Endpoint, optionString(opts, "endpoint")),
@@ -288,7 +518,7 @@ func (r *Registry) buildDriver(row *policyRow) (domain.StorageDriver, *domain.AP
 			Token:    credValue(creds, "token", "access_token", "bearer_token", "accesstoken", "bearertoken"),
 			AuthType: optionString(opts, "auth_type", "auth"),
 		}
-		return NewWebDAVDriver(cfg), nil
+		return NewWebDAVDriver(cfg, client), nil
 	case "google_drive", "dropbox", "box", "yandex_disk":
 		return r.cloud(row, opts, creds), nil
 	case "onedrive":
@@ -308,7 +538,7 @@ func (r *Registry) buildDriver(row *policyRow) (domain.StorageDriver, *domain.AP
 		if cfg.RefreshToken != "" {
 			cfg.source = r.cloud(row, opts, creds)
 		}
-		return NewOneDriveStorageDriver(cfg), nil
+		return NewOneDriveStorageDriver(cfg, client), nil
 	}
 	return nil, domain.NewAPIError(http.StatusServiceUnavailable, domain.CodeStorageUnavailable,
 		fmt.Sprintf("不支持的存储驱动: %s", row.Driver), false)
@@ -443,7 +673,7 @@ func (r *Registry) RegisterRoutes(mux *http.ServeMux, authSvc domain.AuthService
 func (r *Registry) ProbeDraft(ctx context.Context, p domain.StoragePolicyInfo, secretRef string, options map[string]any) domain.ProbeResult {
 	result := domain.ProbeResult{Driver: p.Driver, CheckedAt: domain.NowUTC(), Message: probeFailureMessage(p.Driver)}
 	raw, _ := json.Marshal(options)
-	d, ae := r.buildDriver(&policyRow{Driver: p.Driver, Region: p.Region, Bucket: p.Bucket, Endpoint: p.Endpoint, Prefix: p.Prefix, SecretRef: secretRef, OptionsJSON: string(raw)})
+	d, ae := r.buildDriverUncached(&policyRow{Driver: p.Driver, Region: p.Region, Bucket: p.Bucket, Endpoint: p.Endpoint, Prefix: p.Prefix, SecretRef: secretRef, OptionsJSON: string(raw)})
 	if ae != nil {
 		return result
 	}

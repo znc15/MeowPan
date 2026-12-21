@@ -122,6 +122,28 @@ func (d *LocalDriver) safeObjectPath(key string) (clean string, full string, err
 	return clean, full, nil
 }
 
+// LocalObjectPath returns the absolute on-disk path of an existing regular
+// object so read-only local consumers (such as ffmpeg) can read directly
+// without streaming over a loopback proxy.
+func (d *LocalDriver) LocalObjectPath(storageKey string) (string, bool) {
+	if d == nil {
+		return "", false
+	}
+	_, fullPath, err := d.safeObjectPath(storageKey)
+	if err != nil {
+		return "", false
+	}
+	info, err := os.Stat(fullPath)
+	if err != nil || !info.Mode().IsRegular() {
+		return "", false
+	}
+	abs, err := filepath.Abs(fullPath)
+	if err != nil {
+		return fullPath, true
+	}
+	return abs, true
+}
+
 func (d *LocalDriver) stagingDirFor(id string) (string, error) {
 	if err := validateUploadSegment(id); err != nil {
 		return "", err
@@ -232,13 +254,11 @@ func (d *LocalDriver) PutPart(ctx context.Context, storageKey, driverUploadID st
 	}()
 
 	hasher := sha256.New()
-	written, err := io.Copy(io.MultiWriter(tmp, hasher), ctxReader{ctx: ctx, r: r})
+	written, err := copyBuffer(io.MultiWriter(tmp, hasher), ctxReader{ctx: ctx, r: r})
 	if err != nil {
 		return "", "", 0, fmt.Errorf("write part: %w", err)
 	}
-	if err := tmp.Sync(); err != nil {
-		return "", "", 0, fmt.Errorf("sync part: %w", err)
-	}
+	// Part files are staged, not committed: only the merged object is synced.
 	if err := tmp.Close(); err != nil {
 		return "", "", 0, fmt.Errorf("close part: %w", err)
 	}
@@ -284,6 +304,13 @@ func (d *LocalDriver) CompleteMultipart(ctx context.Context, storageKey, driverU
 	if err := os.MkdirAll(filepath.Dir(finalPath), 0o755); err != nil {
 		return nil, fmt.Errorf("create object directory: %w", err)
 	}
+	// A single-part upload already produced the exact bytes and hash. Promote
+	// the staged part by rename instead of re-reading and re-hashing it.
+	if len(ordered) == 1 && isSHA256Hex(ordered[0].SHA256) {
+		if meta, ok := d.commitSinglePart(ctx, dir, ordered[0], cleanKey, finalPath); ok {
+			return meta, nil
+		}
+	}
 	tmp, err := os.CreateTemp(filepath.Dir(finalPath), ".complete-*.tmp")
 	if err != nil {
 		return nil, fmt.Errorf("create completion temp file: %w", err)
@@ -314,7 +341,7 @@ func (d *LocalDriver) CompleteMultipart(ctx context.Context, storageKey, driverU
 			_ = pf.Close()
 			return nil, fmt.Errorf("part %d is not a regular file", part.PartNo)
 		}
-		n, copyErr := io.Copy(io.MultiWriter(tmp, hasher), ctxReader{ctx: ctx, r: pf})
+		n, copyErr := copyBuffer(io.MultiWriter(tmp, hasher), ctxReader{ctx: ctx, r: pf})
 		closeErr := pf.Close()
 		if copyErr != nil {
 			return nil, fmt.Errorf("read part %d: %w", part.PartNo, copyErr)
@@ -344,6 +371,60 @@ func (d *LocalDriver) CompleteMultipart(ctx context.Context, storageKey, driverU
 		ETag:       quotedSHA256ETag(shaHex),
 		SHA256:     shaHex,
 	}, nil
+}
+
+// isSHA256Hex reports whether raw is a 64-character hexadecimal SHA-256 digest.
+func isSHA256Hex(raw string) bool {
+	if len(raw) != sha256.Size*2 {
+		return false
+	}
+	for i := range len(raw) {
+		c := raw[i]
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
+			return false
+		}
+	}
+	return true
+}
+
+// commitSinglePart promotes a one-part upload to its final object with a
+// rename. It reports false when that is impossible (for example a cross-device
+// staging directory), leaving the caller on the copy-and-rehash path.
+func (d *LocalDriver) commitSinglePart(ctx context.Context, dir string, part domain.CompletedPart, cleanKey, finalPath string) (*domain.ObjectMeta, bool) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, false
+		}
+	}
+	partPath := filepath.Join(dir, fmt.Sprintf("part-%d", part.PartNo))
+	pf, err := os.OpenFile(partPath, os.O_RDWR, 0)
+	if err != nil {
+		return nil, false
+	}
+	info, err := pf.Stat()
+	if err != nil || !info.Mode().IsRegular() || (part.SizeBytes > 0 && info.Size() != part.SizeBytes) {
+		_ = pf.Close()
+		return nil, false
+	}
+	// Part writes skip fsync; the committed object must not.
+	if err := pf.Sync(); err != nil {
+		_ = pf.Close()
+		return nil, false
+	}
+	if err := pf.Close(); err != nil {
+		return nil, false
+	}
+	if err := os.Rename(partPath, finalPath); err != nil {
+		return nil, false
+	}
+	_ = os.RemoveAll(dir)
+	sum := strings.ToLower(part.SHA256)
+	return &domain.ObjectMeta{
+		StorageKey: cleanKey,
+		SizeBytes:  info.Size(),
+		ETag:       quotedSHA256ETag(sum),
+		SHA256:     sum,
+	}, true
 }
 
 func (d *LocalDriver) AbortMultipart(ctx context.Context, storageKey, driverUploadID string) error {
@@ -402,7 +483,7 @@ func (d *LocalDriver) PutObject(ctx context.Context, storageKey, mimeType string
 	}()
 
 	hasher := sha256.New()
-	written, err := io.Copy(io.MultiWriter(tmp, hasher), ctxReader{ctx: ctx, r: r})
+	written, err := copyBuffer(io.MultiWriter(tmp, hasher), ctxReader{ctx: ctx, r: r})
 	if err != nil {
 		return nil, fmt.Errorf("write object: %w", err)
 	}
@@ -513,7 +594,7 @@ func (d *LocalDriver) CopyObject(ctx context.Context, srcKey, dstKey string) (*d
 	}()
 
 	hasher := sha256.New()
-	written, err := io.Copy(io.MultiWriter(tmp, hasher), ctxReader{ctx: ctx, r: src})
+	written, err := copyBuffer(io.MultiWriter(tmp, hasher), ctxReader{ctx: ctx, r: src})
 	if err != nil {
 		return nil, fmt.Errorf("copy object: %w", err)
 	}

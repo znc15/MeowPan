@@ -65,7 +65,7 @@ func NewOneDriveStorageDriver(cfg OneDriveConfig, clients ...*http.Client) *OneD
 	if len(clients) > 0 && clients[0] != nil {
 		d.client = clients[0]
 	} else {
-		d.client = &http.Client{Timeout: 5 * time.Minute}
+		d.client = defaultCloudClient
 	}
 	base := strings.TrimSpace(cfg.Endpoint)
 	if base == "" {

@@ -16,28 +16,42 @@ type Reader interface {
 
 // SiteSettings overlays explicitly saved keys on the process defaults.
 type SiteSettings struct {
-	SiteName            string `json:"site_name"`
-	SiteSubtitle        string `json:"site_subtitle"`
-	SiteAnnouncement    string `json:"site_announcement"`
-	RegistrationEnabled bool   `json:"registration_enabled"`
-	DefaultGroupID      string `json:"default_group_id"`
-	DefaultPolicyID     string `json:"default_policy_id"`
-	MaxUploadBytes      int64  `json:"max_upload_bytes,string"`
-	DefaultChunkBytes   int64  `json:"default_chunk_bytes,string"`
-	TrashRetentionDays  int    `json:"trash_retention_days"`
-	PublicShareEnabled  bool   `json:"public_share_enabled"`
-	DriveEnabled        bool   `json:"drive_enabled"`
-	BillingEnabled      bool   `json:"billing_enabled"`
-	DownloadEnabled     bool   `json:"download_enabled"`
-	OfflineMaxSize      int64  `json:"offline_max_size_bytes,string"`
-	Aria2Enabled        bool   `json:"aria2_enabled"`
-	Aria2URL            string `json:"aria2_rpc_url"`
-	Aria2Configured     bool   `json:"aria2_secret_configured"`
-	OfflineEnabled      bool   `json:"offline_enabled"`
+	SiteName                 string `json:"site_name"`
+	SiteSubtitle             string `json:"site_subtitle"`
+	SiteAnnouncement         string `json:"site_announcement"`
+	SiteURL                  string `json:"site_url"`
+	SiteSEOTitle             string `json:"site_seo_title"`
+	SiteSEODescription       string `json:"site_seo_description"`
+	SiteSEOKeywords          string `json:"site_seo_keywords"`
+	SiteFooterHTML           string `json:"site_footer_html"`
+	SiteTermsURL             string `json:"site_terms_url"`
+	SitePrivacyURL           string `json:"site_privacy_url"`
+	SiteLogoLight            string `json:"site_logo_light"`
+	SiteLogoDark             string `json:"site_logo_dark"`
+	SiteFavicon              string `json:"site_favicon"`
+	SiteIcon192              string `json:"site_icon_192"`
+	SiteIcon512              string `json:"site_icon_512"`
+	RequireEmailVerification bool   `json:"require_email_verification"`
+	RegistrationEnabled      bool   `json:"registration_enabled"`
+	DefaultGroupID           string `json:"default_group_id"`
+	DefaultPolicyID          string `json:"default_policy_id"`
+	MaxUploadBytes           int64  `json:"max_upload_bytes,string"`
+	DefaultChunkBytes        int64  `json:"default_chunk_bytes,string"`
+	DefaultParallelParts     int    `json:"default_parallel_parts"`
+	TrashRetentionDays       int    `json:"trash_retention_days"`
+	PublicShareEnabled       bool   `json:"public_share_enabled"`
+	DriveEnabled             bool   `json:"drive_enabled"`
+	BillingEnabled           bool   `json:"billing_enabled"`
+	DownloadEnabled          bool   `json:"download_enabled"`
+	OfflineMaxSize           int64  `json:"offline_max_size_bytes,string"`
+	Aria2Enabled             bool   `json:"aria2_enabled"`
+	Aria2URL                 string `json:"aria2_rpc_url"`
+	Aria2Configured          bool   `json:"aria2_secret_configured"`
+	OfflineEnabled           bool   `json:"offline_enabled"`
 }
 
 func Settings(ctx context.Context, q Reader, cfg *config.Config) (SiteSettings, error) {
-	st := SiteSettings{OfflineMaxSize: 5 << 30, BillingEnabled: true, DownloadEnabled: true, OfflineEnabled: true, SiteName: "MeowPan", DefaultGroupID: "grp-user", PublicShareEnabled: true, MaxUploadBytes: 5 << 30, DefaultChunkBytes: 8 << 20, TrashRetentionDays: 30}
+	st := SiteSettings{OfflineMaxSize: 5 << 30, BillingEnabled: true, DownloadEnabled: true, OfflineEnabled: true, SiteName: "MeowPan", DefaultGroupID: "grp-user", PublicShareEnabled: true, MaxUploadBytes: 5 << 30, DefaultChunkBytes: 8 << 20, TrashRetentionDays: 30, DefaultParallelParts: 10}
 	if cfg != nil {
 		st.RegistrationEnabled = cfg.Features.RegistrationEnabled
 		st.DriveEnabled = cfg.Features.DriveEnabled
@@ -52,6 +66,9 @@ func Settings(ctx context.Context, q Reader, cfg *config.Config) (SiteSettings, 
 		}
 		if cfg.DefaultChunkBytes > 0 {
 			st.DefaultChunkBytes = cfg.DefaultChunkBytes
+		}
+		if cfg.DefaultParallelParts >= 1 && cfg.DefaultParallelParts <= 32 {
+			st.DefaultParallelParts = cfg.DefaultParallelParts
 		}
 	}
 	rows, err := q.Query(ctx, `SELECT key,value_json FROM system_settings WHERE key NOT LIKE '%:%'`)
@@ -76,6 +93,11 @@ func Settings(ctx context.Context, q Reader, cfg *config.Config) (SiteSettings, 
 	}
 	if err = json.Unmarshal(raw, &st); err != nil {
 		return st, err
+	}
+	// Stored values from an older build or a direct SQL edit must never leave
+	// the range the upload client and the drivers rely on.
+	if st.DefaultParallelParts < 1 || st.DefaultParallelParts > 32 {
+		st.DefaultParallelParts = 10
 	}
 	// The policy flags remain authoritative for upgraded databases.
 	err = q.QueryRow(ctx, `SELECT id FROM storage_policies WHERE is_default=1 AND enabled=1`).Scan(&st.DefaultPolicyID)

@@ -2,15 +2,21 @@ package files
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/meowpan/server/internal/auth"
 	"github.com/meowpan/server/internal/config"
+	"github.com/meowpan/server/internal/db"
 	"github.com/meowpan/server/internal/domain"
 	"github.com/meowpan/server/internal/storage"
 )
@@ -118,7 +124,7 @@ func TestUploadPolicyOptionsAppliedAndSnapshot(t *testing.T) {
 		t.Fatalf("create inherited: %d %s", rec.Status, string(rec.Body))
 	}
 	fallback := decodeData[map[string]any](t, rec)
-	if fallback["chunk_size_bytes"] != "1024" || fallback["parallel_parts"] != float64(3) {
+	if fallback["chunk_size_bytes"] != "1024" || fallback["parallel_parts"] != float64(10) {
 		t.Fatalf("inherited session: %+v", fallback)
 	}
 	requireExpiryWithin(t, fallback["expires_at"], 24*time.Hour)
@@ -135,7 +141,7 @@ func TestUploadModeProxyOnS3PreservesMinimumChunk(t *testing.T) {
 	}
 	created := decodeData[map[string]any](t, rec)
 	id := created["upload_id"].(string)
-	if created["direct_upload"] != false || created["chunk_size_bytes"] != "5242880" || created["parallel_parts"] != float64(3) {
+	if created["direct_upload"] != false || created["chunk_size_bytes"] != "5242880" || created["parallel_parts"] != float64(10) {
 		t.Fatalf("proxy session: %+v", created)
 	}
 	sign := h.do(http.MethodPost, "/api/v1/uploads/"+id+"/parts/1/sign", "usr-a", "")
@@ -319,4 +325,260 @@ func TestUploadOptionsFollowFallbackPolicy(t *testing.T) {
 		t.Fatalf("fallback session did not use local policy options: %+v", created)
 	}
 	requireExpiryWithin(t, created["expires_at"], 6*time.Hour)
+}
+
+func TestStoragePolicyFiltersNamingDownloadAndThumbnailEnforcement(t *testing.T) {
+	h := uploadHarness(t)
+	createUpload := func(name string, size int64) (string, testResponse) {
+		t.Helper()
+		rec := h.do(http.MethodPost, "/api/v1/uploads", "usr-a",
+			fmt.Sprintf(`{"display_name":%q,"total_size_bytes":"%d"}`, name, size))
+		if rec.Status != http.StatusCreated {
+			return "", rec
+		}
+		return decodeData[map[string]any](t, rec)["upload_id"].(string), rec
+	}
+	complete := func(name string, data []byte) string {
+		t.Helper()
+		id, rec := createUpload(name, int64(len(data)))
+		if id == "" {
+			t.Fatalf("create %s: %d %s", name, rec.Status, string(rec.Body))
+		}
+		if len(data) > 0 {
+			if put := h.do(http.MethodPut, "/api/v1/uploads/"+id+"/parts/1", "usr-a", string(data)); put.Status != http.StatusOK {
+				t.Fatalf("put %s: %d %s", name, put.Status, string(put.Body))
+			}
+		}
+		done := h.do(http.MethodPost, "/api/v1/uploads/"+id+"/complete", "usr-a", "")
+		if done.Status != http.StatusCreated {
+			t.Fatalf("complete %s: %d %s", name, done.Status, string(done.Body))
+		}
+		return decodeData[domain.NodeDTO](t, done).ID
+	}
+
+	// Allow-list extension filter, minimum size, and naming rules.
+	setPolicyUploadOptions(t, h, "pol-local",
+		`{"ext_filter_mode":"allow","ext_filter_list":["JPG","png"],"min_file_size_bytes":4,"dir_name_rule":"uploads/{uid}/{year}","file_name_rule":"{randomkey8}.{ext}"}`)
+	id, rec := createUpload("photo.jpg", 4)
+	if id == "" {
+		t.Fatalf("allowed upload rejected: %d %s", rec.Status, string(rec.Body))
+	}
+	var storageKey string
+	if err := h.db.QueryRow(t.Context(), `SELECT storage_key FROM upload_sessions WHERE id=?`, id).Scan(&storageKey); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(storageKey, "uploads/usr-a/") || !strings.HasSuffix(storageKey, ".jpg") || strings.Contains(storageKey, "..") {
+		t.Fatalf("rendered storage key = %q", storageKey)
+	}
+	if _, rec = createUpload("notes.txt", 4); rec.Status != http.StatusBadRequest || !strings.Contains(string(rec.Body), "display_name") {
+		t.Fatalf("extension filter: %d %s", rec.Status, string(rec.Body))
+	}
+	if _, rec = createUpload("tiny.jpg", 3); rec.Status != http.StatusBadRequest || !strings.Contains(string(rec.Body), "total_size_bytes") {
+		t.Fatalf("min size filter: %d %s", rec.Status, string(rec.Body))
+	}
+
+	// Deny-list mode allows anything outside the list.
+	setPolicyUploadOptions(t, h, "pol-local", `{"ext_filter_mode":"deny","ext_filter_list":["exe"]}`)
+	if _, rec = createUpload("app.exe", 4); rec.Status != http.StatusBadRequest || !strings.Contains(string(rec.Body), "display_name") {
+		t.Fatalf("deny filter: %d %s", rec.Status, string(rec.Body))
+	}
+	if okID, okRec := createUpload("notes.txt", 4); okID == "" {
+		t.Fatalf("deny filter rejected allowed type: %d %s", okRec.Status, string(okRec.Body))
+	}
+
+	// No naming rules keeps the legacy key layout.
+	setPolicyUploadOptions(t, h, "pol-local", `{}`)
+	plainID, plainRec := createUpload("plain.bin", 0)
+	if plainID == "" {
+		t.Fatalf("plain upload: %d %s", plainRec.Status, string(plainRec.Body))
+	}
+	if err := h.db.QueryRow(t.Context(), `SELECT storage_key FROM upload_sessions WHERE id=?`, plainID).Scan(&storageKey); err != nil {
+		t.Fatal(err)
+	}
+	if storageKey != "u/usr-a/"+plainID {
+		t.Fatalf("default storage key = %q", storageKey)
+	}
+
+	// force_download=false uses inline for safe files and attachment for active types.
+	setPolicyUploadOptions(t, h, "pol-local", `{"force_download":false,"thumb_enabled":false}`)
+	txtNode := complete("notes.txt", []byte("safe"))
+	resp := h.do(http.MethodGet, "/api/v1/files/"+txtNode+"/download", "usr-a", "")
+	if resp.Status != http.StatusOK || !strings.HasPrefix(resp.Header.Get("Content-Disposition"), "inline") {
+		t.Fatalf("safe download disposition: %d %q", resp.Status, resp.Header.Get("Content-Disposition"))
+	}
+	htmlNode := complete("page.html", []byte("html"))
+	resp = h.do(http.MethodGet, "/api/v1/files/"+htmlNode+"/download", "usr-a", "")
+	if resp.Status != http.StatusOK || !strings.HasPrefix(resp.Header.Get("Content-Disposition"), "attachment") {
+		t.Fatalf("active download disposition: %d %q", resp.Status, resp.Header.Get("Content-Disposition"))
+	}
+
+	// Policy thumbnail switch disables the thumbnail endpoint.
+	imgNode := complete("pic.png", []byte("abcd"))
+	thumb := h.do(http.MethodGet, "/api/v1/files/"+imgNode+"/thumbnail", "usr-a", "")
+	if thumb.Status != http.StatusNotFound || !strings.Contains(string(thumb.Body), "缩略图") {
+		t.Fatalf("disabled thumbnail: %d %s", thumb.Status, string(thumb.Body))
+	}
+}
+
+func TestUploadParallelPartsPrecedenceAndConcurrent10Parts(t *testing.T) {
+	h := uploadHarness(t)
+	ctx := t.Context()
+
+	setSiteParallel := func(val int) {
+		t.Helper()
+		err := h.db.WithTx(ctx, func(tx *db.Tx) error {
+			return db.PutSetting(ctx, tx, "default_parallel_parts", val, "usr-admin", domain.NowUTC())
+		})
+		if err != nil {
+			t.Fatalf("put default_parallel_parts=%d: %v", val, err)
+		}
+	}
+	createAndGetParallel := func(name string) (float64, float64) {
+		t.Helper()
+		rec := h.do(http.MethodPost, "/api/v1/uploads", "usr-a", fmt.Sprintf(`{"display_name":%q,"total_size_bytes":"0"}`, name))
+		if rec.Status != http.StatusCreated {
+			t.Fatalf("create %s: %d %s", name, rec.Status, string(rec.Body))
+		}
+		created := decodeData[map[string]any](t, rec)
+		id := created["upload_id"].(string)
+		gotRec := h.do(http.MethodGet, "/api/v1/uploads/"+id, "usr-a", "")
+		if gotRec.Status != http.StatusOK {
+			t.Fatalf("get %s: %d %s", name, gotRec.Status, string(gotRec.Body))
+		}
+		got := decodeData[map[string]any](t, gotRec)
+		return created["parallel_parts"].(float64), got["parallel_parts"].(float64)
+	}
+
+	// 1. Neither site setting nor policy option set -> default 10.
+	if c, g := createAndGetParallel("default10.bin"); c != 10 || g != 10 {
+		t.Fatalf("default parallel_parts create=%v get=%v, want 10/10", c, g)
+	}
+
+	// 2. Site setting updated to 16 -> inherited policy uses 16.
+	setSiteParallel(16)
+	if c, g := createAndGetParallel("site16.bin"); c != 16 || g != 16 {
+		t.Fatalf("site default 16 create=%v get=%v, want 16/16", c, g)
+	}
+
+	// 3. Policy override takes precedence over site setting (24 > 16).
+	setPolicyUploadOptions(t, h, "pol-local", `{"parallel_parts":24}`)
+	if c, g := createAndGetParallel("policy24.bin"); c != 24 || g != 24 {
+		t.Fatalf("policy override 24 create=%v get=%v, want 24/24", c, g)
+	}
+
+	// 4. Clearing policy override reverts to site default (16).
+	setPolicyUploadOptions(t, h, "pol-local", `{"parallel_parts":null}`)
+	if c, g := createAndGetParallel("revert16.bin"); c != 16 || g != 16 {
+		t.Fatalf("reverted site 16 create=%v get=%v, want 16/16", c, g)
+	}
+
+	// 5. Concurrent 10-part upload against real file-backed WAL SQLite + LocalDriver + Registry cache.
+	dir := t.TempDir()
+	fileDB, err := db.Open(filepath.Join(dir, "concurrent10.db"))
+	if err != nil {
+		t.Fatalf("open file sqlite: %v", err)
+	}
+	t.Cleanup(func() { _ = fileDB.Close() })
+	cfg := &config.Config{
+		DataDir:              dir,
+		BaseURL:              "http://localhost:5183",
+		SessionSecret:        []byte("concurrent-10-session"),
+		CursorSecret:         []byte("concurrent-10-cursor"),
+		DefaultChunkBytes:    1024,
+		MaxUploadBytes:       10 << 20,
+		TrashRetentionDays:   30,
+		DefaultParallelParts: 10,
+	}
+	if err := fileDB.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	if err := fileDB.SeedDefaults(ctx, cfg); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	now := domain.NowUTC()
+	if _, err := fileDB.Exec(ctx, `
+		INSERT INTO users (id, email, name, password_hash, group_id, role, status, quota_limit_bytes, quota_used_bytes, quota_reserved_bytes, preferences_json, created_at, updated_at)
+		VALUES ('usr-10', 'ten@example.com', 'Ten', 'hash', 'grp-user', 'user', 'active', 10485760, 0, 0, '{}', ?, ?)
+	`, now, now); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+	reg := storage.NewRegistry(fileDB, cfg)
+	authSvc := auth.NewService(fileDB, cfg)
+	svc := NewService(fileDB, cfg, authSvc, reg, nil)
+	mux := http.NewServeMux()
+	svc.RegisterRoutes(mux)
+
+	loginRec := httptest.NewRecorder()
+	loginReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", nil)
+	_, csrfToken, err := authSvc.CreateSessionForUser(ctx, loginRec, loginReq, "usr-10", false)
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	cookies := loginRec.Result().Cookies()
+
+	doReq := func(method, target string, body []byte) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, target, bytes.NewReader(body))
+		req.Header.Set("X-CSRF-Token", csrfToken)
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	const partCount = 10
+	const partSize = 1024
+	const totalSize = partCount * partSize
+
+	createRec := doReq(http.MethodPost, "/api/v1/uploads", []byte(fmt.Sprintf(`{"display_name":"ten-parts.bin","total_size_bytes":"%d"}`, totalSize)))
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("create 10-part upload: %d %s", createRec.Code, createRec.Body.String())
+	}
+	created := decodeData[map[string]any](t, testResponse{Status: createRec.Code, Body: createRec.Body.Bytes()})
+	if created["parallel_parts"] != float64(10) {
+		t.Fatalf("10-part upload parallel_parts = %v, want 10", created["parallel_parts"])
+	}
+	uploadID := created["upload_id"].(string)
+
+	parts := make([][]byte, partCount)
+	var expected bytes.Buffer
+	for i := range partCount {
+		parts[i] = bytes.Repeat([]byte{byte('A' + i)}, partSize)
+		expected.Write(parts[i])
+	}
+
+	var wg sync.WaitGroup
+	errs := make(chan error, partCount)
+	for i := range partCount {
+		partNo := i + 1
+		payload := parts[i]
+		wg.Go(func() {
+			rec := doReq(http.MethodPut, fmt.Sprintf("/api/v1/uploads/%s/parts/%d", uploadID, partNo), payload)
+			if rec.Code != http.StatusOK {
+				errs <- fmt.Errorf("part %d: status %d %s", partNo, rec.Code, rec.Body.String())
+			}
+		})
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+
+	completeRec := doReq(http.MethodPost, "/api/v1/uploads/"+uploadID+"/complete", nil)
+	if completeRec.Code != http.StatusCreated {
+		t.Fatalf("complete 10-part upload: %d %s", completeRec.Code, completeRec.Body.String())
+	}
+	node := decodeData[domain.NodeDTO](t, testResponse{Status: completeRec.Code, Body: completeRec.Body.Bytes()})
+	wantSum := sha256.Sum256(expected.Bytes())
+	wantSHA := hex.EncodeToString(wantSum[:])
+	if node.SizeBytes != fmt.Sprintf("%d", totalSize) || node.SHA256 != wantSHA {
+		t.Fatalf("completed node size=%s sha=%s, want size=%d sha=%s", node.SizeBytes, node.SHA256, totalSize, wantSHA)
+	}
+
+	dlRec := doReq(http.MethodGet, "/api/v1/files/"+node.ID+"/download", nil)
+	if dlRec.Code != http.StatusOK || !bytes.Equal(dlRec.Body.Bytes(), expected.Bytes()) {
+		t.Fatalf("download mismatch: status=%d bytes=%d", dlRec.Code, dlRec.Body.Len())
+	}
 }

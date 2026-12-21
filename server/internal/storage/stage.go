@@ -74,7 +74,7 @@ func stagePutPart(driverUploadID string, partNo int, r io.Reader) (string, strin
 		}
 	}()
 	hasher := sha256.New()
-	written, err := io.Copy(io.MultiWriter(tmp, hasher), r)
+	written, err := copyBuffer(io.MultiWriter(tmp, hasher), r)
 	if err != nil {
 		return "", "", 0, fmt.Errorf("write part: %w", err)
 	}
@@ -127,6 +127,70 @@ func stageOrderedPartFiles(driverUploadID string, parts []domain.CompletedPart) 
 	return out, nil
 }
 
+type stagedMultiReader struct {
+	files  []stagedPartFile
+	index  int
+	cur    *os.File
+	closed bool
+}
+
+func (r *stagedMultiReader) Read(p []byte) (int, error) {
+	if r.closed {
+		return 0, io.ErrClosedPipe
+	}
+	for {
+		if r.cur == nil {
+			if r.index >= len(r.files) {
+				return 0, io.EOF
+			}
+			part := r.files[r.index]
+			f, err := os.Open(part.Path)
+			if err != nil {
+				return 0, fmt.Errorf("open part %d: %w", part.PartNo, err)
+			}
+			r.cur = f
+		}
+		n, err := r.cur.Read(p)
+		if err == io.EOF {
+			closeErr := r.cur.Close()
+			r.cur = nil
+			r.index++
+			if closeErr != nil {
+				return n, closeErr
+			}
+			if n > 0 {
+				return n, nil
+			}
+			continue
+		}
+		return n, err
+	}
+}
+
+func (r *stagedMultiReader) Close() error {
+	r.closed = true
+	if r.cur != nil {
+		err := r.cur.Close()
+		r.cur = nil
+		return err
+	}
+	return nil
+}
+
+// stageOpenOrderedReader streams staged part files in part-number order without
+// copying them into an intermediate assembled temporary file.
+func stageOpenOrderedReader(driverUploadID string, parts []domain.CompletedPart) (io.ReadCloser, int64, error) {
+	files, err := stageOrderedPartFiles(driverUploadID, parts)
+	if err != nil {
+		return nil, 0, err
+	}
+	var total int64
+	for _, f := range files {
+		total += f.Size
+	}
+	return &stagedMultiReader{files: files}, total, nil
+}
+
 func stageAssembleTemp(driverUploadID string, parts []domain.CompletedPart) (*os.File, int64, string, func(), error) {
 	files, err := stageOrderedPartFiles(driverUploadID, parts)
 	if err != nil {
@@ -148,7 +212,7 @@ func stageAssembleTemp(driverUploadID string, parts []domain.CompletedPart) (*os
 			cleanup()
 			return nil, 0, "", nil, fmt.Errorf("open part %d: %w", part.PartNo, openErr)
 		}
-		n, copyErr := io.Copy(io.MultiWriter(tmp, hasher), pf)
+		n, copyErr := copyBuffer(io.MultiWriter(tmp, hasher), pf)
 		closeErr := pf.Close()
 		if copyErr != nil {
 			cleanup()
