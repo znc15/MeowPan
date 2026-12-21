@@ -18,14 +18,16 @@ import (
 // aria2Mock is a minimal Aria2 JSON-RPC endpoint that records calls so the
 // admin handlers can be exercised without a real aria2c.
 type aria2Mock struct {
-	mu      sync.Mutex
-	calls   []string
-	args    []any
-	options map[string]string
-	added   []string
-	removed []string
-	purged  int
-	secret  string
+	mu                 sync.Mutex
+	calls              []string
+	args               []any
+	options            map[string]string
+	added              []string
+	removed            []string
+	removedResults     []string
+	failForceRemoveGID map[string]bool
+	purged             int
+	secret             string
 }
 
 func (m *aria2Mock) record(method string, params []any) {
@@ -80,16 +82,34 @@ func (m *aria2Mock) Server(t *testing.T) *httptest.Server {
 		case "addTorrent":
 			fmt.Fprint(w, `{"result":"torrentgid"}`)
 		case "forcePause", "unpause", "forceRemove":
+			methodName := strings.TrimPrefix(call.Method, "aria2.")
+			if methodName == "forceRemove" && len(params) > 0 {
+				gid := fmt.Sprint(params[0])
+				m.mu.Lock()
+				shouldFail := m.failForceRemoveGID[gid]
+				m.mu.Unlock()
+				if shouldFail {
+					fmt.Fprintf(w, `{"error":{"code":1,"message":"Active Download not found for GID#%s"}}`, gid)
+					return
+				}
+			}
 			if len(params) > 0 {
 				m.mu.Lock()
 				m.removed = append(m.removed, params[0].(string))
 				m.mu.Unlock()
 			}
-			if strings.TrimPrefix(call.Method, "aria2.") == "forceRemove" {
+			if methodName == "forceRemove" {
 				fmt.Fprint(w, `{"result":""}`)
 			} else {
 				fmt.Fprint(w, `{"result":"g1"}`)
 			}
+		case "removeDownloadResult":
+			if len(params) > 0 {
+				m.mu.Lock()
+				m.removedResults = append(m.removedResults, fmt.Sprint(params[0]))
+				m.mu.Unlock()
+			}
+			fmt.Fprint(w, `{"result":"OK"}`)
 		case "purgeDownloadResult":
 			m.mu.Lock()
 			m.purged++
@@ -242,6 +262,41 @@ func TestAria2AdminTasksAndActions(t *testing.T) {
 	e.call("POST", "admin/aria2/"+id+"/purge", nil, 200, nil)
 	if mock.purged != 1 {
 		t.Fatalf("purge calls: %d", mock.purged)
+	}
+}
+
+func TestAria2AdminRemoveStoppedTaskFallsBackToRemoveDownloadResult(t *testing.T) {
+	mock := &aria2Mock{
+		options:            map[string]string{},
+		failForceRemoveGID: map[string]bool{"g3": true},
+	}
+	srv := mock.Server(t)
+	e, id := aria2Env(t, mock, srv.URL)
+
+	var out map[string]string
+	e.call("POST", "admin/aria2/"+id+"/tasks/g3/remove", nil, 200, &out)
+	if out["gid"] != "g3" || out["action"] != "remove" {
+		t.Fatalf("unexpected remove response: %v", out)
+	}
+	mock.mu.Lock()
+	calls := append([]string(nil), mock.calls...)
+	removedResults := append([]string(nil), mock.removedResults...)
+	mock.mu.Unlock()
+	if len(removedResults) != 1 || removedResults[0] != "g3" {
+		t.Fatalf("expected removeDownloadResult for g3, got %v (calls=%v)", removedResults, calls)
+	}
+	// Verify forceRemove was tried first, then removeDownloadResult.
+	var sawForce, sawFallback bool
+	for _, c := range calls {
+		if c == "forceRemove" {
+			sawForce = true
+		}
+		if c == "removeDownloadResult" && sawForce {
+			sawFallback = true
+		}
+	}
+	if !sawForce || !sawFallback {
+		t.Fatalf("expected forceRemove -> removeDownloadResult fallback sequence, got %v", calls)
 	}
 }
 

@@ -524,5 +524,11 @@ func (p *btPeer) ariaControl(ctx context.Context, gid, action string) error {
 		return errors.New("下载任务操作无效")
 	}
 	var result string
-	return p.rpc(ctx, method, &result, gid)
+	err := p.rpc(ctx, method, &result, gid)
+	if err != nil && action == "remove" {
+		// Aria2 rejects forceRemove on stopped (complete/error/removed) tasks;
+		// fall back to removeDownloadResult to remove stopped download results cleanly.
+		return p.rpc(ctx, "removeDownloadResult", &result, gid)
+	}
+	return err
 }
