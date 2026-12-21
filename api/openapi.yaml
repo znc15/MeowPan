@@ -9188,7 +9188,12 @@ components:
         current_file: { type: string }
         imported_bytes: { type: string, pattern: '^[0-9]+$' }
         import_speed_bps: { type: string, pattern: '^[0-9]+$' }
-        files: { type: array, maxItems: 100, items: { $ref: '#/components/schemas/OfflineFileProgress' } }
+        files:
+          {
+            type: array,
+            maxItems: 100,
+            items: { $ref: '#/components/schemas/OfflineFileProgress' },
+          }
         files_truncated: { type: boolean }
     OfflineRequest:
       type: object
