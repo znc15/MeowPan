@@ -480,7 +480,8 @@ export interface OAuthProviderDTO {
   display_name: string;
   purpose: 'login' | 'drive';
   available?: boolean;
-  protocol: string;
+  protocol?: string;
+  rainbow_type?: string;
   enabled: boolean;
 }
 
@@ -532,6 +533,7 @@ export interface PolicyDTO {
   id: string;
   name: string;
   label: string;
+  remark?: string;
   driver: string;
   region: string;
   endpoint: string;
@@ -581,6 +583,7 @@ export interface PolicyWriteBody {
   max_file_size_bytes?: string;
   name?: string;
   label?: string;
+  remark?: string;
   driver?: string;
   region?: string;
   endpoint?: string;
@@ -790,6 +793,40 @@ export interface UploadSessionDTO {
   parts?: Array<{ part_no: number; size_bytes: string | number; etag: string; sha256: string }>;
 }
 
+export interface OfflineFileProgress {
+  name: string;
+  size: string;
+  completed: string;
+  status: string;
+}
+
+export interface JobResultDTO extends Record<string, unknown> {
+  phase?: string;
+  download_speed_bps?: string | number;
+  upload_speed_bps?: string | number;
+  connections?: number;
+  num_seeders?: number;
+  remote_error?: string;
+  total_files?: number;
+  current_file?: string;
+  imported_bytes?: string | number;
+  import_speed_bps?: string | number;
+  downloaded_bytes?: string | number;
+  total_bytes?: string | number;
+  saved_count?: number;
+  node_id?: string;
+  parent_id?: string;
+  executor_id?: string;
+  executor_name?: string;
+  preferred_name?: string;
+  region?: string;
+  engine?: string;
+  mode?: string;
+  reassigned?: boolean;
+  files?: OfflineFileProgress[];
+  files_truncated?: boolean;
+}
+
 export interface JobDTO {
   id: string;
   user_id: string;
@@ -800,7 +837,7 @@ export interface JobDTO {
   max_attempts: number;
   progress: number;
   payload?: Record<string, unknown>;
-  result?: Record<string, unknown>;
+  result?: JobResultDTO;
   error_code?: string;
   error_message?: string;
   request_id?: string;
@@ -1095,10 +1132,50 @@ export interface AdminOverview {
   database_dialect: string;
   updated_at: string;
 }
+export interface LoginGroupRule {
+  value: string;
+  group_id: string;
+}
+
+export interface LoginMapping {
+  subject_claim?: string;
+  name_claim?: string;
+  email_claim?: string;
+  verified_claim?: string;
+  tenant_claim?: string;
+  allowed_tenants?: string[];
+  groups_claim?: string;
+  group_rules?: LoginGroupRule[];
+}
+
+export interface MIAOMCHeaders {
+  app_id?: string;
+  nonce?: string;
+  signature?: string;
+  expired_at?: string;
+  introspect?: string;
+}
+
 export interface OAuthLogin extends AdminProvider {
   client_id: string;
   tenant_id?: string;
   secret_configured: boolean;
+  protocol?: string;
+  issuer?: string;
+  auth_url?: string;
+  token_url?: string;
+  userinfo_url?: string;
+  jwks_url?: string;
+  scopes?: string[];
+  pkce_enabled?: boolean;
+  basic_auth?: boolean;
+  base_url?: string;
+  rainbow_type?: string;
+  miaomc_headers?: MIAOMCHeaders;
+  require_email?: boolean;
+  trust_email?: boolean;
+  custom?: boolean;
+  mapping?: LoginMapping;
 }
 export interface RecordPage {
   page?: number;
@@ -2257,6 +2334,11 @@ export const api = {
         method: 'POST',
       });
     },
+    delete(id: string) {
+      return requestRaw<void>(`/api/v1/jobs/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+    },
     streamUrl() {
       return apiUrl('/api/v1/jobs/stream');
     },
@@ -2282,6 +2364,10 @@ export const api = {
         body,
       ),
     listOAuthLogin: () => requestData<OAuthLogin[]>(adminBase + '/settings/oauth-login'),
+    listLogins: () => requestData<OAuthLogin[]>(adminBase + '/settings/oauth-login'),
+    saveLogin: (providerKey: string, body: Record<string, unknown>) =>
+      patch<OAuthLogin>(resource('settings/oauth-login', providerKey), body),
+    deleteLogin: (providerKey: string) => remove(resource('settings/oauth-login', providerKey)),
     updateOAuthLogin: (
       key: string,
       body: Partial<Pick<OAuthLogin, 'enabled' | 'display_name' | 'client_id' | 'tenant_id'>> & {
@@ -2467,6 +2553,7 @@ export const api = {
       requestData<AdminJob>(resource('jobs', id) + '/retry', { method: 'POST' }),
     cancelJob: (id: string) =>
       requestData<AdminJob>(resource('jobs', id) + '/cancel', { method: 'POST' }),
+    deleteJob: (id: string) => remove(resource('jobs', id)),
     listAuditLogs: (params?: AdminQuery) =>
       requestRaw<PagedEnvelope<AuditEventDTO>>(adminBase + '/audit-logs' + query(params)),
     getMetrics: () => requestData<AdminMetricsDTO>(adminBase + '/metrics'),

@@ -87,6 +87,7 @@ export interface UploadOptionsDraft {
 export interface PolicySettingsDraft {
   name: string;
   label: string;
+  remark: string;
   prefix: string;
   quotaValue: string;
   quotaUnit: SizeUnit;
@@ -342,10 +343,16 @@ export function initialPolicyDraft(
   const minSplit =
     minRaw && minRaw !== '0' ? splitBytes(minRaw) : { value: '', unit: 'KB' as const };
   const allowed = restored?.allowed_mime_types ?? policy?.allowed_mime_types ?? [];
+  const remark =
+    restored?.remark ??
+    (typeof restoredOpts?.remark === 'string' ? restoredOpts.remark : undefined) ??
+    policy?.remark ??
+    (typeof savedOpts?.remark === 'string' ? savedOpts.remark : '');
 
   return {
     name: restored?.name ?? policy?.name ?? '',
     label: restored?.label ?? policy?.label ?? '',
+    remark,
     prefix: restored?.prefix ?? policy?.prefix ?? '',
     quotaValue: quota.value,
     quotaUnit: quota.unit,
@@ -404,6 +411,9 @@ export function validatePolicyDraft(
   }
   if (!draft.label.trim()) {
     errors.label = en ? 'Enter a display name.' : '请填写显示名称';
+  }
+  if (Array.from(draft.remark.trim()).length > 120) {
+    errors.remark = en ? 'Use at most 120 characters.' : '备注长度不能超过 120 个字符';
   }
   const quota = parseBytesInput(draft.quotaValue, draft.quotaUnit, locale);
   if (quota.error) errors.quota_total_bytes = quota.error;
@@ -726,9 +736,17 @@ export function serializeDraftForOAuth(
     }
   }
 
+  const trimmedRemark = draft.remark.trim();
+  if (trimmedRemark) {
+    options.remark = trimmedRemark;
+  } else if (hasSavedValue(savedOpts, 'remark')) {
+    options.remark = null;
+  }
+
   return {
     name: draft.name,
     label: draft.label,
+    remark: trimmedRemark,
     prefix: draft.prefix,
     quota_total_bytes: quota.bytes ?? policy?.quota_total_bytes ?? '100000000000',
     max_file_size_bytes: maxFile.bytes ?? policy?.max_file_size_bytes ?? '5000000000',
@@ -911,6 +929,7 @@ const FIELD_TAB_MAP: Record<string, { tab: PolicyEditorTab; field: string }> = {
   // Tab 1: Basics & connection
   name: { tab: 'connection', field: 'name' },
   label: { tab: 'connection', field: 'label' },
+  remark: { tab: 'connection', field: 'remark' },
   // Tab 2: Path & upload
   prefix: { tab: 'upload', field: 'prefix' },
   dir_name_rule: { tab: 'upload', field: 'dir_name_rule' },

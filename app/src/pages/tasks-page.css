@@ -74,6 +74,16 @@
   background: var(--md-surface-container-low);
   border: 0.5px solid var(--md-outline-variant);
   border-radius: var(--md-radius-card);
+  transition:
+    border-color 220ms ease-out,
+    background-color 220ms ease-out;
+}
+.mp-task-clickable {
+  cursor: pointer;
+}
+.mp-task-clickable:hover {
+  border-color: color-mix(in srgb, var(--md-primary) 42%, var(--md-outline-variant));
+  background: var(--md-surface-container);
 }
 .mp-task[data-selected='true'] {
   border-color: color-mix(in srgb, var(--md-primary) 55%, var(--md-outline-variant));
@@ -313,10 +323,47 @@
   text-wrap: pretty;
 }
 .mp-task-details,
+.mp-task-live,
 .mp-task-error,
 .mp-task-progress,
 .mp-task-meta {
   grid-column: 1 / -1;
+}
+.mp-task-live {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.mp-task-live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--md-on-surface-variant);
+  background: var(--md-surface-sheet);
+  border: 0.5px solid var(--md-outline-variant);
+  border-radius: var(--md-radius-ctrl-sm);
+  max-width: 100%;
+}
+.mp-task-live-pill svg {
+  width: 13px;
+  height: 13px;
+  flex: none;
+}
+.mp-task-live-file {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: min(320px, 100%);
+}
+.mp-tasks .mp-task-delete-btn {
+  color: var(--rx-red-11);
+}
+.mp-tasks .mp-task-delete-btn:hover:not(:disabled) {
+  background: var(--rx-red-3);
 }
 .mp-task-details,
 .mp-task-meta {
@@ -477,7 +524,7 @@
   }
   .mp-task-bulk-actions {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     width: 100%;
     margin-left: 0;
   }

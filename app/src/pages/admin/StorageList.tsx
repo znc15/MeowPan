@@ -306,9 +306,13 @@ export default function StorageList({
       const driver = englishDriverName(p.driver);
       const label = policyLabel(p.id, p.label, true);
       const name = policyName(p.id, p.name, true);
+      const remark = (
+        p.remark || (typeof p.options?.remark === 'string' ? p.options.remark : '')
+      ).trim();
       const text = [
         p.label,
         p.name,
+        remark,
         p.id,
         p.driver,
         driverMeta?.name,
@@ -332,6 +336,7 @@ export default function StorageList({
         driver: en ? driver : driverMeta?.name || driverName(locale, p.driver),
         label: en ? label : p.label,
         name: en ? name : p.name,
+        remark,
         tags: policyOptionTags(p, locale),
         uploadSummary: formatPolicyUploadSummary(p, driverMeta, locale),
         text,
@@ -587,86 +592,95 @@ export default function StorageList({
               <span>{en ? 'Latest check' : '最近检测'}</span>
               <span>{en ? 'Actions' : '操作'}</span>
             </div>
-            {list.items.map(({ p, driver, label, name, tags, uploadSummary, state, space }) => {
-              const checking = progress?.active.includes(p.id);
-              return (
-                <article
-                  key={p.id}
-                  aria-label={label}
-                  data-policy-id={p.id}
-                  data-health={state}
-                  data-enabled={p.enabled}
-                  className="storage-columns storage-row"
-                >
-                  <div className="storage-identity">
-                    <DriverMark driver={p.driver} />
-                    <strong className="storage-name" title={label}>
-                      {label}
-                    </strong>
-                    {name !== label && name !== driver && (
-                      <small title={name + ' / ' + p.id}>{name}</small>
-                    )}
-                    <small title={[driver, p.region, p.id].filter(Boolean).join(' / ')}>
-                      {driver}
-                      {p.region && ' / ' + p.region}
-                    </small>
-                    <div className="storage-state">
-                      {p.is_default && <Badge>{en ? 'Default' : '默认'}</Badge>}
-                      <span className="storage-enabled-pill">
-                        {p.enabled ? (en ? 'Enabled' : '已启用') : en ? 'Disabled' : '已停用'}
-                      </span>
-                      {tags.map((tag) => (
-                        <span key={tag} className="storage-tag">
-                          {tag}
+            {list.items.map(
+              ({ p, driver, label, name, remark, tags, uploadSummary, state, space }) => {
+                const checking = progress?.active.includes(p.id);
+                return (
+                  <article
+                    key={p.id}
+                    aria-label={label}
+                    data-policy-id={p.id}
+                    data-health={state}
+                    data-enabled={p.enabled}
+                    className="storage-columns storage-row"
+                  >
+                    <div className="storage-identity">
+                      <DriverMark driver={p.driver} />
+                      <strong className="storage-name" title={label}>
+                        {label}
+                      </strong>
+                      {remark && (
+                        <small className="storage-remark" title={remark}>
+                          {remark}
+                        </small>
+                      )}
+                      {name !== label && name !== driver && (
+                        <small title={name + ' / ' + p.id}>{name}</small>
+                      )}
+                      <small title={[driver, p.region, p.id].filter(Boolean).join(' / ')}>
+                        {driver}
+                        {p.region && ' / ' + p.region}
+                      </small>
+                      <div className="storage-state">
+                        {p.is_default && <Badge>{en ? 'Default' : '默认'}</Badge>}
+                        <span className="storage-enabled-pill">
+                          {p.enabled ? (en ? 'Enabled' : '已启用') : en ? 'Disabled' : '已停用'}
                         </span>
-                      ))}
+                        {tags.map((tag) => (
+                          <span key={tag} className="storage-tag">
+                            {tag}
+                          </span>
+                        ))}
+                      </div>
                     </div>
-                  </div>
-                  <div className="storage-details">
-                    <Usage policy={p} status={space} locale={locale} />
-                    <small>
-                      {en
-                        ? `Files: ${p.file_count} / Open uploads: ${p.open_upload_count}`
-                        : `${p.file_count} 个文件 / 未完成上传 ${p.open_upload_count}`}
-                    </small>
-                    {uploadSummary && (
-                      <small className="storage-upload-meta">{uploadSummary}</small>
-                    )}
-                  </div>
-                  <LatestCheck result={p.last_probe} error={errors.get(p.id)} locale={locale} />
-                  <div className="storage-commands">
-                    <button
-                      type="button"
-                      className="adm-secondary storage-btn-compact"
-                      disabled={busy}
-                      onClick={() => edit(p)}
-                    >
-                      {en ? 'Edit' : '编辑配置'}
-                    </button>
-                    <button
-                      type="button"
-                      className="adm-secondary storage-btn-compact"
-                      data-probe-policy={p.id}
-                      disabled={busy}
-                      title={en ? 'Test connection' : '测试连接'}
-                      onClick={() => void run([p], true)}
-                    >
-                      <Activity size={13} />
-                      <span>{checking ? (en ? 'Testing…' : '检测中') : en ? 'Test' : '测试'}</span>
-                    </button>
-                    {!p.is_default && (
-                      <RowMenu
-                        policy={p}
-                        busy={busy}
-                        en={en}
-                        labels={labels}
-                        onSelect={(kind) => request(kind, p)}
-                      />
-                    )}
-                  </div>
-                </article>
-              );
-            })}
+                    <div className="storage-details">
+                      <Usage policy={p} status={space} locale={locale} />
+                      <small>
+                        {en
+                          ? `Files: ${p.file_count} / Open uploads: ${p.open_upload_count}`
+                          : `${p.file_count} 个文件 / 未完成上传 ${p.open_upload_count}`}
+                      </small>
+                      {uploadSummary && (
+                        <small className="storage-upload-meta">{uploadSummary}</small>
+                      )}
+                    </div>
+                    <LatestCheck result={p.last_probe} error={errors.get(p.id)} locale={locale} />
+                    <div className="storage-commands">
+                      <button
+                        type="button"
+                        className="adm-secondary storage-btn-compact"
+                        disabled={busy}
+                        onClick={() => edit(p)}
+                      >
+                        {en ? 'Edit' : '编辑配置'}
+                      </button>
+                      <button
+                        type="button"
+                        className="adm-secondary storage-btn-compact"
+                        data-probe-policy={p.id}
+                        disabled={busy}
+                        title={en ? 'Test connection' : '测试连接'}
+                        onClick={() => void run([p], true)}
+                      >
+                        <Activity size={13} />
+                        <span>
+                          {checking ? (en ? 'Testing…' : '检测中') : en ? 'Test' : '测试'}
+                        </span>
+                      </button>
+                      {!p.is_default && (
+                        <RowMenu
+                          policy={p}
+                          busy={busy}
+                          en={en}
+                          labels={labels}
+                          onSelect={(kind) => request(kind, p)}
+                        />
+                      )}
+                    </div>
+                  </article>
+                );
+              },
+            )}
             <Pagination
               page={list.page}
               pages={list.pages}

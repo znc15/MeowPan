@@ -2,6 +2,7 @@ import {
   LayoutDashboard,
   Users,
   ShieldCheck,
+  KeyRound,
   HardDrive,
   Files,
   Share2,
@@ -20,6 +21,7 @@ export const modules = {
   overview: { name: '控制台概览', en: 'Overview', icon: LayoutDashboard },
   users: { name: '用户管理', en: 'Users', icon: Users },
   groups: { name: '用户组策略', en: 'Group policies', icon: ShieldCheck },
+  oauth: { name: '第三方登录', en: 'OAuth & SSO', icon: KeyRound },
   storages: { name: '存储管理', en: 'Storage', icon: HardDrive },
   files: { name: '文件管理', en: 'Files', icon: Files },
   shares: { name: '分享管理', en: 'Shares', icon: Share2 },
@@ -34,7 +36,7 @@ export const modules = {
 export type Section = keyof typeof modules;
 export const groups: { name: string; en: string; items: Section[] }[] = [
   { name: '', en: '', items: ['overview'] },
-  { name: '账户与权限', en: 'Accounts', items: ['users', 'groups', 'billing'] },
+  { name: '账户与权限', en: 'Accounts', items: ['users', 'groups', 'oauth', 'billing'] },
   { name: '存储与内容', en: 'Storage & content', items: ['storages', 'files', 'shares', 'trash'] },
   { name: '站点运营', en: 'Site', items: ['announcements', 'reports', 'settings'] },
   { name: '运维与审计', en: 'Operations', items: ['tasks', 'logs'] },

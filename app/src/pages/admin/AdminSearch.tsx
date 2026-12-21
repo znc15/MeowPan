@@ -13,8 +13,9 @@ import {
 import './adminSearch.css';
 
 const keywords: Partial<Record<Section, string>> = {
+  oauth: 'oauth oidc sso logto qq miaomc passport rainbow 聚合登录 第三方登录 自定义',
   settings:
-    'oauth oidc logto qq smtp email sign-in registration uploads seo branding logo favicon 登录 邮箱 域名 注册 上传 站点 图标',
+    'smtp email registration uploads seo branding logo favicon 邮箱 域名 注册 上传 站点 图标',
   groups: 'permissions quota 权限 配额 用户组',
   billing: 'orders payments refunds points 订单 退款 支付 积分',
   storages: 'policies s3 oss webdav migration 策略 迁移 导入 存储',

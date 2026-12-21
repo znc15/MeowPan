@@ -270,10 +270,14 @@ export function mapPolicyDTO(p: PolicyDTO): StoragePolicy {
   const totalGB = Number(p.quota_total_bytes) / 1e9;
   const driver = (p.driver || 'local').toLowerCase();
   const isLocal = driver === 'local';
+  const remark =
+    (p.remark || (typeof p.options?.remark === 'string' ? p.options.remark : '')).trim() ||
+    undefined;
   return {
     id: p.id,
     value: p.name,
     label: p.label,
+    remark,
     driver: p.driver,
     region: p.region,
     meta: isLocal
@@ -367,7 +371,6 @@ export function mapSessionDTO(s: SessionDTO): SessionRecord {
 }
 
 const savedPrefs = loadPrefs();
-if (location.pathname === '/admin/oauth') history.replaceState({}, '', '/admin/settings');
 const initLoc = parseInitialLocation();
 
 const EMPTY_USER: UserProfile = {
@@ -1092,7 +1095,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const syncLocation = useCallback(() => {
     const loc = parseInitialLocation();
-    if (location.pathname === '/admin/oauth') history.replaceState({}, '', '/admin/settings');
     const path = location.pathname;
     setMenu(null);
     setModal(null);

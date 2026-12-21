@@ -5,6 +5,7 @@ import { useApp } from '../lib/store';
 import { enabledLogins } from '../lib/accountSession';
 import { useAction, useResource, when } from '../lib/resources';
 import { CopyValue, Notice, Popup, Tabs } from '../components/ui/Common';
+import { OAuthProviderMark, providerProtocolLabel } from '../components/ui/OAuthProviderMark';
 import Pagination from '../components/ui/Pagination';
 import {
   ProfileConfirm,
@@ -251,13 +252,21 @@ export function Security() {
                 );
                 return (
                   <div className="mp-split mp-line" key={provider.provider_key}>
-                    <div className="min-w-0">
-                      <h3 className="break-words">{provider.display_name}</h3>
-                      {identity && (
+                    <div className="flex min-w-0 items-center gap-3">
+                      <span
+                        className="md-container mp-hairline flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px]"
+                        aria-hidden="true"
+                      >
+                        <OAuthProviderMark provider={provider} size={18} />
+                      </span>
+                      <div className="min-w-0">
+                        <h3 className="break-words">{provider.display_name}</h3>
                         <small className="break-all">
-                          {identity.email || identity.display_name || c.linked}
+                          {identity
+                            ? identity.email || identity.display_name || c.linked
+                            : providerProtocolLabel(provider, en)}
                         </small>
-                      )}
+                      </div>
                     </div>
                     {identity ? (
                       <button

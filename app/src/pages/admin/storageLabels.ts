@@ -6,6 +6,7 @@ import { isEnglish } from './adminTheme';
 const fieldLabelsZh: Record<string, string> = {
   name: '策略内部名称',
   label: '显示名称',
+  remark: '存储备注',
   quota_total_bytes: '容量上限',
   max_file_size_bytes: '单文件上限',
   min_file_size_bytes: '最小文件大小',
@@ -42,6 +43,7 @@ const fieldLabelsZh: Record<string, string> = {
 const fieldLabelsEn: Record<string, string> = {
   name: 'Internal policy name',
   label: 'Display name',
+  remark: 'Storage remark',
   quota_total_bytes: 'Capacity limit',
   max_file_size_bytes: 'Max file size',
   min_file_size_bytes: 'Min file size',
@@ -85,6 +87,7 @@ export function policyFieldLabel(key: string, locale: Locale, driverFields: Driv
 export function localizePolicyFieldError(key: string, message: string, locale: Locale) {
   if (!isEnglish(locale)) return message;
   const clean = key.startsWith('options.') ? key.slice(8) : key;
+  if (clean === 'remark') return 'Use at most 120 characters.';
   if (clean === 'chunk_size_mib') {
     if (message.includes('5'))
       return 'S3-compatible storage requires a chunk size of at least 5 MiB.';

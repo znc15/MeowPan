@@ -26,21 +26,30 @@ export default function TaskBulkConfirm({
   }, [state.user.id, owner, closeModal]);
 
   const pause = action === 'pause';
+  const remove = action === 'delete';
   const tasks = count === 1 ? 'task' : 'tasks';
   const title = pause
     ? en
       ? `Pause ${count} ${tasks}?`
       : `暂停 ${count} 个任务？`
-    : en
-      ? `Cancel ${count} ${tasks}?`
-      : `取消 ${count} 个任务？`;
+    : remove
+      ? en
+        ? `Delete ${count} ${tasks}?`
+        : `删除 ${count} 个任务记录？`
+      : en
+        ? `Cancel ${count} ${tasks}?`
+        : `取消 ${count} 个任务？`;
   const detail = pause
     ? en
       ? 'Tasks stop at their current progress and can be resumed later.'
       : '任务将停在当前进度，稍后可继续。'
-    : en
-      ? 'Tasks will stop and can be retried later.'
-      : '任务将停止，之后可重试。';
+    : remove
+      ? en
+        ? 'Finished task records will be removed without affecting files saved in your drive.'
+        : '已结束的任务记录将被移除，不会影响已保存到网盘的文件。'
+      : en
+        ? 'Tasks will stop and can be retried later.'
+        : '任务将停止，之后可重试。';
 
   const submit = async () => {
     if (busy) return;
@@ -88,9 +97,13 @@ export default function TaskBulkConfirm({
               ? en
                 ? 'Pause tasks'
                 : '确认暂停'
-              : en
-                ? 'Cancel tasks'
-                : '确认取消'}
+              : remove
+                ? en
+                  ? 'Delete tasks'
+                  : '确认删除'
+                : en
+                  ? 'Cancel tasks'
+                  : '确认取消'}
         </button>
       </div>
     </Popup>

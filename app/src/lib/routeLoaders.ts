@@ -20,6 +20,7 @@ export const adminSectionLoaders = {
   overview: () => import('../pages/admin/Overview'),
   users: () => import('../pages/admin/Users'),
   groups: () => import('../pages/admin/Groups'),
+  oauth: () => import('../pages/admin/OAuthProviders'),
   storages: () => import('../pages/admin/Storages'),
   files: () => import('../pages/admin/Files'),
   shares: () => import('../pages/admin/Shares'),

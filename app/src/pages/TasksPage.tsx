@@ -1,6 +1,7 @@
-import { memo, useCallback, useEffect, useReducer, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useReducer, useRef, useState, type MouseEvent } from 'react';
 import { Icon } from '../components/ui/Icon';
 import TaskBulkConfirm from '../features/TaskBulkConfirm';
+import TaskDetailModal, { formatSpeedMetric } from '../features/TaskDetailModal';
 import {
   TaskBulkBar,
   TaskBulkFailures,
@@ -17,7 +18,7 @@ import { CollectionError } from '../components/ui/Common';
 import Pagination from '../components/ui/Pagination';
 import { TableSkeleton, type TableSkeletonColumn } from '../components/ui/Skeleton';
 import { api, type JobDTO, type JobFilter, type JobPage } from '../lib/api';
-import { formatDateTime, messages } from '../lib/i18n';
+import { formatDateTime, messages, type Locale } from '../lib/i18n';
 import { formatError } from '../lib/i18n/errors';
 import { bytes, taskNames, useKeepPrevious } from '../lib/resources';
 import { useApp } from '../lib/store';
@@ -172,24 +173,30 @@ const TaskRow = memo(function TaskRow({
   job,
   owner,
   role,
+  locale,
   en,
   selected,
   selectable,
   locked,
   onSelect,
   onAction,
+  onDelete,
+  onOpenDetail,
 }: {
   job: JobDTO;
   owner: string;
   role?: string;
+  locale: Locale;
   en: boolean;
   selected: boolean;
   selectable: boolean;
   locked: boolean;
   onSelect: (job: JobDTO, checked: boolean) => void;
   onAction: (job: JobDTO, action: Action) => Promise<void>;
+  onDelete: (job: JobDTO) => Promise<void>;
+  onOpenDetail: (job: JobDTO) => void;
 }) {
-  const [pending, setPending] = useState<Action>();
+  const [pending, setPending] = useState<Action | 'delete'>();
   const { payload, result, status } = job;
   const meta = JOB_STATUS_META[status];
   const offline = job.kind === 'offline_download';
@@ -224,6 +231,30 @@ const TaskRow = memo(function TaskRow({
   const source = sources[field(payload?.source)];
   const unknownTotal = job.stage === 'fetch' && !!size && !field(execution?.total_bytes);
   const locate = fileId && !direct && (!transfer || (done && own));
+
+  const isFetchingLive = status === 'running' && job.stage === 'fetch' && !!execution;
+  const isStoringLive = status === 'running' && job.stage === 'store' && !!execution;
+  const dlSpeed = isFetchingLive ? formatSpeedMetric(execution?.download_speed_bps, locale) : null;
+  const liveSeeders =
+    isFetchingLive && typeof execution?.num_seeders === 'number' ? execution.num_seeders : null;
+  const liveConns =
+    isFetchingLive && typeof execution?.connections === 'number' ? execution.connections : null;
+  const liveCurrentFile = isStoringLive ? field(execution?.current_file) : '';
+  const liveImportSpeed = isStoringLive
+    ? formatSpeedMetric(execution?.import_speed_bps, locale)
+    : null;
+  const liveTotalFiles =
+    isStoringLive && typeof execution?.total_files === 'number' ? execution.total_files : null;
+  const liveSavedCount =
+    isStoringLive && typeof execution?.saved_count === 'number' ? execution.saved_count : 0;
+  const hasLivePills =
+    dlSpeed !== null ||
+    liveSeeders !== null ||
+    liveConns !== null ||
+    Boolean(liveCurrentFile) ||
+    liveImportSpeed !== null ||
+    liveTotalFiles !== null;
+
   const action = async (kind: Action) => {
     setPending(kind);
     try {
@@ -233,15 +264,32 @@ const TaskRow = memo(function TaskRow({
     }
   };
 
+  const remove = async () => {
+    setPending('delete');
+    try {
+      await onDelete(job);
+    } finally {
+      setPending(undefined);
+    }
+  };
+
+  const handleCardClick = (event: MouseEvent<HTMLElement>) => {
+    const target = event.target as HTMLElement | null;
+    if (target?.closest('button, a, input, label, select, textarea, summary')) return;
+    if (window.getSelection()?.toString()) return;
+    onOpenDetail(job);
+  };
+
   return (
     <article
-      className="mp-task"
+      className="mp-task mp-task-clickable"
       data-status={status}
       data-job-kind={job.kind}
       data-job-stage={job.stage}
       data-job-id={job.id}
       data-selected={selected ? 'true' : undefined}
       aria-busy={!!pending}
+      onClick={handleCardClick}
     >
       <header className="mp-task-heading">
         <label className="mp-task-select">
@@ -292,6 +340,44 @@ const TaskRow = memo(function TaskRow({
             <Icon name={direct ? 'hard-drive' : 'folder'} />
             {destination(direct, done, result?.saved_count, en)}
           </span>
+        </div>
+      )}
+      {hasLivePills && (
+        <div className="mp-task-live tabular-nums" data-task-live={job.id}>
+          {dlSpeed !== null && (
+            <span className="mp-task-live-pill mp-status-info">
+              <Icon name="download" />
+              {dlSpeed}
+            </span>
+          )}
+          {liveSeeders !== null && (
+            <span className="mp-task-live-pill">
+              {en ? `Seeders ${liveSeeders}` : `做种 ${liveSeeders}`}
+            </span>
+          )}
+          {liveConns !== null && (
+            <span className="mp-task-live-pill">
+              {en ? `Peers ${liveConns}` : `连接 ${liveConns}`}
+            </span>
+          )}
+          {liveCurrentFile && (
+            <span className="mp-task-live-pill mp-task-live-file" title={liveCurrentFile}>
+              {en ? `Saving ${liveCurrentFile}` : `正在转存 ${liveCurrentFile}`}
+            </span>
+          )}
+          {liveImportSpeed !== null && (
+            <span className="mp-task-live-pill mp-status-info">
+              <Icon name="upload" />
+              {liveImportSpeed}
+            </span>
+          )}
+          {liveTotalFiles !== null && (
+            <span className="mp-task-live-pill mp-status-success">
+              {en
+                ? `Saved ${liveSavedCount} / ${liveTotalFiles} files`
+                : `已转存 ${liveSavedCount} / ${liveTotalFiles} 个文件`}
+            </span>
+          )}
         </div>
       )}
       {failure && (
@@ -347,72 +433,94 @@ const TaskRow = memo(function TaskRow({
           {formatDateTime(en ? 'en-US' : 'zh-CN', job.updated_at)}
         </time>
       </footer>
-      {(locate || support.pause || support.retry || support.cancel) && (
-        <div className="mp-task-actions">
-          {locate && (
-            <button
-              type="button"
-              className="mp-tonal"
-              data-locate-job={job.id}
-              disabled={!!pending || locked}
-              onClick={() => void action('locate')}
-            >
-              <Icon name="folder-open" />
-              {pending === 'locate'
+      <div className="mp-task-actions">
+        <button
+          type="button"
+          className="mp-text"
+          data-detail-job={job.id}
+          disabled={!!pending || locked}
+          onClick={() => onOpenDetail(job)}
+        >
+          <Icon name="activity" />
+          {en ? 'Details' : '详情'}
+        </button>
+        {locate && (
+          <button
+            type="button"
+            className="mp-tonal"
+            data-locate-job={job.id}
+            disabled={!!pending || locked}
+            onClick={() => void action('locate')}
+          >
+            <Icon name="folder-open" />
+            {pending === 'locate'
+              ? en
+                ? 'Locating…'
+                : '定位中…'
+              : en
+                ? 'Show in folder'
+                : '打开所在位置'}
+          </button>
+        )}
+        {support.pause && (
+          <button
+            type="button"
+            className="mp-tonal"
+            data-pause-job={job.id}
+            disabled={!!pending || locked}
+            onClick={() => void action('pause')}
+          >
+            {pending === 'pause' ? (en ? 'Pausing…' : '暂停中…') : en ? 'Pause' : '暂停'}
+          </button>
+        )}
+        {support.retry && (
+          <button
+            type="button"
+            className="mp-button"
+            data-retry-job={job.id}
+            disabled={!!pending || locked}
+            onClick={() => void action('retry')}
+          >
+            <Icon name={paused ? 'play' : 'rotate-ccw'} />
+            {pending === 'retry'
+              ? en
+                ? 'Submitting…'
+                : '提交中…'
+              : paused
                 ? en
-                  ? 'Locating…'
-                  : '定位中…'
+                  ? 'Resume'
+                  : '继续'
                 : en
-                  ? 'Show in folder'
-                  : '打开所在位置'}
-            </button>
-          )}
-          {support.pause && (
-            <button
-              type="button"
-              className="mp-tonal"
-              data-pause-job={job.id}
-              disabled={!!pending || locked}
-              onClick={() => void action('pause')}
-            >
-              {pending === 'pause' ? (en ? 'Pausing…' : '暂停中…') : en ? 'Pause' : '暂停'}
-            </button>
-          )}
-          {support.retry && (
-            <button
-              type="button"
-              className="mp-button"
-              data-retry-job={job.id}
-              disabled={!!pending || locked}
-              onClick={() => void action('retry')}
-            >
-              <Icon name={paused ? 'play' : 'rotate-ccw'} />
-              {pending === 'retry'
-                ? en
-                  ? 'Submitting…'
-                  : '提交中…'
-                : paused
-                  ? en
-                    ? 'Resume'
-                    : '继续'
-                  : en
-                    ? 'Retry'
-                    : '重试'}
-            </button>
-          )}
-          {support.cancel && (
-            <button
-              type="button"
-              className="mp-text"
-              data-cancel-job={job.id}
-              disabled={!!pending || locked}
-              onClick={() => void action('cancel')}
-            >
-              {pending === 'cancel' ? (en ? 'Canceling…' : '取消中…') : en ? 'Cancel' : '取消'}
-            </button>
-          )}
-        </div>
-      )}
+                  ? 'Retry'
+                  : '重试'}
+          </button>
+        )}
+        {support.cancel && (
+          <button
+            type="button"
+            className="mp-text"
+            data-cancel-job={job.id}
+            disabled={!!pending || locked}
+            onClick={() => void action('cancel')}
+          >
+            {pending === 'cancel' ? (en ? 'Canceling…' : '取消中…') : en ? 'Cancel' : '取消'}
+          </button>
+        )}
+        {support.delete && (
+          <button
+            type="button"
+            className="mp-text mp-task-delete-btn"
+            data-delete-job={job.id}
+            disabled={!!pending || locked}
+            aria-label={en ? 'Delete task' : '删除任务'}
+            title={en ? 'Delete' : '删除'}
+            onClick={() => void remove()}
+          >
+            <Icon name="trash-2" />
+            {pending === 'delete' ? (en ? 'Deleting…' : '删除中…') : en ? 'Delete' : '删除'}
+          </button>
+        )}
+      </div>
     </article>
   );
 });
@@ -455,8 +563,14 @@ function TaskHistory() {
   }>();
   const [failures, setFailures] = useState<TaskBulkFailure[]>([]);
   const [retryingId, setRetryingId] = useState<string>();
+  const [detailTarget, setDetailTarget] = useState<{ id: string; snapshot: JobDTO } | null>(null);
+  const [, bumpDetail] = useReducer((n: number) => n + 1, 0);
+  const detailIdRef = useRef<string | null>(null);
   const alive = useRef(true);
   const busyRef = useRef(false);
+  useEffect(() => {
+    detailIdRef.current = detailTarget?.id ?? null;
+  }, [detailTarget]);
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -540,8 +654,16 @@ function TaskHistory() {
           );
         }
       }
-      if (changes.size)
+      if (changes.size) {
         setSelected((prev) => syncTaskSelection(prev, [...changes.values()], owner, role));
+        if (detailIdRef.current && changes.has(detailIdRef.current)) {
+          const live = changes.get(detailIdRef.current)!;
+          setDetailTarget((prev) =>
+            prev && prev.id === live.id ? { id: live.id, snapshot: live } : prev,
+          );
+          bumpDetail();
+        }
+      }
       if (snapshot) {
         if (totalJobs.current !== undefined && jobs.length > totalJobs.current) scheduleRefresh();
         setHead(jobs[0]?.id);
@@ -591,13 +713,77 @@ function TaskHistory() {
     const job = live && newer(live, item) ? live : item;
     return taskBulkSelectable(job, owner, role) ? [job] : [];
   });
-  const actionCounts: Record<TaskBulkAction, number> = { pause: 0, retry: 0, cancel: 0 };
+  const actionCounts: Record<TaskBulkAction, number> = {
+    pause: 0,
+    retry: 0,
+    cancel: 0,
+    delete: 0,
+  };
   for (const job of selectedJobs) {
     const support = taskBulkSupport(job, owner, role);
     if (support.pause) actionCounts.pause++;
     if (support.retry) actionCounts.retry++;
     if (support.cancel) actionCounts.cancel++;
+    if (support.delete) actionCounts.delete++;
   }
+
+  const removeJobsLocally = useCallback(
+    (deletedJobs: JobDTO[]) => {
+      if (!deletedJobs.length) return;
+      const idSet = new Set(deletedJobs.map((j) => j.id));
+      for (const job of deletedJobs) {
+        latest.current.delete(job.id);
+      }
+      setDetailTarget((prev) => (prev && idSet.has(prev.id) ? null : prev));
+      setSelected((prev) => {
+        let next: Map<string, JobDTO> | undefined;
+        for (const id of idSet) {
+          if ((next ?? prev).has(id)) {
+            next ??= new Map(prev);
+            next.delete(id);
+          }
+        }
+        return next ?? prev;
+      });
+      set('backendJobs', (items) => items.filter((item) => !idSet.has(item.id)));
+      setResult((prev) => {
+        if (!prev?.data) return prev;
+        const removedOnPage = prev.data.items.filter((item) => idSet.has(item.id));
+        const items = prev.data.items.filter((item) => !idSet.has(item.id));
+        const counts = { ...prev.data.counts };
+        for (const job of deletedJobs) {
+          const g = group(job.status);
+          counts.all = Math.max(0, counts.all - 1);
+          counts[g] = Math.max(0, counts[g] - 1);
+        }
+        const total = Math.max(0, prev.data.total - removedOnPage.length);
+        set('jobCounts', counts);
+        return { ...prev, data: { ...prev.data, items, counts, total } };
+      });
+      scheduleRefresh();
+    },
+    [set, scheduleRefresh],
+  );
+
+  const handleDeleteJob = useCallback(
+    async (job: JobDTO) => {
+      if (!alive.current) return;
+      try {
+        await api.jobs.delete(job.id);
+        if (!alive.current || !jobFeed.current()) return;
+        removeJobsLocally([job]);
+        toast(en ? 'Task deleted' : '已删除任务', 'success');
+      } catch (err) {
+        if (!alive.current || !jobFeed.current()) return;
+        toast(formatError(state.locale, err), 'error');
+      }
+    },
+    [en, jobFeed, removeJobsLocally, state.locale, toast],
+  );
+
+  const handleOpenDetail = useCallback((job: JobDTO) => {
+    setDetailTarget({ id: job.id, snapshot: job });
+  }, []);
 
   const toggleSelect = useCallback(
     (job: JobDTO, checked: boolean) => {
@@ -643,7 +829,7 @@ function TaskHistory() {
     setBulkBusy({ action, done, total });
     setFailures([]);
     type BulkResult =
-      { job: JobDTO; ok: true; updated: JobDTO } | { job: JobDTO; ok: false; error: unknown };
+      { job: JobDTO; ok: true; updated?: JobDTO } | { job: JobDTO; ok: false; error: unknown };
     const results: BulkResult[] = new Array(total);
     try {
       let cursor = 0;
@@ -654,7 +840,7 @@ function TaskHistory() {
           const job = targets[index];
           try {
             const updated = await sendTaskBulkAction(job.id, action);
-            results[index] = { job, ok: true, updated };
+            results[index] = { job, ok: true, updated: updated ?? undefined };
           } catch (error) {
             results[index] = { job, ok: false, error };
           }
@@ -665,27 +851,30 @@ function TaskHistory() {
       await Promise.all(Array.from({ length: Math.min(4, total) }, () => worker()));
       if (!alive.current || !jobFeed.current()) return;
       const succeeded = results.filter(
-        (result): result is { job: JobDTO; ok: true; updated: JobDTO } => result.ok,
+        (result): result is { job: JobDTO; ok: true; updated?: JobDTO } => result.ok,
       );
       const failed: TaskBulkFailure[] = results
         .filter((result): result is { job: JobDTO; ok: false; error: unknown } => !result.ok)
         .map((result) => ({ job: result.job, action, error: result.error }));
       if (succeeded.length) {
-        jobFeed.receive(
-          succeeded.map((result) => result.updated),
-          false,
-          true,
-        );
-        setSelected((prev) => {
-          let next: Map<string, JobDTO> | undefined;
-          for (const result of succeeded) {
-            const current = next ?? prev;
-            if (!current.has(result.job.id)) continue;
-            next ??= new Map(prev);
-            next.delete(result.job.id);
-          }
-          return next ?? prev;
-        });
+        if (action === 'delete') {
+          removeJobsLocally(succeeded.map((r) => r.job));
+        } else {
+          const updatedList = succeeded
+            .map((r) => r.updated)
+            .filter((item): item is JobDTO => Boolean(item));
+          if (updatedList.length) jobFeed.receive(updatedList, false, true);
+          setSelected((prev) => {
+            let next: Map<string, JobDTO> | undefined;
+            for (const result of succeeded) {
+              const current = next ?? prev;
+              if (!current.has(result.job.id)) continue;
+              next ??= new Map(prev);
+              next.delete(result.job.id);
+            }
+            return next ?? prev;
+          });
+        }
       }
       setFailures(failed);
       if (!failed.length) {
@@ -742,13 +931,17 @@ function TaskHistory() {
     try {
       const updated = await sendTaskBulkAction(failure.job.id, failure.action);
       if (!alive.current || !jobFeed.current()) return;
-      jobFeed.receive([updated], false, true);
-      setSelected((prev) => {
-        if (!prev.has(failure.job.id)) return prev;
-        const next = new Map(prev);
-        next.delete(failure.job.id);
-        return next;
-      });
+      if (failure.action === 'delete') {
+        removeJobsLocally([failure.job]);
+      } else if (updated) {
+        jobFeed.receive([updated], false, true);
+        setSelected((prev) => {
+          if (!prev.has(failure.job.id)) return prev;
+          const next = new Map(prev);
+          next.delete(failure.job.id);
+          return next;
+        });
+      }
       setFailures((prev) => {
         const next = prev.filter((item) => item.job.id !== failure.job.id);
         return next.length === prev.length ? prev : next;
@@ -905,6 +1098,7 @@ function TaskHistory() {
                   <TaskRow
                     key={job.id}
                     job={job}
+                    locale={state.locale}
                     en={en}
                     owner={owner}
                     role={role}
@@ -913,6 +1107,8 @@ function TaskHistory() {
                     locked={!!bulkBusy}
                     onSelect={toggleSelect}
                     onAction={onAction}
+                    onDelete={handleDeleteJob}
+                    onOpenDetail={handleOpenDetail}
                   />
                 ))}
                 <Pagination
@@ -927,6 +1123,45 @@ function TaskHistory() {
           </>
         )}
       </div>
+      {detailTarget &&
+        (() => {
+          const liveJob =
+            pageItems.find((item) => item.id === detailTarget.id) ??
+            latest.current.get(detailTarget.id) ??
+            backendJobs.find((item) => item.id === detailTarget.id) ??
+            detailTarget.snapshot;
+          const offline = liveJob.kind === 'offline_download';
+          const done = liveJob.status === 'succeeded';
+          const fileId = field(liveJob.result?.node_id);
+          const mode = liveJob.result?.mode ?? liveJob.payload?.mode;
+          const direct =
+            offline &&
+            (mode === 'node' || (!mode && done && !fileId && liveJob.payload?.source !== 'http'));
+          const waiting =
+            liveJob.status === 'queued' ||
+            ['queued', 'running', 'parse'].includes(liveJob.stage) ||
+            (liveJob.status === 'canceled' && !liveJob.progress);
+          const execution = waiting ? undefined : liveJob.result;
+          const transfer = transferInfo(liveJob, en);
+          return (
+            <TaskDetailModal
+              job={liveJob}
+              owner={owner}
+              role={role}
+              locale={state.locale}
+              en={en}
+              executorLabel={offline ? executionLabel(liveJob, execution, en) : ''}
+              destinationLabel={
+                offline ? destination(direct, done, liveJob.result?.saved_count, en) : ''
+              }
+              failureMessage={transfer?.failure ?? failureReason(liveJob, en)}
+              locked={!!bulkBusy}
+              onClose={() => setDetailTarget(null)}
+              onAction={onAction}
+              onDelete={handleDeleteJob}
+            />
+          );
+        })()}
     </div>
   );
 }

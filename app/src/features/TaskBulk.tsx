@@ -6,7 +6,7 @@ import { taskNames } from '../lib/resources';
 import { newer, transferInfo } from '../lib/transferJob';
 import { isNonChineseLocale } from '../lib/appearance';
 
-export type TaskBulkAction = 'pause' | 'retry' | 'cancel';
+export type TaskBulkAction = 'pause' | 'retry' | 'cancel' | 'delete';
 type TaskBulkSupport = Record<TaskBulkAction, boolean>;
 
 export interface TaskBulkFailure {
@@ -16,7 +16,7 @@ export interface TaskBulkFailure {
 }
 
 const RESUMABLE = new Set(['offline_download', 'file_copy', 'share_save']);
-const BULK_ACTIONS: TaskBulkAction[] = ['pause', 'retry', 'cancel'];
+const BULK_ACTIONS: TaskBulkAction[] = ['pause', 'retry', 'cancel', 'delete'];
 const englishTaskNames: Record<string, string> = {
   offline_download: 'Remote download',
   compress: 'Compress files',
@@ -36,16 +36,19 @@ export function taskBulkSupport(job: JobDTO, owner: string, role?: string): Task
   const controlAllowed = own && (role !== 'operator' || resumable);
   const active = job.status === 'queued' || job.status === 'running';
   const paused = job.status === 'paused';
+  const terminal =
+    job.status === 'succeeded' || job.status === 'failed' || job.status === 'canceled';
   return {
     pause: own && resumable && active,
     retry: controlAllowed && (paused || job.status === 'failed' || job.status === 'canceled'),
     cancel: controlAllowed && (active || paused),
+    delete: terminal && (controlAllowed || role === 'admin'),
   };
 }
 
 export function taskBulkSelectable(job: JobDTO, owner: string, role?: string) {
   const support = taskBulkSupport(job, owner, role);
-  return support.pause || support.retry || support.cancel;
+  return support.pause || support.retry || support.cancel || support.delete;
 }
 
 export function syncTaskSelection(
@@ -67,24 +70,27 @@ export function syncTaskSelection(
   return next ?? prev;
 }
 
-export function sendTaskBulkAction(jobId: string, action: TaskBulkAction) {
+export function sendTaskBulkAction(jobId: string, action: TaskBulkAction): Promise<JobDTO | void> {
   if (action === 'pause')
     return requestData<JobDTO>('/api/v1/jobs/' + encodeURIComponent(jobId) + '/pause', {
       method: 'POST',
     });
   if (action === 'retry') return api.jobs.retry(jobId);
+  if (action === 'delete') return api.jobs.delete(jobId);
   return api.jobs.cancel(jobId);
 }
 
 export function taskBulkActionLabel(action: TaskBulkAction, en: boolean) {
   if (action === 'pause') return en ? 'Pause' : '暂停';
   if (action === 'retry') return en ? 'Resume / Retry' : '继续 / 重试';
+  if (action === 'delete') return en ? 'Delete' : '删除';
   return en ? 'Cancel' : '取消';
 }
 
 function taskBulkProgressLabel(action: TaskBulkAction, en: boolean) {
   if (action === 'pause') return en ? 'Pausing' : '暂停中';
   if (action === 'retry') return en ? 'Retrying' : '处理中';
+  if (action === 'delete') return en ? 'Deleting' : '删除中';
   return en ? 'Canceling' : '取消中';
 }
 
@@ -93,6 +99,7 @@ export function taskBulkSuccessMessage(action: TaskBulkAction, jobs: JobDTO[], e
   const tasks = count === 1 ? 'task' : 'tasks';
   if (action === 'pause') return en ? `Paused ${count} ${tasks}` : `已暂停 ${count} 个任务`;
   if (action === 'cancel') return en ? `Canceled ${count} ${tasks}` : `已取消 ${count} 个任务`;
+  if (action === 'delete') return en ? `Deleted ${count} ${tasks}` : `已删除 ${count} 个任务`;
   const paused = jobs.filter((job) => job.status === 'paused').length;
   if (paused === count) return en ? `Resumed ${count} ${tasks}` : `已继续 ${count} 个任务`;
   if (!paused) return en ? `Retried ${count} ${tasks}` : `已重试 ${count} 个任务`;
@@ -102,6 +109,7 @@ export function taskBulkSuccessMessage(action: TaskBulkAction, jobs: JobDTO[], e
 export function taskSingleSuccessMessage(action: TaskBulkAction, job: JobDTO, en: boolean) {
   if (action === 'pause') return en ? 'Task paused' : '已暂停任务';
   if (action === 'cancel') return en ? 'Task canceled' : '已取消任务';
+  if (action === 'delete') return en ? 'Task deleted' : '已删除任务';
   return job.status === 'paused'
     ? en
       ? 'Task resumed'
@@ -197,7 +205,9 @@ export function TaskBulkBar({
               key={action}
               type="button"
               data-task-bulk-action={action}
-              className={'mp-task-bulk-btn' + (action === 'cancel' ? ' danger' : '')}
+              className={
+                'mp-task-bulk-btn' + (action === 'cancel' || action === 'delete' ? ' danger' : '')
+              }
               disabled={!!busy || counts[action] === 0}
               onClick={() => onAction(action)}
             >

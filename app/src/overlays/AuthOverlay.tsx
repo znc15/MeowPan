@@ -2,6 +2,7 @@ import ThemeButton from '../components/ui/ThemeButton';
 import { LanguageButton } from '../lib/i18n/AppearanceButtons';
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import { Icon } from '../components/ui/Icon';
+import { OAuthProviderMark } from '../components/ui/OAuthProviderMark';
 import { ApiError, api, requestData, type UserDTO } from '../lib/api';
 import { isNonChineseLocale, pickLocale } from '../lib/appearance';
 import { useApp, loginRedirect } from '../lib/store';
@@ -985,7 +986,11 @@ export default function AuthOverlay({
                                       aria-hidden="true"
                                     />
                                   ) : (
-                                    <Icon name="log-in" className="h-4 w-4" />
+                                    <OAuthProviderMark
+                                      provider={provider}
+                                      size={18}
+                                      className="shrink-0"
+                                    />
                                   )}
                                   <span className="min-w-0 truncate">
                                     {busy

@@ -1,16 +1,17 @@
 import { useRef, useState, type ChangeEvent } from 'react';
-import { ImagePlus, RotateCcw, Upload } from 'lucide-react';
+import { ArrowRight, ImagePlus, KeyRound, RotateCcw, Upload } from 'lucide-react';
 import { useApp } from '../../lib/store';
-import type { OAuthLogin, SiteSettings } from '../../lib/api';
-import { Tabs, CopyValue } from '../../components/ui/Common';
+import type { SiteSettings } from '../../lib/api';
+import { Tabs } from '../../components/ui/Common';
 import { FormSectionSkeleton } from '../../components/ui/Skeleton';
 import { admin, changed, useKeepPrevious, useResource, value } from './data';
 import { Area, Check, Choice, Editor, Input, Size } from './forms';
-import { Badge, ErrorBar, Resource } from './ui';
-import { DomainSettingsCard, IdentityInstances, loadDomainPolicy } from './IdentitySettings';
-import { loginStatus, linkedAccounts, keepSecret, settingsError } from './settingsFeedback';
+import { ErrorBar, Resource } from './ui';
+import { DomainSettingsCard, loadDomainPolicy } from './IdentitySettings';
+import { keepSecret, settingsError } from './settingsFeedback';
 import { isEnglish } from './adminTheme';
 import './settings.css';
+import './oauthProviders.css';
 
 async function loadOptions() {
   const [groups, policies] = await Promise.all([admin.listGroups(), admin.listPolicies()]);
@@ -27,7 +28,7 @@ export default function Settings() {
   const initialSettings = useKeepPrevious(source.data);
   const tabs = {
     site: en ? 'Site' : '站点',
-    registration: en ? 'Registration & sign-in' : '注册与第三方登录',
+    registration: en ? 'Registration & email' : '注册与邮箱',
     upload: en ? 'Uploads & offline downloads' : '上传与离线下载',
     modules: en ? 'Modules' : '扩展模块',
   };
@@ -467,37 +468,30 @@ function SettingsEditor({
     </Resource>
   );
 }
-const names: Record<string, string> = {
-  google: 'Google OIDC',
-  github: 'GitHub OAuth',
-  entra: 'Microsoft Entra ID',
-};
 function RegistrationSettings({ source }: { source: SettingsSource }) {
+  const { state, goAdmin } = useApp();
+  const en = isEnglish(state.locale);
   const options = useResource(loadOptions);
-  const providers = useResource(admin.listOAuthLogin);
   const domainPolicy = useResource(loadDomainPolicy);
   const settingsData = useKeepPrevious(source.data);
   const optionsData = useKeepPrevious(options.data);
-  const providersData = useKeepPrevious(providers.data);
   const domainData = useKeepPrevious(domainPolicy.data);
 
   const settingsSettled = settingsData !== undefined || Boolean(source.error);
   const optionsSettled = optionsData !== undefined || Boolean(options.error);
-  const providersSettled = providersData !== undefined || Boolean(providers.error);
   const domainSettled = domainData !== undefined || Boolean(domainPolicy.error);
 
-  if (!settingsSettled || !optionsSettled || !providersSettled || !domainSettled) {
+  if (!settingsSettled || !optionsSettled || !domainSettled) {
     return <FormSectionSkeleton sections={2} fieldsPerSection={4} />;
   }
 
-  if (!settingsData && !optionsData && !providersData && !domainData) {
+  if (!settingsData && !optionsData && !domainData) {
     return (
       <ErrorBar
-        message={source.error || options.error || providers.error || domainPolicy.error}
+        message={source.error || options.error || domainPolicy.error}
         retry={() => {
           source.reload();
           options.reload();
-          providers.reload();
           domainPolicy.reload();
         }}
       />
@@ -512,113 +506,23 @@ function RegistrationSettings({ source }: { source: SettingsSource }) {
         <ErrorBar message={options.error} retry={options.reload} />
       )}
       <DomainSettingsCard source={domainPolicy} />
-      {providers.error && !providersData ? (
-        <ErrorBar message={providers.error} retry={providers.reload} />
-      ) : providersData ? (
-        <>
-          <ErrorBar message={providers.error} retry={providers.reload} />
-          {optionsData && (
-            <IdentityInstances
-              items={providersData.filter((p) => !names[p.provider_key])}
-              groups={Object.fromEntries(
-                optionsData.groups.filter((g) => g.id !== 'grp-admin').map((g) => [g.id, g.name]),
-              )}
-              reload={providers.reload}
-            />
-          )}
-          {providersData
-            .filter((p) => names[p.provider_key])
-            .map((p) => (
-              <LoginForm key={p.provider_key} initial={p} />
-            ))}
-        </>
-      ) : null}
-    </>
-  );
-}
-function LoginForm({ initial }: { initial: OAuthLogin }) {
-  const { state, refreshBootstrap, toast } = useApp();
-  const en = isEnglish(state.locale);
-  const [p, set] = useState(initial);
-  const key = p.provider_key;
-  const [revision, reset] = useState(0);
-  return (
-    <section className="adm-panel adm-box">
-      <div className="adm-row">
-        <h2>{names[key]}</h2>
-        <Badge tone={p.credentials_ready ? 'success' : 'warn'}>
-          {p.credentials_ready
-            ? en
-              ? 'Credentials ready'
-              : '凭据已就绪'
-            : en
-              ? 'Missing credentials'
-              : '缺少凭据'}
-        </Badge>
-        <Badge tone={p.available ? 'success' : 'warn'}>{loginStatus(p, en)}</Badge>
-        <small>{linkedAccounts(p.connected_count, en)}</small>
-      </div>
-      <Editor
-        key={revision}
-        done={() => reset((x) => x + 1)}
-        submit={(en ? 'Save ' : '保存 ') + names[key]}
-        save={async (d) => {
-          const patch = changed(p, {
-            display_name: value(d, 'display_name'),
-            enabled: d.has('enabled'),
-            client_id: value(d, 'client_id') || p.client_id,
-            tenant_id: value(d, 'tenant_id') || p.tenant_id,
-          });
-          const secret = String(d.get('client_secret') || '');
-          if (!Object.keys(patch).length && !secret.trim()) {
-            toast(en ? 'No changes to save' : '设置未更改');
-            return false;
-          }
-          set(
-            await admin
-              .updateOAuthLogin(key, {
-                ...patch,
-                client_secret: secret || undefined,
-              })
-              .catch(settingsError(en)),
-          );
-          await refreshBootstrap();
-        }}
-      >
-        <Input
-          label={en ? 'Display name' : '显示名称'}
-          name="display_name"
-          required
-          defaultValue={p.display_name}
-        />
-        <Check
-          name="enabled"
-          label={en ? 'Allow sign-in and account linking' : '允许登录与绑定'}
-          initial={p.enabled}
-        />
-        <Input label="Client ID" name="client_id" defaultValue={p.client_id} />
-        <Input
-          label={
-            'Client Secret' + (p.secret_configured ? (en ? ' (configured)' : '（已配置）') : '')
-          }
-          name="client_secret"
-          type="password"
-          autoComplete="new-password"
-          placeholder={p.secret_configured ? keepSecret(en) : ''}
-        />
-        {key === 'entra' && (
-          <Input
-            label="Tenant ID"
-            name="tenant_id"
-            defaultValue={p.tenant_id}
-            placeholder="common"
-          />
-        )}
-        <div className="wide">
-          <small>{en ? 'Redirect URI' : '回调地址'}</small>
-          <CopyValue text={p.redirect_uri} />
+      <section className="adm-panel adm-box oauth-shortcut-card">
+        <div className="oauth-shortcut-title">
+          <span className="oauth-shortcut-icon" aria-hidden="true">
+            <KeyRound size={18} />
+          </span>
+          <h2>{en ? 'OAuth & SSO' : '第三方登录'}</h2>
         </div>
-      </Editor>
-    </section>
+        <button
+          type="button"
+          className="adm-secondary"
+          data-go-admin-oauth
+          onClick={() => goAdmin('/admin/oauth')}
+        >
+          <span>{en ? 'Manage OAuth providers' : '前往第三方登录管理'}</span>
+          <ArrowRight size={15} />
+        </button>
+      </section>
+    </>
   );
 }

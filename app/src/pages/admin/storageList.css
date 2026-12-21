@@ -108,6 +108,10 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.storage-identity > small.storage-remark {
+  color: var(--md-on-surface-variant);
+  font-weight: 500;
+}
 .storage-state {
   grid-column: 2;
   font-size: 12px;

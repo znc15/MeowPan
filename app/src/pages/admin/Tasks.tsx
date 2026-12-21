@@ -1011,7 +1011,7 @@ function KindFilter({
   );
 }
 
-type JobAction = 'retry' | 'pause' | 'cancel';
+type JobAction = 'retry' | 'pause' | 'cancel' | 'delete';
 
 function JobList({ filters, active }: { filters: Filters; active: boolean }) {
   const {
@@ -1025,10 +1025,13 @@ function JobList({ filters, active }: { filters: Filters; active: boolean }) {
   const source = useResource(admin.listJobs, filters.params);
   const initialJobs = useKeepPrevious(source.data);
   const { data, reload } = source;
-  const [cancel, setCancel] = useState<AdminJob>();
+  const [confirmTarget, setConfirmTarget] = useState<{
+    job: AdminJob;
+    action: 'cancel' | 'delete';
+  }>();
   const [busy, setBusy] = useState('');
   const running = data?.items.some((j) => j.status === 'queued' || j.status === 'running');
-  useVisibleRefresh(reload, active && !!running && !busy && !cancel, 10_000);
+  useVisibleRefresh(reload, active && !!running && !busy && !confirmTarget, 10_000);
 
   const jobSkeletonColumns: TableSkeletonColumn[] = en
     ? [
@@ -1059,6 +1062,9 @@ function JobList({ filters, active }: { filters: Filters; active: boolean }) {
       } else if (action === 'cancel') {
         await admin.cancelJob(job.id);
         toast(en ? 'Task canceled' : '任务已取消', 'success');
+      } else if (action === 'delete') {
+        await admin.deleteJob(job.id);
+        toast(en ? 'Task deleted' : '任务记录已删除', 'success');
       } else {
         await admin.retryJob(job.id);
         toast(
@@ -1085,7 +1091,7 @@ function JobList({ filters, active }: { filters: Filters; active: boolean }) {
       );
     } finally {
       setBusy('');
-      setCancel(undefined);
+      setConfirmTarget(undefined);
       reload();
     }
   }
@@ -1211,9 +1217,22 @@ function JobList({ filters, active }: { filters: Filters; active: boolean }) {
                               className="adm-link danger"
                               disabled={!!busy}
                               data-cancel-job={j.id}
-                              onClick={() => setCancel(j)}
+                              onClick={() => setConfirmTarget({ job: j, action: 'cancel' })}
                             >
                               {en ? 'Cancel task' : '取消任务'}
+                            </button>
+                          )}
+                          {(j.status === 'succeeded' ||
+                            j.status === 'failed' ||
+                            j.status === 'canceled') && (
+                            <button
+                              type="button"
+                              className="adm-link danger"
+                              disabled={!!busy}
+                              data-delete-job={j.id}
+                              onClick={() => setConfirmTarget({ job: j, action: 'delete' })}
+                            >
+                              {en ? 'Delete' : '删除'}
                             </button>
                           )}
                         </>
@@ -1226,37 +1245,53 @@ function JobList({ filters, active }: { filters: Filters; active: boolean }) {
           </Table>
         )}
       </Results>
-      {cancel && (
+      {confirmTarget && (
         <Modal
-          title={en ? 'Cancel task' : '取消任务'}
-          close={() => setCancel(undefined)}
+          title={
+            confirmTarget.action === 'delete'
+              ? en
+                ? 'Delete task'
+                : '删除任务记录'
+              : en
+                ? 'Cancel task'
+                : '取消任务'
+          }
+          close={() => setConfirmTarget(undefined)}
           busy={!!busy}
         >
           <p>
-            {types[cancel.kind] ?? cancel.kind} /{' '}
-            {cancel.user_name || cancel.user_id || (en ? 'System' : '系统')}
+            {types[confirmTarget.job.kind] ?? confirmTarget.job.kind} /{' '}
+            {confirmTarget.job.user_name || confirmTarget.job.user_id || (en ? 'System' : '系统')}
           </p>
-          <small>{cancel.id}</small>
+          <small>{confirmTarget.job.id}</small>
           <footer>
             <button
               className="adm-secondary"
               disabled={!!busy}
-              onClick={() => setCancel(undefined)}
+              onClick={() => setConfirmTarget(undefined)}
             >
               {en ? 'Keep task' : '保留任务'}
             </button>
             <button
               className="adm-danger"
               disabled={!!busy}
-              onClick={() => void act(cancel, 'cancel')}
+              onClick={() => void act(confirmTarget.job, confirmTarget.action)}
             >
               {busy
-                ? en
-                  ? 'Canceling…'
-                  : '正在取消…'
-                : en
-                  ? 'Confirm cancellation'
-                  : '确认取消任务'}
+                ? confirmTarget.action === 'delete'
+                  ? en
+                    ? 'Deleting…'
+                    : '正在删除…'
+                  : en
+                    ? 'Canceling…'
+                    : '正在取消…'
+                : confirmTarget.action === 'delete'
+                  ? en
+                    ? 'Confirm deletion'
+                    : '确认删除'
+                  : en
+                    ? 'Confirm cancellation'
+                    : '确认取消任务'}
             </button>
           </footer>
         </Modal>

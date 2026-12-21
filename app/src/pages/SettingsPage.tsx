@@ -147,6 +147,11 @@ function StoragePoliciesTab() {
                       <div className="truncate text-[15px] font-semibold md-text">
                         {policy.label}
                       </div>
+                      {policy.remark ? (
+                        <div className="mt-0.5 truncate text-[12px] md-text-variant">
+                          {policy.remark}
+                        </div>
+                      ) : null}
                       <div className="mt-0.5 truncate font-mono text-[12px] md-text-variant">
                         {policy.value}
                       </div>

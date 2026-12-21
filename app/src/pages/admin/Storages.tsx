@@ -660,9 +660,11 @@ function PolicyEditor({
     const quota = parseBytesInput(draft.quotaValue, draft.quotaUnit, locale);
     const maxFile = parseBytesInput(draft.maxFileValue, draft.maxFileUnit, locale);
     const options: Record<string, unknown> = {};
+    const trimmedRemark = draft.remark.trim();
     const data: PolicyWriteBody = {
       name: draft.name.trim(),
       label: draft.label.trim(),
+      remark: trimmedRemark,
       prefix: draft.prefix.trim(),
       enabled: draft.enabled,
       is_default: draft.enabled ? draft.is_default : false,
@@ -687,6 +689,11 @@ function PolicyEditor({
       options,
       buildUploadOptionsPayload(draft.upload, d, editing ? policy?.options : undefined),
     );
+    if (trimmedRemark) {
+      options.remark = trimmedRemark;
+    } else if (editing && policy?.options?.remark !== undefined) {
+      options.remark = null;
+    }
     if (Object.keys(options).length > 0) data.options = options;
     if (policy && policy.driver !== driver) {
       data.endpoint ??= '';
@@ -1082,6 +1089,31 @@ function PolicyEditor({
                     {fieldErrors.label && (
                       <span id="storage-label-error" className="adm-invalid" role="alert">
                         {fieldErrors.label}
+                      </span>
+                    )}
+                  </div>
+
+                  <div
+                    className={'adm-field wide' + (fieldErrors.remark ? ' invalid' : '')}
+                    data-field="remark"
+                  >
+                    <label htmlFor="storage-remark">{en ? 'Storage remark' : '存储备注'}</label>
+                    <input
+                      id="storage-remark"
+                      name="remark"
+                      maxLength={120}
+                      value={draft.remark}
+                      placeholder={en ? 'e.g. Tokyo acceleration' : '例如：日本加速、美西主节点'}
+                      aria-invalid={!!fieldErrors.remark}
+                      aria-describedby={fieldErrors.remark ? 'storage-remark-error' : undefined}
+                      onChange={(e) => {
+                        updateDraft({ remark: e.target.value });
+                        clearFieldError('remark');
+                      }}
+                    />
+                    {fieldErrors.remark && (
+                      <span id="storage-remark-error" className="adm-invalid" role="alert">
+                        {fieldErrors.remark}
                       </span>
                     )}
                   </div>

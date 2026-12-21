@@ -19,6 +19,7 @@ export interface StoragePolicy {
   id?: string;
   value: string;
   label: string;
+  remark?: string;
   driver?: string;
   region?: string;
   meta: string;

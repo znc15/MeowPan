@@ -107,7 +107,8 @@ export default function Topbar() {
       file: '',
     }[hint.source];
   const automatic =
-    error || [suggested?.label || suggested?.value, source].filter(Boolean).join(' / ');
+    error ||
+    [suggested?.label || suggested?.value, suggested?.remark, source].filter(Boolean).join(' / ');
   const policyButton = useRef<HTMLButtonElement>(null);
   const policyOpen = state.activePopover === 'policy';
   const hasActiveTransfers = state.transfers.some(
@@ -394,10 +395,11 @@ export default function Topbar() {
                   <span className={`mx-1 h-2 w-2 shrink-0 rounded-full ${p.dot}`} />
                   <span className="min-w-0 flex-1">
                     <span className="block text-[13px] font-semibold">{p.label || p.value}</span>
-                    <span className="mt-0.5 block text-[12px] md-text-variant">
-                      {en
-                        ? [driverName(locale, p.driver), p.region].filter(Boolean).join(' ')
-                        : p.meta}
+                    <span className="mt-0.5 block truncate text-[12px] md-text-variant">
+                      {p.remark ||
+                        (en
+                          ? [driverName(locale, p.driver), p.region].filter(Boolean).join(' ')
+                          : p.meta)}
                     </span>
                   </span>
                   {active ? <Icon name="check" className="h-4 w-4 shrink-0" /> : null}

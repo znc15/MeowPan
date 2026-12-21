@@ -35,6 +35,7 @@ const pages = {
   overview: lazy(adminSectionLoaders.overview),
   users: lazy(adminSectionLoaders.users),
   groups: lazy(adminSectionLoaders.groups),
+  oauth: lazy(adminSectionLoaders.oauth),
   storages: lazy(adminSectionLoaders.storages),
   files: lazy(adminSectionLoaders.files),
   shares: lazy(adminSectionLoaders.shares),
@@ -52,6 +53,7 @@ function sectionSkeletonVariant(section: Section): PageSkeletonVariant {
   if (section === 'storages') return 'storages';
   if (section === 'settings') return 'settings';
   if (section === 'shares') return 'admin-shares';
+  if (section === 'oauth') return 'table';
   return 'table';
 }
 
