@@ -81,6 +81,7 @@ func policyRecordToInfo(rec *policyRecord) domain.StoragePolicyInfo {
 		ID:               rec.ID,
 		Name:             rec.Name,
 		Label:            rec.Label,
+		Remark:           storage.PolicyRemark(opts),
 		Driver:           rec.Driver,
 		Region:           rec.Region,
 		Endpoint:         storage.SafeEndpoint(rec.Endpoint),
@@ -309,6 +310,7 @@ type policyChange struct {
 	ID           string          `json:"id"`
 	Name         *string         `json:"name"`
 	Label        *string         `json:"label"`
+	Remark       *string         `json:"remark"`
 	Driver       *string         `json:"driver"`
 	Region       *string         `json:"region"`
 	Endpoint     *string         `json:"endpoint"`
@@ -339,7 +341,7 @@ func (s *Service) savePolicy(r *http.Request, create bool) (any, error) {
 			id = "pol-" + uuid.NewString()
 		}
 		action = "policy.create"
-	} else if req.ID != "" || (req.Name == nil && req.Label == nil && req.Driver == nil && req.Region == nil && req.Endpoint == nil && req.Bucket == nil && req.Prefix == nil && req.SecretRef == nil && req.Quota == nil && req.MaxFile == nil && req.Allowed == nil && req.Options == nil && req.Enabled == nil && req.Default == nil && req.Capabilities == nil && req.GroupIDs == nil && req.Ticket == "") {
+	} else if req.ID != "" || (req.Name == nil && req.Label == nil && req.Remark == nil && req.Driver == nil && req.Region == nil && req.Endpoint == nil && req.Bucket == nil && req.Prefix == nil && req.SecretRef == nil && req.Quota == nil && req.MaxFile == nil && req.Allowed == nil && req.Options == nil && req.Enabled == nil && req.Default == nil && req.Capabilities == nil && req.GroupIDs == nil && req.Ticket == "") {
 		return nil, invalid("request", "请提供可编辑的策略字段")
 	}
 	incoming, _, err := parsePolicyOptionsField(req.Options)
@@ -439,6 +441,26 @@ func (s *Service) savePolicy(r *http.Request, create bool) (any, error) {
 				}
 			}
 			opts[k] = v
+		}
+		if rawRemark, hasRemark := opts["remark"]; hasRemark {
+			str, ok := rawRemark.(string)
+			if !ok {
+				return invalid("remark", "备注应为文本")
+			}
+			norm := storage.NormalizePolicyRemark(str)
+			if norm == "" {
+				delete(opts, "remark")
+			} else {
+				opts["remark"] = norm
+			}
+		}
+		if req.Remark != nil {
+			norm := storage.NormalizePolicyRemark(*req.Remark)
+			if norm == "" {
+				delete(opts, "remark")
+			} else {
+				opts["remark"] = norm
+			}
 		}
 		if req.Ticket != "" {
 			if e := s.applyTicket(r, tx, req.Ticket, rec.Driver, opts, true); e != nil {

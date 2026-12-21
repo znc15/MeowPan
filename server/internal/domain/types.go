@@ -146,6 +146,7 @@ type StoragePolicyInfo struct {
 	ID               string          `json:"id"`
 	Name             string          `json:"name"`
 	Label            string          `json:"label"`
+	Remark           string          `json:"remark,omitempty"`
 	Driver           string          `json:"driver"`
 	Region           string          `json:"region"`
 	Endpoint         string          `json:"endpoint"`

@@ -3,6 +3,7 @@ package admin
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -429,4 +430,109 @@ func mustJSON(t *testing.T, v any) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+func TestPolicyRemarkCRUDAndUserExposure(t *testing.T) {
+	env := newAdminEnv(t)
+
+	// 1. Create with top-level remark (including >120 runes & middle dot normalization)
+	longRemark := "  华东主节点·" + strings.Repeat("备", 130) + "  "
+	body := mustJSON(t, map[string]any{
+		"name":      "带备注策略",
+		"label":     "带备注策略",
+		"driver":    "local",
+		"remark":    longRemark,
+		"group_ids": []string{"grp-admin"},
+	})
+	rec := env.do(http.MethodPost, "/api/v1/admin/policies", body, "usr-admin", domain.RoleAdmin)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create policy with remark: %d %s", rec.Code, rec.Body.String())
+	}
+	var created policyView
+	decodeData(t, rec, &created)
+	if strings.Contains(created.Remark, "·") || len([]rune(created.Remark)) != 120 {
+		t.Fatalf("created remark not normalized: len=%d val=%q", len([]rune(created.Remark)), created.Remark)
+	}
+	if created.Options["remark"] != created.Remark {
+		t.Fatalf("remark and options.remark diverged: %q vs %v", created.Remark, created.Options["remark"])
+	}
+
+	// 2. Verify exposure in GET /api/v1/admin/policies and GET /api/v1/policies
+	adminListRec := env.do(http.MethodGet, "/api/v1/admin/policies", nil, "usr-admin", domain.RoleAdmin)
+	if adminListRec.Code != http.StatusOK {
+		t.Fatalf("admin list policies: %d %s", adminListRec.Code, adminListRec.Body.String())
+	}
+	var adminList []policyView
+	decodeData(t, adminListRec, &adminList)
+	foundAdmin := false
+	for _, p := range adminList {
+		if p.ID == created.ID && p.Remark == created.Remark {
+			foundAdmin = true
+		}
+	}
+	if !foundAdmin {
+		t.Fatalf("remark missing from /api/v1/admin/policies: %+v", adminList)
+	}
+
+	userMux := http.NewServeMux()
+	realReg := storage.NewRegistry(env.db, env.cfg)
+	realReg.RegisterRoutes(userMux, &fakeAuth{})
+	userReq := httptest.NewRequest(http.MethodGet, "/api/v1/policies", nil)
+	userReq.Header.Set("X-Test-User", "usr-admin")
+	userReq.Header.Set("X-Test-Role", domain.RoleAdmin)
+	userRec := httptest.NewRecorder()
+	userMux.ServeHTTP(userRec, userReq)
+	if userRec.Code != http.StatusOK {
+		t.Fatalf("user list policies: %d %s", userRec.Code, userRec.Body.String())
+	}
+	var userList []domain.StoragePolicyInfo
+	decodeData(t, userRec, &userList)
+	foundUser := false
+	for _, p := range userList {
+		if p.ID == created.ID && p.Remark == created.Remark {
+			foundUser = true
+		}
+	}
+	if !foundUser {
+		t.Fatalf("remark missing from /api/v1/policies: %+v", userList)
+	}
+
+	// 3. Update via options.remark only
+	rec = env.do(http.MethodPatch, "/api/v1/admin/policies/"+created.ID,
+		[]byte(`{"options":{"remark":"  冷备归档存储  "}}`), "usr-admin", domain.RoleAdmin)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("patch options.remark: %d %s", rec.Code, rec.Body.String())
+	}
+	var updated policyView
+	decodeData(t, rec, &updated)
+	if updated.Remark != "冷备归档存储" || updated.Options["remark"] != "冷备归档存储" {
+		t.Fatalf("options.remark update failed: %q %+v", updated.Remark, updated.Options)
+	}
+
+	// 4. Update via top-level remark only
+	rec = env.do(http.MethodPatch, "/api/v1/admin/policies/"+created.ID,
+		[]byte(`{"remark":"高速主仓"}`), "usr-admin", domain.RoleAdmin)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("patch top-level remark: %d %s", rec.Code, rec.Body.String())
+	}
+	var updated2 policyView
+	decodeData(t, rec, &updated2)
+	if updated2.Remark != "高速主仓" || updated2.Options["remark"] != "高速主仓" {
+		t.Fatalf("top-level remark update failed: %q %+v", updated2.Remark, updated2.Options)
+	}
+
+	// 5. Clear remark with empty string
+	rec = env.do(http.MethodPatch, "/api/v1/admin/policies/"+created.ID,
+		[]byte(`{"remark":"   "}`), "usr-admin", domain.RoleAdmin)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("clear remark: %d %s", rec.Code, rec.Body.String())
+	}
+	var cleared policyView
+	decodeData(t, rec, &cleared)
+	if cleared.Remark != "" {
+		t.Fatalf("expected cleared remark, got %q", cleared.Remark)
+	}
+	if _, exists := cleared.Options["remark"]; exists {
+		t.Fatalf("expected options.remark deleted, got %+v", cleared.Options)
+	}
 }

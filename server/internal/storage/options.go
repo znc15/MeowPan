@@ -54,6 +54,30 @@ func SafeEndpoint(value string) string {
 	return value
 }
 
+// NormalizePolicyRemark trims whitespace, replaces middle dots, and caps at 120 runes.
+func NormalizePolicyRemark(raw string) string {
+	s := strings.TrimSpace(raw)
+	s = strings.ReplaceAll(s, "·", " ")
+	s = strings.TrimSpace(s)
+	runes := []rune(s)
+	if len(runes) > 120 {
+		s = strings.TrimSpace(string(runes[:120]))
+	}
+	return s
+}
+
+// PolicyRemark extracts and normalizes the non-secret remark option.
+func PolicyRemark(opts map[string]any) string {
+	if len(opts) == 0 {
+		return ""
+	}
+	raw := optionString(opts, "remark")
+	if raw == "" {
+		return ""
+	}
+	return NormalizePolicyRemark(raw)
+}
+
 // SanitizeOptions returns a deep copy of options with secret keys removed.
 func SanitizeOptions(opts map[string]any) map[string]any {
 	if len(opts) == 0 {

@@ -345,6 +345,7 @@ func (r *Registry) rowToInfo(row *policyRow) domain.StoragePolicyInfo {
 		ID:               row.ID,
 		Name:             row.Name,
 		Label:            row.Label,
+		Remark:           PolicyRemark(rawOpts),
 		Driver:           row.Driver,
 		Region:           row.Region,
 		Endpoint:         SafeEndpoint(row.Endpoint),
