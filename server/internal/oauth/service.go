@@ -77,6 +77,11 @@ type providerRow struct {
 	Mapping             *db.LoginMapping
 	BasicAuth           bool
 	LoginSecret, Tenant string
+	BaseURL             string
+	RainbowType         string
+	MIAOMCHeaders       *db.MIAOMCHeaders
+	RequireEmail        *bool
+	TrustEmail          bool
 	ProviderKey         string
 	DisplayName         string
 	Purpose             string
@@ -139,6 +144,11 @@ func (s *Service) loadProvider(ctx context.Context, key string) (*providerRow, *
 		c, e := db.Login(ctx, s.db, key)
 		p.Mapping = c.Mapping
 		p.BasicAuth = c.BasicAuth
+		p.BaseURL = c.BaseURL
+		p.RainbowType = c.RainbowType
+		p.MIAOMCHeaders = c.MIAOMCHeaders
+		p.RequireEmail = c.RequireEmail
+		p.TrustEmail = c.TrustEmail
 		if c.ClientID != "" {
 			p.ClientID = c.ClientID
 		}
@@ -453,6 +463,15 @@ func (s *Service) doStart(w http.ResponseWriter, r *http.Request, prov *provider
 		}
 	}
 
+	if prov.Protocol == "miaomc" {
+		s.startMIAOMC(w, r, prov, purpose, sessionID, userID, returnTo)
+		return
+	}
+	if prov.Protocol == "rainbow" {
+		s.startRainbow(w, r, prov, purpose, sessionID, userID, returnTo)
+		return
+	}
+
 	state, err := randomToken(32)
 	if err != nil {
 		httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "生成授权状态失败", true))
@@ -556,11 +575,35 @@ func (s *Service) handleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	q := r.URL.Query()
-	stateParam := q.Get("state")
-	if stateParam == "" {
-		httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusBadRequest, domain.CodeInvalidArgument, "缺少授权状态参数", false))
+	prov, apiErr := s.loadProvider(r.Context(), providerKey)
+	if apiErr != nil {
+		httpwrap.WriteError(w, r, apiErr)
 		return
+	}
+
+	q := r.URL.Query()
+	var stateParam string
+	switch prov.Protocol {
+	case "miaomc":
+		stateParam = strings.TrimSpace(q.Get("passport-ticket"))
+		if stateParam == "" {
+			httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusBadRequest, domain.CodeInvalidArgument, "缺少授权票据参数", false))
+			return
+		}
+	case "rainbow":
+		c, cookieErr := r.Cookie(rainbowStateCookieName)
+		s.clearRainbowStateCookie(w)
+		if cookieErr != nil || strings.TrimSpace(c.Value) == "" {
+			httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusBadRequest, domain.CodeInvalidArgument, "缺少授权状态参数", false))
+			return
+		}
+		stateParam = c.Value
+	default:
+		stateParam = q.Get("state")
+		if stateParam == "" {
+			httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusBadRequest, domain.CodeInvalidArgument, "缺少授权状态参数", false))
+			return
+		}
 	}
 	stateHash := sha256Hex(stateParam)
 
@@ -598,11 +641,6 @@ func (s *Service) handleCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	// Account addition and binding share the registered login callback.
 	purpose = statePurpose
-	prov, apiErr := s.loadProvider(r.Context(), providerKey)
-	if apiErr != nil {
-		httpwrap.WriteError(w, r, apiErr)
-		return
-	}
 	available, checkErr := db.ProviderAvailable(r.Context(), s.db, s.cfg, prov.ProviderKey, stateUserID)
 	if checkErr != nil {
 		httpwrap.WriteError(w, r, nil)
@@ -661,6 +699,54 @@ func (s *Service) handleCallback(w http.ResponseWriter, r *http.Request) {
 	safeReturn, ok := validateReturnTo(returnTo)
 	if !ok {
 		safeReturn = "/"
+	}
+
+	if prov.Protocol == "miaomc" {
+		ident, err := s.completeMIAOMCCallback(r.Context(), prov, stateParam)
+		if err != nil {
+			s.audit(r.Context(), "oauth.token_exchange_failed", "", "", "", "", "warn", map[string]any{
+				"provider_key": providerKey, "purpose": purpose,
+			})
+			redirectOAuthError(w, r, safeReturn, "token_exchange_failed")
+			return
+		}
+		switch purpose {
+		case "add", "login":
+			if purpose == "add" {
+				r = r.WithContext(auth.WithAccountAddition(r.Context()))
+			}
+			s.completeLoginWithIdentity(w, r, prov, ident, safeReturn)
+		case "bind":
+			s.completeBindWithIdentity(w, r, prov, ident, safeReturn, principal)
+		}
+		return
+	}
+
+	if prov.Protocol == "rainbow" {
+		code := strings.TrimSpace(q.Get("code"))
+		if code == "" {
+			redirectOAuthError(w, r, safeReturn, "invalid_request")
+			return
+		}
+		loginType := firstNonEmptyStr(q.Get("type"), prov.RainbowType, "qq")
+		ident, err := s.completeRainbowCallback(r.Context(), prov, loginType, code)
+		if err != nil {
+			s.audit(r.Context(), "oauth.token_exchange_failed", "", "", "", "", "warn", map[string]any{
+				"provider_key": providerKey, "purpose": purpose,
+			})
+			redirectOAuthError(w, r, safeReturn, "token_exchange_failed")
+			return
+		}
+		switch purpose {
+		case "add", "login":
+			if purpose == "add" {
+				r = r.WithContext(auth.WithAccountAddition(r.Context()))
+			}
+			s.completeLoginWithIdentity(w, r, prov, ident, safeReturn)
+		case "bind":
+			s.completeBindWithIdentity(w, r, prov, ident, safeReturn, principal)
+		}
+		return
 	}
 
 	if providerErr := q.Get("error"); providerErr != "" {
@@ -852,13 +938,14 @@ func (s *Service) exchangeCode(ctx context.Context, prov *providerRow, code, ver
 }
 
 type externalIdentity struct {
-	InitialGroup  string
-	Issuer        string
-	Subject       string
-	Email         string
-	EmailVerified bool
-	DisplayName   string
-	TenantID      string
+	InitialGroup   string
+	Issuer         string
+	Subject        string
+	Email          string
+	EmailVerified  bool
+	SyntheticEmail bool
+	DisplayName    string
+	TenantID       string
 }
 
 func (s *Service) resolveIdentity(ctx context.Context, prov *providerRow, tok *tokenResponse, nonce string) (*externalIdentity, error) {
@@ -915,6 +1002,9 @@ func (s *Service) resolveIdentity(ctx context.Context, prov *providerRow, tok *t
 	}
 	if prov.ProviderKey == "github" {
 		return s.fetchGitHubIdentity(ctx, prov, tok.AccessToken)
+	}
+	if prov.Protocol == "oauth2" {
+		return s.customOAuth2Identity(ctx, prov, tok.AccessToken)
 	}
 	return nil, errors.New("unsupported provider protocol")
 }
@@ -1033,9 +1123,28 @@ func (s *Service) completeLogin(w http.ResponseWriter, r *http.Request, prov *pr
 		return
 	}
 	tok.AccessToken = ""
+	s.completeLoginWithIdentity(w, r, prov, ident, safeReturn)
+}
 
+func sanitizeKey(key string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(strings.TrimSpace(key)) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	out := strings.Trim(b.String(), "_-")
+	if out == "" {
+		return "ext"
+	}
+	return out
+}
+
+func (s *Service) completeLoginWithIdentity(w http.ResponseWriter, r *http.Request, prov *providerRow, ident *externalIdentity, safeReturn string) {
 	var userID string
-	err = s.db.QueryRow(r.Context(), `
+	err := s.db.QueryRow(r.Context(), `
 		SELECT user_id FROM user_identities WHERE provider_key = ? AND issuer = ? AND subject = ?
 	`, prov.ProviderKey, ident.Issuer, ident.Subject).Scan(&userID)
 	if err != nil && err != sql.ErrNoRows {
@@ -1061,8 +1170,19 @@ func (s *Service) completeLogin(w http.ResponseWriter, r *http.Request, prov *pr
 			return
 		}
 		if ident.Email == "" {
-			redirectOAuthError(w, r, safeReturn, "email_required")
-			return
+			requireEmail := true
+			if prov.RequireEmail != nil {
+				requireEmail = *prov.RequireEmail
+			} else if prov.Protocol == "rainbow" || prov.Protocol == "miaomc" {
+				requireEmail = false
+			}
+			if requireEmail {
+				redirectOAuthError(w, r, safeReturn, "email_required")
+				return
+			}
+			ident.Email = fmt.Sprintf("%s_%s@oauth.meowpan.local", sanitizeKey(prov.ProviderKey), sha256Hex(ident.Issuer + "|" + ident.Subject)[:16])
+			ident.SyntheticEmail = true
+			ident.EmailVerified = false
 		}
 		newUserID, err := s.createExternalUser(r.Context(), prov, ident)
 		if err != nil {
@@ -1164,7 +1284,11 @@ func (s *Service) createExternalUser(ctx context.Context, prov *providerRow, ide
 		if err != nil {
 			return err
 		}
-		if !policy.Permits(email, ident.EmailVerified) {
+		if ident.SyntheticEmail {
+			if len(policy.Allow) > 0 {
+				return errDomainDenied
+			}
+		} else if !policy.Permits(email, ident.EmailVerified) {
 			return errDomainDenied
 		}
 		groupID := st.DefaultGroupID
@@ -1236,14 +1360,17 @@ func (s *Service) completeBind(w http.ResponseWriter, r *http.Request, prov *pro
 		return
 	}
 	tok.AccessToken = ""
+	s.completeBindWithIdentity(w, r, prov, ident, safeReturn, principal)
+}
 
+func (s *Service) completeBindWithIdentity(w http.ResponseWriter, r *http.Request, prov *providerRow, ident *externalIdentity, safeReturn string, principal *domain.Principal) {
 	if principal == nil {
 		redirectOAuthError(w, r, safeReturn, "session_expired")
 		return
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	var existingUserID, existingIdentityID string
-	err = s.db.QueryRow(r.Context(), `
+	err := s.db.QueryRow(r.Context(), `
 		SELECT id, user_id FROM user_identities WHERE provider_key = ? AND issuer = ? AND subject = ?
 	`, prov.ProviderKey, ident.Issuer, ident.Subject).Scan(&existingIdentityID, &existingUserID)
 	if err == nil {

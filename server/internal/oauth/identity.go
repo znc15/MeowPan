@@ -13,7 +13,7 @@ import (
 )
 
 func (s *Service) identityClient(prov *providerRow) *http.Client {
-	if prov.Mapping == nil && prov.ProviderKey != "qq" {
+	if prov.Mapping == nil && prov.ProviderKey != "qq" && prov.Protocol != "miaomc" && prov.Protocol != "rainbow" && !(prov.Protocol == "oauth2" && prov.ProviderKey != "github") {
 		return s.httpClient
 	}
 	c := *s.httpClient
@@ -92,7 +92,7 @@ func (s *Service) mappedIdentity(ctx context.Context, p *providerRow, tok *token
 		ident.DisplayName = claims.Subject
 	}
 	email := strings.ToLower(strings.TrimSpace(asString(raw[m.Email])))
-	if a, e := mail.ParseAddress(email); e == nil && a.Address == email && asBool(raw[m.Verified]) {
+	if a, e := mail.ParseAddress(email); e == nil && a.Address == email && (asBool(raw[m.Verified]) || p.TrustEmail) {
 		ident.Email = email
 		ident.EmailVerified = true
 	}

@@ -162,6 +162,7 @@ type GroupRule struct {
 	GroupID    string `json:"group_id"`
 }
 type LoginMapping struct {
+	Subject  string      `json:"subject_claim,omitempty"`
 	Name     string      `json:"name_claim"`
 	Email    string      `json:"email_claim"`
 	Verified string      `json:"verified_claim"`
@@ -170,12 +171,24 @@ type LoginMapping struct {
 	Groups   string      `json:"groups_claim"`
 	Rules    []GroupRule `json:"group_rules"`
 }
+type MIAOMCHeaders struct {
+	AppID      string `json:"app_id,omitempty"`
+	Nonce      string `json:"nonce,omitempty"`
+	Signature  string `json:"signature,omitempty"`
+	ExpiredAt  string `json:"expired_at,omitempty"`
+	Introspect string `json:"introspect,omitempty"`
+}
 type LoginConfig struct {
-	Mapping   *LoginMapping `json:"mapping,omitempty"`
-	BasicAuth bool          `json:"basic_auth,omitempty"`
-	ClientID  string        `json:"client_id"`
-	TenantID  string        `json:"tenant_id"`
-	SecretEnc string        `json:"secret_enc"`
+	Mapping       *LoginMapping  `json:"mapping,omitempty"`
+	BasicAuth     bool           `json:"basic_auth,omitempty"`
+	ClientID      string         `json:"client_id"`
+	TenantID      string         `json:"tenant_id"`
+	SecretEnc     string         `json:"secret_enc"`
+	BaseURL       string         `json:"base_url,omitempty"`
+	RainbowType   string         `json:"rainbow_type,omitempty"`
+	MIAOMCHeaders *MIAOMCHeaders `json:"miaomc_headers,omitempty"`
+	RequireEmail  *bool          `json:"require_email,omitempty"`
+	TrustEmail    bool           `json:"trust_email,omitempty"`
 }
 
 func Login(ctx context.Context, q Reader, key string) (LoginConfig, error) {
@@ -192,11 +205,24 @@ func Login(ctx context.Context, q Reader, key string) (LoginConfig, error) {
 }
 
 type Provider struct {
-	Issuer           string        `json:"issuer,omitempty"`
-	Mapping          *LoginMapping `json:"mapping,omitempty"`
-	ClientID         string        `json:"client_id"`
-	TenantID         string        `json:"tenant_id"`
-	SecretConfigured bool          `json:"secret_configured"`
+	Issuer           string         `json:"issuer,omitempty"`
+	AuthURL          string         `json:"auth_url,omitempty"`
+	TokenURL         string         `json:"token_url,omitempty"`
+	UserInfoURL      string         `json:"userinfo_url,omitempty"`
+	JWKSURL          string         `json:"jwks_url,omitempty"`
+	Scopes           []string       `json:"scopes,omitempty"`
+	PKCEEnabled      bool           `json:"pkce_enabled"`
+	BasicAuth        bool           `json:"basic_auth"`
+	BaseURL          string         `json:"base_url,omitempty"`
+	RainbowType      string         `json:"rainbow_type,omitempty"`
+	MIAOMCHeaders    *MIAOMCHeaders `json:"miaomc_headers,omitempty"`
+	RequireEmail     *bool          `json:"require_email,omitempty"`
+	TrustEmail       bool           `json:"trust_email"`
+	Custom           bool           `json:"custom"`
+	Mapping          *LoginMapping  `json:"mapping,omitempty"`
+	ClientID         string         `json:"client_id"`
+	TenantID         string         `json:"tenant_id"`
+	SecretConfigured bool           `json:"secret_configured"`
 	allowed          bool
 	ProviderConfig
 	ProviderKey    string `json:"provider_key"`
@@ -232,7 +258,7 @@ func Providers(ctx context.Context, q Reader, cfg *config.Config, admin bool, us
 		counts = `CASE WHEN p.purpose='drive' THEN (SELECT COUNT(*) FROM cloud_connections c WHERE c.provider_key=p.provider_key AND c.status='connected')
  ELSE (SELECT COUNT(*) FROM user_identities i WHERE i.provider_key=p.provider_key) END`
 	}
-	rows, err := q.Query(ctx, `SELECT p.issuer,p.provider_key,p.display_name,p.purpose,p.protocol,p.enabled,p.redirect_uri,COALESCE(s.value_json,'{}'),COALESCE(l.value_json,'{}'),`+counts+`
+	rows, err := q.Query(ctx, `SELECT p.issuer,p.auth_url,p.token_url,p.userinfo_url,p.jwks_url,p.scopes_json,p.pkce_enabled,p.provider_key,p.display_name,p.purpose,p.protocol,p.enabled,p.redirect_uri,COALESCE(s.value_json,'{}'),COALESCE(l.value_json,'{}'),`+counts+`
  FROM oauth_providers p LEFT JOIN system_settings s ON s.key='provider:' || p.provider_key LEFT JOIN system_settings l ON l.key='login:' || p.provider_key ORDER BY p.provider_key`)
 	if err != nil {
 		return nil, err
@@ -241,11 +267,19 @@ func Providers(ctx context.Context, q Reader, cfg *config.Config, admin bool, us
 	out := []Provider{}
 	for rows.Next() {
 		var p Provider
-		var ready int
-		var raw, login string
-		if err := rows.Scan(&p.Issuer, &p.ProviderKey, &p.DisplayName, &p.Purpose, &p.Protocol, &ready, &p.RedirectURI, &raw, &login, &p.ConnectedCount); err != nil {
+		var pkce, ready int
+		var scopesJSON, raw, login string
+		if err := rows.Scan(&p.Issuer, &p.AuthURL, &p.TokenURL, &p.UserInfoURL, &p.JWKSURL, &scopesJSON, &pkce, &p.ProviderKey, &p.DisplayName, &p.Purpose, &p.Protocol, &ready, &p.RedirectURI, &raw, &login, &p.ConnectedCount); err != nil {
 			return nil, err
 		}
+		p.PKCEEnabled = pkce != 0
+		if scopesJSON != "" {
+			var scopes []string
+			if json.Unmarshal([]byte(scopesJSON), &scopes) == nil && len(scopes) > 0 {
+				p.Scopes = scopes
+			}
+		}
+		p.Custom = p.Purpose == "login" && p.ProviderKey != "google" && p.ProviderKey != "entra" && p.ProviderKey != "github" && p.ProviderKey != "qq"
 		p.Enabled = true
 		if err := json.Unmarshal([]byte(raw), &p.ProviderConfig); err != nil {
 			return nil, err
@@ -265,8 +299,14 @@ func Providers(ctx context.Context, q Reader, cfg *config.Config, admin bool, us
 			if err = json.Unmarshal([]byte(login), &stored); err != nil {
 				return nil, err
 			}
+			p.RainbowType = stored.RainbowType
 			if admin {
 				p.Mapping = stored.Mapping
+				p.BasicAuth = stored.BasicAuth
+				p.BaseURL = stored.BaseURL
+				p.MIAOMCHeaders = stored.MIAOMCHeaders
+				p.RequireEmail = stored.RequireEmail
+				p.TrustEmail = stored.TrustEmail
 			}
 			if stored.ClientID != "" {
 				p.ClientID = stored.ClientID
@@ -325,7 +365,18 @@ func loadPublicProviders(ctx context.Context, q Reader, cfg *config.Config, user
 		if p.Purpose != "login" {
 			continue
 		}
-		out = append(out, map[string]any{"provider_key": p.ProviderKey, "display_name": p.DisplayName, "description": p.Description, "purpose": p.Purpose, "protocol": p.Protocol, "enabled": p.Available})
+		item := map[string]any{
+			"provider_key": p.ProviderKey,
+			"display_name": p.DisplayName,
+			"description":  p.Description,
+			"purpose":      p.Purpose,
+			"protocol":     p.Protocol,
+			"enabled":      p.Available,
+		}
+		if p.Protocol == "rainbow" && p.RainbowType != "" {
+			item["rainbow_type"] = p.RainbowType
+		}
+		out = append(out, item)
 	}
 	return out, nil
 }
