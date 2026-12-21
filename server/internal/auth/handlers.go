@@ -250,7 +250,7 @@ func (s *Service) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 	ctx := r.Context()
 	bucketKey := "login:" + clientIP(r) + ":" + email
-	allowed, retryAfter := s.database.CheckRateLimit(ctx, bucketKey, loginRateLimit, loginRateWindow)
+	allowed, retryAfter := s.checkRateLimit(ctx, bucketKey, loginRateLimit, loginRateWindow)
 	if !allowed {
 		apiErr := domain.NewAPIError(http.StatusTooManyRequests, domain.CodeRateLimited, "登录尝试过于频繁，请稍后再试", true)
 		if retryAfter < 1 {
@@ -319,6 +319,9 @@ func (s *Service) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		httpwrap.WriteError(w, r, internalError())
 		return
+	}
+	if tok := cookieToken(r); tok != "" {
+		s.EvictSession(r.Context(), hashToken(tok))
 	}
 	s.clearSessionCookie(w)
 	s.recordAudit(r, "auth.logout", p.UserID, p.Role, "session", p.SessionID, nil)
@@ -541,6 +544,9 @@ func (s *Service) handleMePatch(w http.ResponseWriter, r *http.Request) {
 			httpwrap.WriteError(w, r, apiErrorFrom(err))
 			return
 		}
+		if passwordChanged || hasName {
+			s.InvalidateUserAuth(ctx, p.UserID)
+		}
 	}
 
 	user, apiErr := s.GetUserByID(ctx, p.UserID)
@@ -631,10 +637,11 @@ func (s *Service) handleSessionDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var (
-		ownerID string
-		revoked sql.NullString
+		ownerID   string
+		tokenHash string
+		revoked   sql.NullString
 	)
-	err := s.database.QueryRow(r.Context(), `SELECT user_id, revoked_at FROM sessions WHERE id = ?`, sessionID).Scan(&ownerID, &revoked)
+	err := s.database.QueryRow(r.Context(), `SELECT user_id, token_hash, revoked_at FROM sessions WHERE id = ?`, sessionID).Scan(&ownerID, &tokenHash, &revoked)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && ownerID != p.UserID) {
 		httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusNotFound, domain.CodeResourceNotFound, "会话不存在", false))
 		return
@@ -650,6 +657,7 @@ func (s *Service) handleSessionDelete(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	s.EvictSession(r.Context(), tokenHash)
 	if sessionID == p.SessionID {
 		s.clearSessionCookie(w)
 	}

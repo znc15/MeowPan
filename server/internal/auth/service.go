@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"strings"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/meowpan/server/internal/cache"
 	"github.com/meowpan/server/internal/config"
 	"github.com/meowpan/server/internal/db"
 	"github.com/meowpan/server/internal/domain"
@@ -38,12 +40,97 @@ const (
 type Service struct {
 	database  *db.DB
 	cfg       *config.Config
+	cache     *cache.Cache
 	sendCode  func(context.Context, db.RegistrationPolicy, string, string, string) error
 	sendReset func(context.Context, db.RegistrationPolicy, string, string, string) error
 	now       func() time.Time
 }
 
 var _ domain.AuthService = (*Service)(nil)
+
+// UseCache attaches an optional Two-Tier Cache for session principals, avatars,
+// and Redis-accelerated login rate limiting. Passing nil disables caching.
+func (s *Service) UseCache(c *cache.Cache) {
+	if s == nil {
+		return
+	}
+	s.cache = c
+}
+
+func (s *Service) getCache() *cache.Cache {
+	if s == nil {
+		return nil
+	}
+	if s.cache != nil {
+		return s.cache
+	}
+	if s.database != nil {
+		return s.database.Cache()
+	}
+	return nil
+}
+
+type cachedSession struct {
+	Principal     domain.Principal `json:"principal"`
+	ExpiresAt     time.Time        `json:"expires_at"`
+	IdleExpiresAt time.Time        `json:"idle_expires_at"`
+	LastDBTouch   time.Time        `json:"last_db_touch"`
+	AuthVersion   string           `json:"auth_version"`
+}
+
+func sessionCacheKey(tokenHash string) string {
+	return "sess:" + tokenHash
+}
+
+func (s *Service) currentUserAuthVersion(ctx context.Context, c *cache.Cache, userID string) string {
+	if c == nil || userID == "" {
+		return "0"
+	}
+	if v, ok := c.GetWithL1TTL(ctx, db.UserAuthVersionKey(userID), time.Hour); ok && len(v) > 0 {
+		return string(v)
+	}
+	return "0"
+}
+
+// EvictSession removes a single cached session by its SHA-256 token hash.
+func (s *Service) EvictSession(ctx context.Context, tokenHash string) {
+	if tokenHash == "" {
+		return
+	}
+	if c := s.getCache(); c != nil {
+		c.Delete(ctx, sessionCacheKey(tokenHash))
+	}
+}
+
+// InvalidateUserAuth bumps the per-user auth generation so all cached sessions
+// for userID are immediately rejected across L1, Redis L2, and peer instances.
+func (s *Service) InvalidateUserAuth(ctx context.Context, userID string) {
+	db.InvalidateUserAuthWithCache(ctx, s.getCache(), userID)
+}
+
+// InvalidateAvatar evicts a user's cached avatar blob.
+func (s *Service) InvalidateAvatar(ctx context.Context, userID string) {
+	db.InvalidateAvatarWithCache(ctx, s.getCache(), userID)
+}
+
+// checkRateLimit accelerates fixed-window rate limiting via Redis when active,
+// seamlessly falling back to the database bucket table otherwise.
+func (s *Service) checkRateLimit(ctx context.Context, bucketKey string, limit int, window time.Duration) (bool, int) {
+	if c := s.getCache(); c != nil {
+		allowed, _, retryAfter, ok := c.AllowRate(ctx, "rl:"+bucketKey, limit, window)
+		if ok {
+			if allowed {
+				return true, 0
+			}
+			sec := int(math.Ceil(retryAfter.Seconds()))
+			if sec < 1 {
+				sec = 1
+			}
+			return false, sec
+		}
+	}
+	return s.database.CheckRateLimit(ctx, bucketKey, limit, window)
+}
 
 // NewService constructs an auth Service bound to the shared database and runtime config.
 func NewService(database *db.DB, cfg *config.Config) *Service {
@@ -358,6 +445,9 @@ func (s *Service) createSession(ctx context.Context, w http.ResponseWriter, r *h
 	if err != nil {
 		return "", "", err
 	}
+	if priorHash != "" {
+		s.EvictSession(ctx, priorHash)
+	}
 	if deviceToken != "" {
 		http.SetCookie(w, &http.Cookie{Name: accountCookie, Value: deviceToken, Path: "/", HttpOnly: true, Secure: s.sessionCookieSecure(), SameSite: s.sessionCookieSameSite(), MaxAge: int(max(s.absoluteTTL(true), s.absoluteTTL(false)) / time.Second)})
 	}
@@ -379,6 +469,59 @@ func (s *Service) authenticate(r *http.Request) (*domain.Principal, *domain.APIE
 		return nil, sessionExpiredError()
 	}
 	tokenHash := hashToken(token)
+	ctx := r.Context()
+	now := time.Now().UTC()
+	idleTTL := s.idleTTL()
+	sessL1TTL := min(5*time.Second, idleTTL/4)
+	touchInterval := min(60*time.Second, idleTTL/4)
+
+	c := s.getCache()
+	if c != nil && sessL1TTL > 0 {
+		if raw, ok := c.GetWithL1TTL(ctx, sessionCacheKey(tokenHash), sessL1TTL); ok {
+			var entry cachedSession
+			if json.Unmarshal(raw, &entry) == nil && entry.Principal.UserID != "" {
+				curVer := s.currentUserAuthVersion(ctx, c, entry.Principal.UserID)
+				if entry.AuthVersion != curVer {
+					c.Delete(ctx, sessionCacheKey(tokenHash))
+				} else {
+					if !now.Before(entry.IdleExpiresAt) || !now.Before(entry.ExpiresAt) {
+						c.Delete(ctx, sessionCacheKey(tokenHash))
+						return nil, sessionExpiredError()
+					}
+					if touchInterval <= 0 || now.Sub(entry.LastDBTouch) >= touchInterval {
+						newIdle := now.Add(idleTTL)
+						if newIdle.After(entry.ExpiresAt) {
+							newIdle = entry.ExpiresAt
+						}
+						res, err := s.database.Exec(ctx, `
+							UPDATE sessions SET last_seen_at = ?, idle_expires_at = ?
+							WHERE id = ? AND token_hash = ? AND parked = 0 AND revoked_at IS NULL
+						`, formatTime(now), formatTime(newIdle), entry.Principal.SessionID, tokenHash)
+						if err != nil {
+							return nil, internalError()
+						}
+						affected, err := res.RowsAffected()
+						if err != nil {
+							return nil, internalError()
+						}
+						if affected == 0 {
+							c.Delete(ctx, sessionCacheKey(tokenHash))
+							return nil, sessionExpiredError()
+						}
+						entry.IdleExpiresAt = newIdle
+						entry.LastDBTouch = now
+						if remTTL := min(newIdle.Sub(now), entry.ExpiresAt.Sub(now)); remTTL > 0 {
+							if encoded, mErr := json.Marshal(entry); mErr == nil {
+								c.Set(ctx, sessionCacheKey(tokenHash), encoded, min(sessL1TTL, remTTL), remTTL)
+							}
+						}
+					}
+					p := entry.Principal
+					return &p, nil
+				}
+			}
+		}
+	}
 
 	var (
 		p          domain.Principal
@@ -389,7 +532,7 @@ func (s *Service) authenticate(r *http.Request) (*domain.Principal, *domain.APIE
 		revokedS   sql.NullString
 		userStatus string
 	)
-	err := s.database.QueryRow(r.Context(), `
+	err := s.database.QueryRow(ctx, `
 		SELECT s.id, s.user_id, s.csrf_token, s.last_auth_at, s.idle_expires_at, s.expires_at, s.revoked_at,
 		       u.email, u.name, u.role, u.group_id, u.status
 		FROM sessions s
@@ -414,20 +557,21 @@ func (s *Service) authenticate(r *http.Request) (*domain.Principal, *domain.APIE
 	if !ok1 || !ok2 || !ok3 {
 		return nil, sessionExpiredError()
 	}
-	now := time.Now().UTC()
 	if !now.Before(idleExpiresAt) || !now.Before(expiresAt) {
 		return nil, sessionExpiredError()
 	}
 	if userStatus != "active" {
-		_, _ = s.database.Exec(r.Context(), `UPDATE sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`, formatTime(now), p.SessionID)
+		_, _ = s.database.Exec(ctx, `UPDATE sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`, formatTime(now), p.SessionID)
+		s.EvictSession(ctx, tokenHash)
+		s.InvalidateUserAuth(ctx, p.UserID)
 		return nil, sessionExpiredError()
 	}
 
-	newIdleExpiresAt := now.Add(s.idleTTL())
+	newIdleExpiresAt := now.Add(idleTTL)
 	if newIdleExpiresAt.After(expiresAt) {
 		newIdleExpiresAt = expiresAt
 	}
-	res, err := s.database.Exec(r.Context(), `
+	res, err := s.database.Exec(ctx, `
 		UPDATE sessions SET last_seen_at = ?, idle_expires_at = ?
 		WHERE id = ? AND token_hash=? AND parked=0 AND revoked_at IS NULL
 	`, formatTime(now), formatTime(newIdleExpiresAt), p.SessionID, tokenHash)
@@ -443,6 +587,22 @@ func (s *Service) authenticate(r *http.Request) (*domain.Principal, *domain.APIE
 	}
 	p.CSRFToken = csrfToken
 	p.LastAuthAt = lastAuthAt
+
+	if c != nil && sessL1TTL > 0 {
+		remTTL := min(newIdleExpiresAt.Sub(now), expiresAt.Sub(now))
+		if remTTL > 0 {
+			entry := cachedSession{
+				Principal:     p,
+				ExpiresAt:     expiresAt,
+				IdleExpiresAt: newIdleExpiresAt,
+				LastDBTouch:   now,
+				AuthVersion:   s.currentUserAuthVersion(ctx, c, p.UserID),
+			}
+			if encoded, mErr := json.Marshal(entry); mErr == nil {
+				c.Set(ctx, sessionCacheKey(tokenHash), encoded, min(sessL1TTL, remTTL), remTTL)
+			}
+		}
+	}
 	return &p, nil
 }
 

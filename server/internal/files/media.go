@@ -15,6 +15,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/meowpan/server/internal/domain"
 	"github.com/meowpan/server/internal/httpwrap"
@@ -293,6 +294,62 @@ func (s *Service) fetchMedia(r *http.Request, thumb bool) (mediaMetadata, []byte
 	if err := s.database.QueryRow(ctx, `SELECT n.object_id FROM nodes n JOIN objects o ON o.id=n.object_id WHERE n.id=? AND n.owner_id=? AND n.deleted_at IS NULL AND o.storage_key=?`, o.node.ID, uid, o.key).Scan(&obj); err != nil {
 		return meta, nil, "", errNotFound()
 	}
+	if thumb {
+		data, err := s.loadThumbnailSingleflight(ctx, o, obj, isImage, isAudio, isVideo, thumbMaxSize, thumbQuality)
+		if err != nil {
+			return meta, nil, "", err
+		}
+		return meta, data, obj, nil
+	}
+	return s.fetchMediaDirect(ctx, o, obj, false, isImage, isAudio, isVideo, thumbMaxSize, thumbQuality)
+}
+
+const (
+	thumbL1TTL = 30 * time.Minute
+	thumbL2TTL = 24 * time.Hour
+)
+
+func (s *Service) loadThumbnailSingleflight(ctx context.Context, o *appObject, obj string, isImage, isAudio, isVideo bool, thumbMaxSize, thumbQuality int) ([]byte, error) {
+	loader := func(loadCtx context.Context) ([]byte, error) {
+		_, data, _, err := s.fetchMediaDirect(loadCtx, o, obj, true, isImage, isAudio, isVideo, thumbMaxSize, thumbQuality)
+		if err != nil {
+			return nil, err
+		}
+		return data, nil
+	}
+	if c := s.getCache(); c != nil {
+		return c.GetOrLoad(ctx, "thumb:"+obj, thumbL1TTL, thumbL2TTL, loader)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	ch := s.thumbSF.DoChan(obj, func() (any, error) {
+		loadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		data, err := loader(loadCtx)
+		if err != nil {
+			return nil, err
+		}
+		cp := make([]byte, len(data))
+		copy(cp, data)
+		return cp, nil
+	})
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			return nil, res.Err
+		}
+		src := res.Val.([]byte)
+		cp := make([]byte, len(src))
+		copy(cp, src)
+		return cp, nil
+	}
+}
+
+func (s *Service) fetchMediaDirect(ctx context.Context, o *appObject, obj string, thumb, isImage, isAudio, isVideo bool, thumbMaxSize, thumbQuality int) (mediaMetadata, []byte, string, error) {
+	var meta mediaMetadata
 	var cached string
 	var jpegData []byte
 	err := s.database.QueryRow(ctx, "SELECT metadata_json,thumbnail FROM file_media WHERE object_id=?", obj).Scan(&cached, &jpegData)
@@ -419,6 +476,11 @@ func (s *Service) fetchMedia(r *http.Request, thumb bool) (mediaMetadata, []byte
 	_, err = s.database.Exec(ctx, `INSERT INTO file_media(object_id,metadata_json,thumbnail) VALUES(?,?,?) ON CONFLICT(object_id) DO NOTHING`, obj, string(encoded), jpegData)
 	if err != nil {
 		return meta, nil, "", err
+	}
+	if len(jpegData) > 0 {
+		if c := s.getCache(); c != nil {
+			c.Set(ctx, "thumb:"+obj, jpegData, thumbL1TTL, thumbL2TTL)
+		}
 	}
 	if thumb && len(jpegData) == 0 {
 		if isVideo {

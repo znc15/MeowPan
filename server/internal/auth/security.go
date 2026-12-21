@@ -105,6 +105,9 @@ func (s *Service) revokeOthers(r *http.Request) (any, error) {
 		return nil, denied()
 	}
 	_, e := s.database.Exec(r.Context(), "UPDATE sessions SET revoked_at=? WHERE user_id=? AND id<>? AND revoked_at IS NULL", domain.NowUTC(), p.UserID, p.SessionID)
+	if e == nil {
+		s.InvalidateUserAuth(r.Context(), p.UserID)
+	}
 	return nil, e
 }
 
@@ -257,6 +260,9 @@ func (s *Service) totp(r *http.Request) (any, error) {
 		return e
 	})
 	if e == nil {
+		if action != "setup" {
+			s.InvalidateUserAuth(ctx, uid)
+		}
 		s.recordAudit(r, "totp."+action, uid, p.Role, "user", uid, nil)
 	}
 	return out, e

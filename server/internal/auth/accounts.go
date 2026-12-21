@@ -64,15 +64,19 @@ func (s *Service) accounts(r *http.Request) (any, error) {
 	}
 	set := accountKey(r)
 	if r.Method == "DELETE" {
+		targetID := r.PathValue("id")
+		var targetHash string
+		_ = s.database.QueryRow(ctx, `SELECT token_hash FROM sessions WHERE id=? AND parked=1 AND account_set=?`, targetID, set).Scan(&targetHash)
 		res, e := s.database.Exec(ctx, `UPDATE sessions SET revoked_at=? WHERE id=? AND parked=1 AND revoked_at IS NULL AND account_set=? AND account_set<>''
-    AND EXISTS (SELECT 1 FROM sessions WHERE id=? AND account_set=? AND parked=0 AND revoked_at IS NULL)`, domain.NowUTC(), r.PathValue("id"), set, p.SessionID, set)
+    AND EXISTS (SELECT 1 FROM sessions WHERE id=? AND account_set=? AND parked=0 AND revoked_at IS NULL)`, domain.NowUTC(), targetID, set, p.SessionID, set)
 		if e != nil {
 			return nil, e
 		}
 		if n, _ := res.RowsAffected(); n != 1 {
 			return nil, accountUnavailable()
 		}
-		s.recordAudit(r, "auth.account_remove", p.UserID, p.Role, "session", r.PathValue("id"), nil)
+		s.EvictSession(ctx, targetHash)
+		s.recordAudit(r, "auth.account_remove", p.UserID, p.Role, "session", targetID, nil)
 		return nil, nil
 	}
 	rows, e := s.database.Query(ctx, `SELECT s.id,u.name,u.email,s.id=?,s.idle_expires_at,s.expires_at
@@ -160,6 +164,9 @@ func (s *Service) switchAccount(w http.ResponseWriter, r *http.Request) {
 	if e != nil {
 		httpwrap.WriteError(w, r, apiErrorFrom(e))
 		return
+	}
+	if tok := cookieToken(r); tok != "" {
+		s.EvictSession(ctx, hashToken(tok))
 	}
 	s.setSessionCookie(w, token, expiresAt, false)
 	s.recordAudit(r, "auth.account_switch", uid, role, "session", id, nil)

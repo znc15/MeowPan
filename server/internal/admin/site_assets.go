@@ -2,6 +2,7 @@ package admin
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -11,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/meowpan/server/internal/db"
 	"github.com/meowpan/server/internal/domain"
@@ -169,6 +171,9 @@ func (s *Service) HandleUploadSiteAsset(w http.ResponseWriter, r *http.Request) 
 		writeError(w, r, err)
 		return
 	}
+	if c := s.getCache(); c != nil {
+		c.Delete(r.Context(), siteAssetCacheKey(slot))
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	httpwrap.WriteJSON(w, r, http.StatusOK, map[string]any{
 		"slot":         slot,
@@ -197,6 +202,9 @@ func (s *Service) HandleDeleteSiteAsset(w http.ResponseWriter, r *http.Request) 
 		writeError(w, r, err)
 		return
 	}
+	if c := s.getCache(); c != nil {
+		c.Delete(r.Context(), siteAssetCacheKey(slot))
+	}
 	httpwrap.WriteNoContent(w, r)
 }
 
@@ -219,6 +227,35 @@ func siteAssetETagMatches(header, etag string) bool {
 	return false
 }
 
+var errSiteAssetNotFound = errors.New("site asset not found")
+
+func siteAssetCacheKey(slot string) string {
+	return "sasset:" + slot
+}
+
+func encodeSiteAssetBlob(contentType, etag string, data []byte) []byte {
+	buf := make([]byte, 0, len(contentType)+len(etag)+2+len(data))
+	buf = append(buf, contentType...)
+	buf = append(buf, '\n')
+	buf = append(buf, etag...)
+	buf = append(buf, '\n')
+	buf = append(buf, data...)
+	return buf
+}
+
+func decodeSiteAssetBlob(raw []byte) (contentType, etag string, data []byte, ok bool) {
+	i1 := bytes.IndexByte(raw, '\n')
+	if i1 <= 0 || i1+1 >= len(raw) {
+		return "", "", nil, false
+	}
+	rest := raw[i1+1:]
+	i2 := bytes.IndexByte(rest, '\n')
+	if i2 <= 0 {
+		return "", "", nil, false
+	}
+	return string(raw[:i1]), string(rest[:i2]), rest[i2+1:], true
+}
+
 // HandleServeSiteAsset handles GET /api/v1/public/site-assets/{slot}.
 func (s *Service) HandleServeSiteAsset(w http.ResponseWriter, r *http.Request) {
 	slot := strings.TrimSpace(r.PathValue("slot"))
@@ -226,23 +263,70 @@ func (s *Service) HandleServeSiteAsset(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusNotFound, domain.CodeResourceNotFound, "站点资源不存在", false))
 		return
 	}
+	loadFromDB := func(ctx context.Context) (string, string, []byte, error) {
+		var ct, tag string
+		var blob []byte
+		err := s.db.QueryRow(ctx, `
+			SELECT content_type, data, etag
+			FROM site_assets
+			WHERE slot = ?
+		`, slot).Scan(&ct, &blob, &tag)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", "", nil, errSiteAssetNotFound
+		}
+		if err != nil {
+			return "", "", nil, err
+		}
+		return ct, tag, blob, nil
+	}
+
 	var (
 		contentType string
 		data        []byte
 		etag        string
 	)
-	err := s.db.QueryRow(r.Context(), `
-		SELECT content_type, data, etag
-		FROM site_assets
-		WHERE slot = ?
-	`, slot).Scan(&contentType, &data, &etag)
-	if errors.Is(err, sql.ErrNoRows) {
-		httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusNotFound, domain.CodeResourceNotFound, "站点资源不存在", false))
-		return
-	}
-	if err != nil {
-		writeError(w, r, err)
-		return
+	if c := s.getCache(); c != nil {
+		raw, err := c.GetOrLoad(r.Context(), siteAssetCacheKey(slot), 15*time.Minute, time.Hour, func(loadCtx context.Context) ([]byte, error) {
+			ct, tag, blob, err := loadFromDB(loadCtx)
+			if err != nil {
+				return nil, err
+			}
+			return encodeSiteAssetBlob(ct, tag, blob), nil
+		})
+		if errors.Is(err, errSiteAssetNotFound) {
+			httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusNotFound, domain.CodeResourceNotFound, "站点资源不存在", false))
+			return
+		}
+		if err != nil {
+			writeError(w, r, err)
+			return
+		}
+		var ok bool
+		contentType, etag, data, ok = decodeSiteAssetBlob(raw)
+		if !ok {
+			c.Delete(r.Context(), siteAssetCacheKey(slot))
+			var dbErr error
+			contentType, etag, data, dbErr = loadFromDB(r.Context())
+			if errors.Is(dbErr, errSiteAssetNotFound) {
+				httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusNotFound, domain.CodeResourceNotFound, "站点资源不存在", false))
+				return
+			}
+			if dbErr != nil {
+				writeError(w, r, dbErr)
+				return
+			}
+		}
+	} else {
+		var err error
+		contentType, etag, data, err = loadFromDB(r.Context())
+		if errors.Is(err, errSiteAssetNotFound) {
+			httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusNotFound, domain.CodeResourceNotFound, "站点资源不存在", false))
+			return
+		}
+		if err != nil {
+			writeError(w, r, err)
+			return
+		}
 	}
 	w.Header().Set("ETag", `"`+etag+`"`)
 	w.Header().Set("Cache-Control", "public, max-age=3600")

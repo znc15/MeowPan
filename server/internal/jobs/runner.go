@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/meowpan/server/internal/cache"
 	"github.com/meowpan/server/internal/db"
 	"github.com/meowpan/server/internal/domain"
 )
@@ -32,6 +33,8 @@ type Runner struct {
 	offline     *offlineEngine
 	copyCleanup func(context.Context) error
 	db          *db.DB
+	cache       *cache.Cache
+	workerID    string
 	storageReg  domain.StorageRegistry
 	logger      *slog.Logger
 
@@ -71,6 +74,7 @@ func NewRunner(database *db.DB, storageReg domain.StorageRegistry, logger *slog.
 	}
 	r := &Runner{
 		db:            database,
+		workerID:      "wrk-" + uuid.NewString(),
 		storageReg:    storageReg,
 		logger:        logger,
 		PollInterval:  100 * time.Millisecond,
@@ -85,6 +89,161 @@ func NewRunner(database *db.DB, storageReg domain.StorageRegistry, logger *slog.
 	r.RegisterHandler("purge_objects", r.handlePurgeObjects)
 	r.RegisterHandler("cleanup_expired_uploads", r.handleCleanupExpiredUploads)
 	return r
+}
+
+// UseCache attaches an optional Two-Tier Cache for live worker heartbeats and
+// instant startup crash recovery when Redis is active.
+func (r *Runner) UseCache(c *cache.Cache) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.cache = c
+	r.mu.Unlock()
+}
+
+// WorkerID returns this runner's unique worker identifier.
+func (r *Runner) WorkerID() string {
+	if r == nil {
+		return ""
+	}
+	return r.workerID
+}
+
+func (r *Runner) getCache() *cache.Cache {
+	if r == nil {
+		return nil
+	}
+	r.mu.RLock()
+	c := r.cache
+	r.mu.RUnlock()
+	if c != nil {
+		return c
+	}
+	if r.db != nil {
+		return r.db.Cache()
+	}
+	return nil
+}
+
+const (
+	workerHeartbeatTTL      = 15 * time.Second
+	workerHeartbeatInterval = 5 * time.Second
+)
+
+func workerHeartbeatKey(workerID string) string {
+	return "worker:" + workerID
+}
+
+func jobLeaseKey(jobID string) string {
+	return "joblease:" + jobID
+}
+
+func (r *Runner) heartbeatWorker(ctx context.Context) {
+	if c := r.getCache(); c != nil {
+		c.SetL2(ctx, workerHeartbeatKey(r.workerID), []byte("1"), workerHeartbeatTTL)
+	}
+}
+
+func (r *Runner) clearWorkerHeartbeat() {
+	if c := r.getCache(); c != nil {
+		c.DeleteL2(context.Background(), workerHeartbeatKey(r.workerID))
+	}
+}
+
+func (r *Runner) recordJobLease(ctx context.Context, jobID string, ttl time.Duration) {
+	if jobID == "" || ttl <= 0 {
+		return
+	}
+	if c := r.getCache(); c != nil {
+		c.SetL2(ctx, jobLeaseKey(jobID), []byte(r.workerID), ttl)
+	}
+}
+
+func (r *Runner) clearJobLease(ctx context.Context, jobID string) {
+	if jobID == "" {
+		return
+	}
+	if c := r.getCache(); c != nil {
+		c.DeleteL2(ctx, jobLeaseKey(jobID))
+	}
+}
+
+// reclaimOrphanedJobs inspects DB running jobs at startup when Redis is active
+// and immediately releases leases owned by crashed workers whose heartbeat key
+// is gone, preserving stage, progress, and result_json.
+func (r *Runner) reclaimOrphanedJobs(ctx context.Context) {
+	c := r.getCache()
+	if c == nil || c.Backend() != "redis" {
+		return
+	}
+	rows, err := r.db.Query(ctx, `SELECT id, kind, attempt, COALESCE(lease_until, '') FROM jobs WHERE status = 'running'`)
+	if err != nil {
+		return
+	}
+	type runningRef struct {
+		id         string
+		kind       string
+		attempt    int
+		leaseUntil string
+	}
+	var active []runningRef
+	for rows.Next() {
+		var item runningRef
+		if err := rows.Scan(&item.id, &item.kind, &item.attempt, &item.leaseUntil); err == nil {
+			active = append(active, item)
+		}
+	}
+	_ = rows.Close()
+	if len(active) == 0 {
+		return
+	}
+
+	nowStr := domain.NowUTC()
+	for _, item := range active {
+		if ctx.Err() != nil {
+			return
+		}
+		ownerBytes, found, ok := c.GetL2(ctx, jobLeaseKey(item.id))
+		if !ok {
+			// Redis unavailable: fail safe and fall back to DB lease_until expiry.
+			return
+		}
+		if !found {
+			continue
+		}
+		ownerID := string(ownerBytes)
+		if ownerID == "" || ownerID == r.workerID {
+			continue
+		}
+		_, alive, ok := c.GetL2(ctx, workerHeartbeatKey(ownerID))
+		if !ok {
+			return
+		}
+		if alive {
+			continue
+		}
+		res, err := r.db.Exec(ctx, `
+			UPDATE jobs
+			SET status = 'queued',
+			    lease_until = NULL,
+			    attempt = CASE
+			        WHEN kind IN ('file_copy', 'share_save', 'offline_download') THEN attempt
+			        WHEN attempt > 0 THEN attempt - 1
+			        ELSE 0
+			    END,
+			    error_code = '',
+			    error_message = '',
+			    updated_at = ?
+			WHERE id = ? AND status = 'running' AND attempt = ? AND COALESCE(lease_until, '') = ?
+		`, nowStr, item.id, item.attempt, item.leaseUntil)
+		if err == nil {
+			if n, _ := res.RowsAffected(); n == 1 {
+				c.DeleteL2(ctx, jobLeaseKey(item.id))
+				r.signal()
+			}
+		}
+	}
 }
 
 // RegisterHandler binds a job kind to a handler function.
@@ -259,8 +418,17 @@ func parseTimeStr(s string) (time.Time, bool) {
 
 // Start runs the worker loop until ctx is canceled.
 func (r *Runner) Start(ctx context.Context) {
+	if c := r.getCache(); c != nil && c.Backend() == "redis" {
+		r.heartbeatWorker(ctx)
+		// Clear worker heartbeat AFTER in-flight workers finish returning their leases.
+		defer r.clearWorkerHeartbeat()
+	}
 	var workers sync.WaitGroup
 	defer workers.Wait()
+	if c := r.getCache(); c != nil && c.Backend() == "redis" {
+		workers.Go(func() { runPeriodic(ctx, workerHeartbeatInterval, r.heartbeatWorker) })
+		r.reclaimOrphanedJobs(ctx)
+	}
 	if r.offline != nil {
 		// Slow peers must not delay pause/cancel cleanup, or vice versa.
 		workers.Go(func() { runPeriodic(ctx, time.Minute, r.heartbeat) })
@@ -419,18 +587,22 @@ func (r *Runner) claimNext(ctx context.Context, allowDownloads, allowCopies bool
 				}
 				continue
 			}
+			nextStage := strings.TrimSpace(c.Stage)
+			if nextStage == "" || nextStage == "queued" || nextStage == "failed" {
+				nextStage = "running"
+			}
 			lease := now.Add(r.leaseDuration()).Format(time.RFC3339Nano)
 			res, err := tx.Exec(ctx, `
-				UPDATE jobs SET status = 'running', stage = 'running', attempt = attempt + 1,
+				UPDATE jobs SET status = 'running', stage = ?, attempt = attempt + 1,
 					lease_until = ?, updated_at = ?, error_code = '', error_message = ''
 				WHERE id = ? AND status = ? AND attempt = ? AND updated_at = ? AND COALESCE(lease_until,'') = ?
-			`, lease, nowStr, c.ID, c.Status, c.Attempt, c.UpdatedAt, c.LeaseUntil)
+			`, nextStage, lease, nowStr, c.ID, c.Status, c.Attempt, c.UpdatedAt, c.LeaseUntil)
 			if err != nil {
 				return err
 			}
 			if n, _ := res.RowsAffected(); n == 1 {
 				c.Status = domain.JobRunning
-				c.Stage = "running"
+				c.Stage = nextStage
 				c.Attempt++
 				c.LeaseUntil = lease
 				c.UpdatedAt = nowStr
@@ -442,6 +614,9 @@ func (r *Runner) claimNext(ctx context.Context, allowDownloads, allowCopies bool
 		}
 		return nil
 	})
+	if err == nil && claimed != nil {
+		r.recordJobLease(ctx, claimed.ID, r.leaseDuration())
+	}
 	return claimed, err
 }
 
@@ -461,13 +636,55 @@ func (r *Runner) executeJob(parent context.Context, job *jobRow) {
 	ctx = context.WithValue(ctx, ctxKeyAttempt, job.Attempt)
 	ctx = context.WithValue(ctx, runnerCtxKey{}, r)
 
+	var stopLease func()
 	if isCopyJob(job.Kind) {
 		defer r.watchCopy(ctx, cancel, job)()
 		if ctx.Err() != nil {
 			r.finishCopy(parent, ctx, job, ctx.Err())
+			r.clearJobLease(context.WithoutCancel(parent), job.ID)
 			return
 		}
 		r.broadcastJob(ctx, job.ID)
+	} else {
+		leaseCtx, cancelLease := context.WithCancel(ctx)
+		leaseDone := make(chan struct{})
+		go func() {
+			defer close(leaseDone)
+			interval := r.leaseDuration() / 3
+			if interval < 10*time.Millisecond {
+				interval = 10 * time.Millisecond
+			}
+			ticker := time.NewTicker(interval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-leaseCtx.Done():
+					return
+				case <-ticker.C:
+					leaseDur := r.leaseDuration()
+					nextLease := time.Now().UTC().Add(leaseDur).Format(time.RFC3339Nano)
+					res, uerr := r.db.Exec(leaseCtx, `
+						UPDATE jobs SET lease_until = ?
+						WHERE id = ? AND status = 'running' AND attempt = ?
+					`, nextLease, job.ID, job.Attempt)
+					if uerr != nil {
+						continue
+					}
+					if n, _ := res.RowsAffected(); n == 0 {
+						return
+					}
+					r.recordJobLease(leaseCtx, job.ID, leaseDur)
+				}
+			}
+		}()
+		var stopOnce sync.Once
+		stopLease = func() {
+			stopOnce.Do(func() {
+				cancelLease()
+				<-leaseDone
+			})
+		}
+		defer stopLease()
 	}
 	payload := map[string]any{}
 	if strings.TrimSpace(job.PayloadJSON) != "" {
@@ -488,12 +705,36 @@ func (r *Runner) executeJob(parent context.Context, job *jobRow) {
 		}()
 	}
 
+	if stopLease != nil {
+		stopLease()
+	}
+
 	if isCopyJob(job.Kind) {
 		r.finishCopy(parent, ctx, job, err)
+		r.clearJobLease(context.WithoutCancel(parent), job.ID)
 		return
 	}
-	if job.Kind == "offline_download" && parent.Err() != nil {
-		_, _ = r.db.Exec(context.WithoutCancel(parent), "UPDATE jobs SET status='queued',lease_until=NULL,updated_at=? WHERE id=? AND status='running' AND attempt=?", domain.NowUTC(), job.ID, job.Attempt)
+	if parent.Err() != nil {
+		bgCtx := context.WithoutCancel(parent)
+		if job.Kind == "offline_download" {
+			_, _ = r.db.Exec(bgCtx, `
+				UPDATE jobs
+				SET status = 'queued', lease_until = NULL, error_code = '', error_message = '', updated_at = ?
+				WHERE id = ? AND status = 'running' AND attempt = ?
+			`, domain.NowUTC(), job.ID, job.Attempt)
+		} else {
+			_, _ = r.db.Exec(bgCtx, `
+				UPDATE jobs
+				SET status = 'queued',
+				    lease_until = NULL,
+				    attempt = CASE WHEN attempt > 0 THEN attempt - 1 ELSE 0 END,
+				    error_code = '',
+				    error_message = '',
+				    updated_at = ?
+				WHERE id = ? AND status = 'running' AND attempt = ?
+			`, domain.NowUTC(), job.ID, job.Attempt)
+		}
+		r.clearJobLease(bgCtx, job.ID)
 		return
 	}
 	nowStr := domain.NowUTC()
@@ -508,6 +749,7 @@ func (r *Runner) executeJob(parent context.Context, job *jobRow) {
 		} else if n, _ := res.RowsAffected(); n == 1 {
 			r.broadcastJob(ctx, job.ID)
 		}
+		r.clearJobLease(context.WithoutCancel(ctx), job.ID)
 		r.markOutboxPublished(context.WithoutCancel(ctx))
 		return
 	}
@@ -526,6 +768,7 @@ func (r *Runner) executeJob(parent context.Context, job *jobRow) {
 				r.signal()
 			}
 		}
+		r.clearJobLease(context.WithoutCancel(ctx), job.ID)
 		return
 	}
 	res, uerr := r.db.Exec(context.WithoutCancel(ctx), `
@@ -538,6 +781,7 @@ func (r *Runner) executeJob(parent context.Context, job *jobRow) {
 			r.broadcastJob(context.WithoutCancel(ctx), job.ID)
 		}
 	}
+	r.clearJobLease(context.WithoutCancel(ctx), job.ID)
 }
 
 var (

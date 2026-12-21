@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/meowpan/server/internal/cache"
 	"github.com/meowpan/server/internal/config"
 	"github.com/meowpan/server/internal/db"
 	"github.com/meowpan/server/internal/domain"
@@ -23,6 +24,7 @@ import (
 type Service struct {
 	db         *db.DB
 	cfg        *config.Config
+	cache      *cache.Cache
 	authSvc    domain.AuthService
 	storageReg domain.StorageRegistry
 	metrics    *httpwrap.Metrics
@@ -43,6 +45,27 @@ func NewService(database *db.DB, cfg *config.Config, authSvc domain.AuthService,
 
 // UseRunner attaches the running worker so cancellations reach its in-flight contexts.
 func (s *Service) UseRunner(r *jobs.Runner) { s.runner = r }
+
+// UseCache attaches the Two-Tier Cache for site asset caching and admin user/session invalidation.
+func (s *Service) UseCache(c *cache.Cache) {
+	if s == nil {
+		return
+	}
+	s.cache = c
+}
+
+func (s *Service) getCache() *cache.Cache {
+	if s == nil {
+		return nil
+	}
+	if s.cache != nil {
+		return s.cache
+	}
+	if s.db != nil {
+		return s.db.Cache()
+	}
+	return nil
+}
 
 func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 	secure := func(h http.HandlerFunc) http.Handler {

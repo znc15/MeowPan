@@ -507,6 +507,9 @@ func (s *Service) savePolicy(r *http.Request, create bool) (any, error) {
 		result = viewPolicy(rec)
 		return nil
 	})
+	if err == nil {
+		s.db.InvalidateSettings(ctx)
+	}
 	return result, err
 }
 
@@ -539,6 +542,9 @@ func (s *Service) deletePolicy(r *http.Request) (any, error) {
 	})
 	if reg, ok := s.storageReg.(*storage.Registry); ok && err == nil {
 		reg.InvalidateProbe(id)
+	}
+	if err == nil {
+		s.db.InvalidateSettings(ctx)
 	}
 	return nil, err
 }

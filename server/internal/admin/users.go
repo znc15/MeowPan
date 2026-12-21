@@ -391,6 +391,9 @@ func (s *Service) saveUser(r *http.Request, req userChange, id string, creating 
 	if err != nil {
 		return nil, err
 	}
+	if !creating {
+		db.InvalidateUserAuthWithCache(ctx, s.getCache(), id)
+	}
 	items := []managedUser{result}
 	if err = enrichUsers(ctx, s.db, items); err != nil {
 		return nil, err
@@ -437,7 +440,7 @@ func (s *Service) resetPassword(r *http.Request) (any, error) {
 		return nil, err
 	}
 	ctx, id := r.Context(), r.PathValue("id")
-	return nil, s.mutate(r, "user.reset_password", "user", id, func(tx *db.Tx) error {
+	err = s.mutate(r, "user.reset_password", "user", id, func(tx *db.Tx) error {
 		res, err := tx.Exec(ctx, "UPDATE users SET password_hash=?,updated_at=? WHERE id=?", hash, domain.NowUTC(), id)
 		if err != nil {
 			return err
@@ -447,13 +450,22 @@ func (s *Service) resetPassword(r *http.Request) (any, error) {
 		}
 		return revokeSessions(ctx, tx, id)
 	})
+	if err == nil {
+		db.InvalidateUserAuthWithCache(ctx, s.getCache(), id)
+	}
+	return nil, err
 }
 
 func (s *Service) deleteUser(r *http.Request) (any, error) {
 	ctx, id := r.Context(), r.PathValue("id")
-	return nil, s.mutate(r, "user.delete", "user", id, func(tx *db.Tx) error {
+	err := s.mutate(r, "user.delete", "user", id, func(tx *db.Tx) error {
 		return s.deleteUserTx(ctx, tx, id)
 	})
+	if err == nil {
+		db.InvalidateUserAuthWithCache(ctx, s.getCache(), id)
+		db.InvalidateAvatarWithCache(ctx, s.getCache(), id)
+	}
+	return nil, err
 }
 
 func (s *Service) deleteUserTx(ctx context.Context, tx *db.Tx, id string) error {
@@ -690,6 +702,7 @@ func (s *Service) HandleRevokeUserSessions(w http.ResponseWriter, r *http.Reques
 		writeError(w, r, err)
 		return
 	}
+	db.InvalidateUserAuthWithCache(r.Context(), s.getCache(), id)
 	httpwrap.WriteJSON(w, r, http.StatusOK, map[string]int{"revoked": revoked})
 }
 
@@ -712,6 +725,7 @@ func (s *Service) HandleDisableUserMFA(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
+	db.InvalidateUserAuthWithCache(r.Context(), s.getCache(), id)
 	httpwrap.WriteJSON(w, r, http.StatusOK, map[string]bool{"two_fa_enabled": false})
 }
 
@@ -749,6 +763,7 @@ func (s *Service) HandleUploadUserAvatar(w http.ResponseWriter, r *http.Request)
 		writeError(w, r, err)
 		return
 	}
+	db.InvalidateAvatarWithCache(ctx, s.getCache(), id)
 	u, err := s.loadManagedUsers(ctx, id)
 	if err != nil {
 		writeError(w, r, err)
@@ -775,6 +790,7 @@ func (s *Service) HandleDeleteUserAvatar(w http.ResponseWriter, r *http.Request)
 		writeError(w, r, err)
 		return
 	}
+	db.InvalidateAvatarWithCache(ctx, s.getCache(), id)
 	u, err := s.loadManagedUsers(ctx, id)
 	if err != nil {
 		writeError(w, r, err)
@@ -841,6 +857,12 @@ func (s *Service) HandleBatchUsers(w http.ResponseWriter, r *http.Request) {
 		})
 		if err == nil {
 			affected++
+			if req.Action != "calibrate_quota" {
+				db.InvalidateUserAuthWithCache(r.Context(), s.getCache(), id)
+			}
+			if req.Action == "delete" {
+				db.InvalidateAvatarWithCache(r.Context(), s.getCache(), id)
+			}
 			continue
 		}
 		if errors.Is(err, sql.ErrNoRows) {

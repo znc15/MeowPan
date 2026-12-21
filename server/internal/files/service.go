@@ -15,8 +15,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/sync/singleflight"
 	"golang.org/x/text/unicode/norm"
 
+	"github.com/meowpan/server/internal/cache"
 	"github.com/meowpan/server/internal/config"
 	"github.com/meowpan/server/internal/db"
 	"github.com/meowpan/server/internal/domain"
@@ -27,6 +29,8 @@ import (
 type Service struct {
 	database    *db.DB
 	cfg         *config.Config
+	cache       *cache.Cache
+	thumbSF     singleflight.Group
 	authSvc     domain.AuthService
 	storageReg  domain.StorageRegistry
 	jobs        domain.JobEnqueuer
@@ -35,6 +39,27 @@ type Service struct {
 
 func NewService(database *db.DB, cfg *config.Config, authSvc domain.AuthService, storageReg domain.StorageRegistry, jobs domain.JobEnqueuer) *Service {
 	return &Service{database: database, cfg: cfg, authSvc: authSvc, storageReg: storageReg, jobs: jobs}
+}
+
+// UseCache attaches a Two-Tier Cache for immutable thumbnail blobs.
+func (s *Service) UseCache(c *cache.Cache) {
+	if s == nil {
+		return
+	}
+	s.cache = c
+}
+
+func (s *Service) getCache() *cache.Cache {
+	if s == nil {
+		return nil
+	}
+	if s.cache != nil {
+		return s.cache
+	}
+	if s.database != nil {
+		return s.database.Cache()
+	}
+	return nil
 }
 
 // RegisterRoutes registers file-related routes on mux.

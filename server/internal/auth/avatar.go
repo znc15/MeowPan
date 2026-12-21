@@ -169,6 +169,7 @@ func SaveUserAvatar(ctx context.Context, database *db.DB, userID string, rawByte
 	if err != nil {
 		return "", apiErrorFrom(err)
 	}
+	database.InvalidateAvatar(ctx, userID)
 	return avatarURL, nil
 }
 
@@ -203,6 +204,9 @@ func DeleteUserAvatar(ctx context.Context, database *db.DB, userID string) *doma
 		}
 		return nil
 	})
+	if err == nil {
+		database.InvalidateAvatar(ctx, userID)
+	}
 	return apiErrorFrom(err)
 }
 
@@ -260,6 +264,7 @@ func (s *Service) handleAvatarUpload(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, apiErr)
 		return
 	}
+	s.InvalidateAvatar(r.Context(), p.UserID)
 	user, apiErr := s.GetUserByID(r.Context(), p.UserID)
 	if apiErr != nil {
 		httpwrap.WriteError(w, r, apiErr)
@@ -279,6 +284,7 @@ func (s *Service) handleAvatarDelete(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, apiErr)
 		return
 	}
+	s.InvalidateAvatar(r.Context(), p.UserID)
 	user, apiErr := s.GetUserByID(r.Context(), p.UserID)
 	if apiErr != nil {
 		httpwrap.WriteError(w, r, apiErr)
@@ -307,6 +313,31 @@ func etagMatches(header, etag string) bool {
 	return false
 }
 
+var errAvatarNotFound = errors.New("avatar not found")
+
+func encodeAvatarBlob(contentType, etag string, data []byte) []byte {
+	buf := make([]byte, 0, len(contentType)+len(etag)+2+len(data))
+	buf = append(buf, contentType...)
+	buf = append(buf, '\n')
+	buf = append(buf, etag...)
+	buf = append(buf, '\n')
+	buf = append(buf, data...)
+	return buf
+}
+
+func decodeAvatarBlob(raw []byte) (contentType, etag string, data []byte, ok bool) {
+	i1 := bytes.IndexByte(raw, '\n')
+	if i1 <= 0 || i1+1 >= len(raw) {
+		return "", "", nil, false
+	}
+	rest := raw[i1+1:]
+	i2 := bytes.IndexByte(rest, '\n')
+	if i2 <= 0 {
+		return "", "", nil, false
+	}
+	return string(raw[:i1]), string(rest[:i2]), rest[i2+1:], true
+}
+
 func (s *Service) handleAvatarServe(w http.ResponseWriter, r *http.Request) {
 	userID := strings.TrimSpace(r.PathValue("user_id"))
 	if userID == "" {
@@ -318,18 +349,65 @@ func (s *Service) handleAvatarServe(w http.ResponseWriter, r *http.Request) {
 		data        []byte
 		etag        string
 	)
-	err := s.database.QueryRow(r.Context(), `
-		SELECT content_type, data, etag
-		FROM user_avatars
-		WHERE user_id = ?
-	`, userID).Scan(&contentType, &data, &etag)
-	if errors.Is(err, sql.ErrNoRows) {
-		httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusNotFound, domain.CodeResourceNotFound, "头像不存在", false))
-		return
+	loadFromDB := func(ctx context.Context) (string, string, []byte, error) {
+		var ct, tag string
+		var blob []byte
+		err := s.database.QueryRow(ctx, `
+			SELECT content_type, data, etag
+			FROM user_avatars
+			WHERE user_id = ?
+		`, userID).Scan(&ct, &blob, &tag)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", "", nil, errAvatarNotFound
+		}
+		if err != nil {
+			return "", "", nil, err
+		}
+		return ct, tag, blob, nil
 	}
-	if err != nil {
-		httpwrap.WriteError(w, r, internalError())
-		return
+
+	if c := s.getCache(); c != nil {
+		raw, err := c.GetOrLoad(r.Context(), db.AvatarCacheKey(userID), 15*time.Minute, time.Hour, func(loadCtx context.Context) ([]byte, error) {
+			ct, tag, blob, err := loadFromDB(loadCtx)
+			if err != nil {
+				return nil, err
+			}
+			return encodeAvatarBlob(ct, tag, blob), nil
+		})
+		if errors.Is(err, errAvatarNotFound) {
+			httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusNotFound, domain.CodeResourceNotFound, "头像不存在", false))
+			return
+		}
+		if err != nil {
+			httpwrap.WriteError(w, r, internalError())
+			return
+		}
+		var ok bool
+		contentType, etag, data, ok = decodeAvatarBlob(raw)
+		if !ok {
+			c.Delete(r.Context(), db.AvatarCacheKey(userID))
+			var dbErr error
+			contentType, etag, data, dbErr = loadFromDB(r.Context())
+			if errors.Is(dbErr, errAvatarNotFound) {
+				httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusNotFound, domain.CodeResourceNotFound, "头像不存在", false))
+				return
+			}
+			if dbErr != nil {
+				httpwrap.WriteError(w, r, internalError())
+				return
+			}
+		}
+	} else {
+		var err error
+		contentType, etag, data, err = loadFromDB(r.Context())
+		if errors.Is(err, errAvatarNotFound) {
+			httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusNotFound, domain.CodeResourceNotFound, "头像不存在", false))
+			return
+		}
+		if err != nil {
+			httpwrap.WriteError(w, r, internalError())
+			return
+		}
 	}
 	w.Header().Set("ETag", `"`+etag+`"`)
 	w.Header().Set("Cache-Control", "public, max-age=3600")

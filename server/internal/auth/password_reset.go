@@ -450,5 +450,8 @@ func (s *Service) confirmPasswordReset(r *http.Request) (any, error) {
 			Details:    map[string]any{"sessions_revoked": true},
 		})
 	})
+	if err == nil {
+		s.InvalidateUserAuth(ctx, expectedUserID)
+	}
 	return nil, err
 }

@@ -6,11 +6,18 @@ import (
 	"errors"
 	"image"
 	"image/color"
+	"image/png"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/meowpan/server/internal/cache"
+	"github.com/meowpan/server/internal/config"
+	"github.com/meowpan/server/internal/db"
 	"github.com/meowpan/server/internal/domain"
 )
 
@@ -265,5 +272,129 @@ func TestRangeProxyReadSeekerBudgetAndHelpers(t *testing.T) {
 	}
 	if got := videoSeekTargets(nil); len(got) != 2 || got[0] != "1" || got[1] != "0" {
 		t.Fatalf("videoSeekTargets(nil) = %v, want [1 0]", got)
+	}
+}
+
+type countingImageDriver struct {
+	stubSliceDriver
+	reads atomic.Int32
+	gate  chan struct{}
+}
+
+func (d *countingImageDriver) OpenRange(ctx context.Context, key string, offset, length int64) (io.ReadCloser, int64, error) {
+	d.reads.Add(1)
+	if d.gate != nil {
+		<-d.gate
+	}
+	return d.stubSliceDriver.OpenRange(ctx, key, offset, length)
+}
+
+type staticRegistry struct {
+	driver domain.StorageDriver
+}
+
+func (r *staticRegistry) DriverForPolicy(context.Context, string) (domain.StorageDriver, *domain.StoragePolicyInfo, *domain.APIError) {
+	return r.driver, &domain.StoragePolicyInfo{ID: "pol-local", Driver: "local", Enabled: true}, nil
+}
+func (r *staticRegistry) ListPolicies(context.Context) ([]domain.StoragePolicyInfo, *domain.APIError) {
+	return nil, nil
+}
+func (r *staticRegistry) ProbePolicy(context.Context, string) (*domain.ProbeResult, *domain.APIError) {
+	return nil, nil
+}
+
+func TestThumbnailSingleflightAndTwoTierCache(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 64, 64))
+	for y := range 64 {
+		for x := range 64 {
+			img.SetRGBA(x, y, color.RGBA{R: uint8(x * 3), G: uint8(y * 3), B: 180, A: 255})
+		}
+	}
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, img); err != nil {
+		t.Fatal(err)
+	}
+
+	database, err := db.Open("file::memory:?cache=private&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+	cfg := config.Load()
+	cfg.DataDir = t.TempDir()
+	if err := database.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.SeedDefaults(t.Context(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	now := domain.NowUTC()
+	if _, err := database.Exec(t.Context(), `
+		INSERT INTO users (id, email, name, bio, avatar_text, avatar_bg, password_hash, group_id, role, status, quota_limit_bytes, quota_used_bytes, quota_reserved_bytes, preferences_json, created_at, updated_at)
+		VALUES ('usr-thumb', 'thumb@example.com', 'T', '', 'T', '#000', '', 'grp-user', 'user', 'active', 1000000, 0, 0, '{}', ?, ?)
+	`, now, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Exec(t.Context(), `
+		INSERT INTO objects (id, policy_id, storage_key, size_bytes, sha256, etag, mime_type, ref_count, created_at)
+		VALUES ('obj-thumb-1', 'pol-local', 'img/photo.png', ?, 'sha', 'etag', 'image/png', 1, ?)
+	`, pngBuf.Len(), now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Exec(t.Context(), `
+		INSERT INTO nodes (id, space_id, owner_id, parent_id, display_name, normalized_name, kind, file_type, media_kind, version, object_id, policy_id, size_bytes, sha256, etag, mime_type, tags_json, custom_meta_json, starred, locked, created_at, updated_at)
+		VALUES ('nod-thumb-1', 'space-thumb', 'usr-thumb', 'root', 'photo.png', 'photo.png', 'file', 'image', '', 1, 'obj-thumb-1', 'pol-local', ?, 'sha', 'etag', 'image/png', '[]', '{}', 0, 0, ?, ?)
+	`, pngBuf.Len(), now, now); err != nil {
+		t.Fatal(err)
+	}
+
+	gate := make(chan struct{})
+	drv := &countingImageDriver{stubSliceDriver: stubSliceDriver{data: pngBuf.Bytes()}, gate: gate}
+	svc := NewService(database, cfg, nil, &staticRegistry{driver: drv}, nil)
+	c, err := cache.New(cache.Options{L1MaxBytes: 4 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	svc.UseCache(c)
+
+	const concurrency = 20
+	var wg sync.WaitGroup
+	statuses := make([]int, concurrency)
+	bodies := make([][]byte, concurrency)
+	for i := range concurrency {
+		idx := i
+		wg.Go(func() {
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/files/nod-thumb-1/thumbnail", nil)
+			req.SetPathValue("id", "nod-thumb-1")
+			req = req.WithContext(domain.ContextWithPrincipal(t.Context(), &domain.Principal{UserID: "usr-thumb", Role: domain.RoleUser}))
+			rec := httptest.NewRecorder()
+			svc.thumbnail(rec, req)
+			statuses[idx] = rec.Code
+			bodies[idx] = rec.Body.Bytes()
+		})
+	}
+	time.Sleep(40 * time.Millisecond)
+	close(gate)
+	wg.Wait()
+
+	if drv.reads.Load() != 1 {
+		t.Fatalf("storage OpenRange called %d times across %d concurrent requests, want 1", drv.reads.Load(), concurrency)
+	}
+	for i := range concurrency {
+		if statuses[i] != http.StatusOK || len(bodies[i]) == 0 {
+			t.Fatalf("req %d failed: status=%d len=%d", i, statuses[i], len(bodies[i]))
+		}
+	}
+
+	// Next request hits L1 cache directly (even if DB file_media row is untouched and storage isn't read).
+	hitsBefore := c.L1Hits.Load()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/files/nod-thumb-1/thumbnail", nil)
+	req.SetPathValue("id", "nod-thumb-1")
+	req = req.WithContext(domain.ContextWithPrincipal(t.Context(), &domain.Principal{UserID: "usr-thumb", Role: domain.RoleUser}))
+	rec := httptest.NewRecorder()
+	svc.thumbnail(rec, req)
+	if rec.Code != http.StatusOK || c.L1Hits.Load() <= hitsBefore || drv.reads.Load() != 1 {
+		t.Fatalf("expected L1 cache hit: status=%d hits=%d->%d reads=%d", rec.Code, hitsBefore, c.L1Hits.Load(), drv.reads.Load())
 	}
 }

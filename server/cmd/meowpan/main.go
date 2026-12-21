@@ -4,16 +4,10 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"html"
-	"io"
-	"io/fs"
-	"mime"
 	"net/http"
 	"os"
 	"os/signal"
-	"path"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"syscall"
@@ -21,6 +15,7 @@ import (
 
 	"github.com/meowpan/server/internal/admin"
 	"github.com/meowpan/server/internal/auth"
+	"github.com/meowpan/server/internal/cache"
 	"github.com/meowpan/server/internal/config"
 	"github.com/meowpan/server/internal/db"
 	"github.com/meowpan/server/internal/domain"
@@ -39,6 +34,7 @@ import (
 type ServerApp struct {
 	Config        *config.Config
 	DB            *db.DB
+	Cache         *cache.Cache
 	Handler       http.Handler
 	JobRunner     *jobs.Runner
 	Notifications *notify.Service
@@ -65,24 +61,40 @@ func BuildApp(ctx context.Context, cfg *config.Config, openapiPath string) (*Ser
 
 	logger := httpwrap.NewLogger()
 	metrics := httpwrap.NewMetrics()
+	appCache, err := cache.New(cache.Options{
+		RedisURL:    cfg.RedisURL,
+		RedisPrefix: cfg.RedisPrefix,
+		L1MaxBytes:  cfg.CacheL1MaxBytes,
+	})
+	if err != nil {
+		_ = database.Close()
+		return nil, fmt.Errorf("init cache: %w", err)
+	}
+	database.UseCache(appCache)
+	metrics.UseCache(appCache)
 
 	authSvc := auth.NewService(database, cfg)
+	authSvc.UseCache(appCache)
 	storageReg := storage.NewRegistry(database, cfg)
 	jobRunner := jobs.NewRunner(database, storageReg, logger)
+	jobRunner.UseCache(appCache)
 
 	vault, err := oauth.NewVault(cfg.MasterKeys, cfg.ActiveKeyVer)
 	if err != nil {
+		_ = appCache.Close()
 		_ = database.Close()
 		return nil, fmt.Errorf("init token vault: %w", err)
 	}
 	oauthSvc := oauth.NewService(database, cfg, authSvc, vault, nil)
 	driveSvc := drive.NewService(database, cfg, authSvc, vault, jobRunner, nil)
 	filesSvc := files.NewService(database, cfg, authSvc, storageReg, jobRunner)
+	filesSvc.UseCache(appCache)
 	sharesSvc := shares.NewService(database, cfg, authSvc, storageReg)
 	sharesSvc.UseFiles(filesSvc)
 	jobRunner.RegisterCopyHandler(filesSvc.RunCopyJob, filesSvc.ReconcileCopies)
 	trashSvc := trash.NewService(database, cfg, authSvc, storageReg, jobRunner)
 	adminSvc := admin.NewService(database, cfg, authSvc, storageReg, metrics)
+	adminSvc.UseCache(appCache)
 
 	adminSvc.UseRunner(jobRunner)
 	jobRunner.ConfigureOffline(cfg, filesSvc, nil)
@@ -126,7 +138,11 @@ func BuildApp(ctx context.Context, cfg *config.Config, openapiPath string) (*Ser
 			"web_mode": cfg.WebMode,
 			"embedded": web.HasEmbedded(),
 			"dialect":  string(database.Dialect),
-			"time":     domain.NowUTC(),
+			"cache": map[string]any{
+				"backend":  appCache.Backend(),
+				"redis_ok": appCache.RedisHealthy(pingCtx),
+			},
+			"time": domain.NowUTC(),
 		})
 	})
 	mux.HandleFunc("GET /metrics", metrics.RenderPrometheus)
@@ -263,13 +279,13 @@ func BuildApp(ctx context.Context, cfg *config.Config, openapiPath string) (*Ser
 		// Standalone frontend mode: only API/OAuth/metrics routes are served.
 	case "external":
 		if cfg.WebDistDir != "" {
-			registerSPAFS(mux, os.DirFS(cfg.WebDistDir), database, cfg)
+			registerSPAFS(mux, os.DirFS(cfg.WebDistDir), database, cfg, false)
 		}
 	default: // "embedded"
 		if cfg.WebDistDir != "" {
-			registerSPAFS(mux, os.DirFS(cfg.WebDistDir), database, cfg)
+			registerSPAFS(mux, os.DirFS(cfg.WebDistDir), database, cfg, false)
 		} else if embeddedFS, fsErr := web.DistFS(); fsErr == nil {
-			registerSPAFS(mux, embeddedFS, database, cfg)
+			registerSPAFS(mux, embeddedFS, database, cfg, true)
 		}
 	}
 
@@ -277,6 +293,7 @@ func BuildApp(ctx context.Context, cfg *config.Config, openapiPath string) (*Ser
 	return &ServerApp{
 		Config:        cfg,
 		DB:            database,
+		Cache:         appCache,
 		Handler:       handler,
 		JobRunner:     jobRunner,
 		Notifications: notifications,
@@ -302,115 +319,6 @@ func readOpenAPISpec(explicitPath string) ([]byte, error) {
 		return spec, nil
 	}
 	return nil, os.ErrNotExist
-}
-
-var titleTagPattern = regexp.MustCompile(`(?is)<title>.*?</title>`)
-
-func injectSiteMeta(raw []byte, st db.SiteSettings) []byte {
-	doc := string(raw)
-	title := strings.TrimSpace(st.SiteSEOTitle)
-	if title == "" {
-		name := strings.TrimSpace(st.SiteName)
-		if name == "" {
-			name = "MeowPan"
-		}
-		if sub := strings.TrimSpace(st.SiteSubtitle); sub != "" {
-			title = name + " - " + sub
-		} else {
-			title = name
-		}
-	}
-	escapedTitle := html.EscapeString(title)
-	if titleTagPattern.MatchString(doc) {
-		doc = titleTagPattern.ReplaceAllString(doc, "<title>"+escapedTitle+"</title>")
-	}
-	var headTags strings.Builder
-	desc := strings.TrimSpace(st.SiteSEODescription)
-	if desc == "" {
-		desc = strings.TrimSpace(st.SiteSubtitle)
-	}
-	if desc != "" {
-		headTags.WriteString(`<meta name="description" content="` + html.EscapeString(desc) + `">`)
-	}
-	if kw := strings.TrimSpace(st.SiteSEOKeywords); kw != "" {
-		headTags.WriteString(`<meta name="keywords" content="` + html.EscapeString(kw) + `">`)
-	}
-	if fav := strings.TrimSpace(st.SiteFavicon); fav != "" {
-		headTags.WriteString(`<link rel="icon" href="` + html.EscapeString(fav) + `">`)
-	}
-	if icon192 := strings.TrimSpace(st.SiteIcon192); icon192 != "" {
-		headTags.WriteString(`<link rel="apple-touch-icon" href="` + html.EscapeString(icon192) + `">`)
-	}
-	if headTags.Len() > 0 {
-		if idx := strings.Index(strings.ToLower(doc), "</head>"); idx >= 0 {
-			doc = doc[:idx] + headTags.String() + doc[idx:]
-		}
-	}
-	return []byte(doc)
-}
-
-// registerSPAFS serves either embedded or external Vite dist assets with SPA history fallback.
-func registerSPAFS(mux *http.ServeMux, staticFS fs.FS, database *db.DB, cfg *config.Config) {
-	serveIndex := func(w http.ResponseWriter, r *http.Request) {
-		idx, err := staticFS.Open("index.html")
-		if err != nil {
-			httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusNotFound, domain.CodeResourceNotFound, "前端静态资源未就绪", false))
-			return
-		}
-		defer func() { _ = idx.Close() }()
-		data, _ := io.ReadAll(idx)
-		if database != nil {
-			if st, err := db.Settings(r.Context(), database, cfg); err == nil {
-				data = injectSiteMeta(data, st)
-			}
-		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-cache")
-		w.WriteHeader(http.StatusOK)
-		if r.Method != http.MethodHead {
-			_, _ = w.Write(data)
-		}
-	}
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/oauth/") || r.URL.Path == "/metrics" {
-			httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusNotFound, domain.CodeResourceNotFound, "接口不存在", false))
-			return
-		}
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusMethodNotAllowed, domain.CodeInvalidArgument, "不支持的请求方法", false))
-			return
-		}
-
-		clean := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
-		if clean == "" || clean == "." || clean == "index.html" {
-			serveIndex(w, r)
-			return
-		}
-
-		// Try exact static asset first
-		if f, err := staticFS.Open(clean); err == nil {
-			defer func() { _ = f.Close() }()
-			if info, statErr := f.Stat(); statErr == nil && !info.IsDir() {
-				if strings.HasPrefix(clean, "assets/") {
-					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-				}
-				if ct := mime.TypeByExtension(path.Ext(clean)); ct != "" {
-					w.Header().Set("Content-Type", ct)
-				}
-				if rs, ok := f.(io.ReadSeeker); ok {
-					http.ServeContent(w, r, info.Name(), info.ModTime(), rs)
-					return
-				}
-				data, _ := io.ReadAll(f)
-				w.WriteHeader(http.StatusOK)
-				_, _ = w.Write(data)
-				return
-			}
-		}
-
-		// SPA history fallback -> serve index.html
-		serveIndex(w, r)
-	})
 }
 
 var version = "dev"
@@ -452,6 +360,7 @@ func main() {
 		os.Exit(1)
 	}
 	defer func() { _ = app.DB.Close() }()
+	defer func() { _ = app.Cache.Close() }()
 	defer jobs.ShutdownManaged()
 
 	if cfg.Role == "all" || cfg.Role == "worker" {

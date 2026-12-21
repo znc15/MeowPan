@@ -54,6 +54,7 @@ func (r *Runner) watchCopy(ctx context.Context, cancel context.CancelFunc, job *
 		}
 		lease, expires = value, next
 		deadline.Reset(time.Until(next))
+		r.recordJobLease(ctx, job.ID, r.leaseDuration())
 		return nil
 	}
 	if check() != nil {
