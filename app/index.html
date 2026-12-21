@@ -29,7 +29,8 @@
                 '{}',
             ) || {};
         } catch {}
-        root.lang = prefs.locale === 'en-US' ? 'en-US' : 'zh-CN';
+        const locales = ['zh-CN', 'zh-TW', 'en-US', 'ja-JP', 'fr-FR', 'de-DE', 'ko-KR', 'es-ES'];
+        root.lang = locales.includes(prefs.locale) ? prefs.locale : 'zh-CN';
         const mode = prefs.themeMode ?? prefs.theme;
         const resolved =
           mode === 'light' || mode === 'dark'

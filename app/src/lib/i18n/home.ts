@@ -88,7 +88,9 @@ export const zhHome = {
   viewPlans: '查看会员与扩容方案',
 };
 
-export const enHome: typeof zhHome = {
+export type HomeMessages = typeof zhHome;
+
+export const enHome: HomeMessages = {
   nav: 'Home navigation',
   features: 'Features',
   scenarios: 'Use cases',

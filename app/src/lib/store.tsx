@@ -9,6 +9,7 @@ import {
   loadPrefs,
   parsePrefs,
   paint,
+  pickLocale,
   savePrefs,
   scheme,
   resolved,
@@ -28,10 +29,17 @@ import {
   type ReactNode,
 } from 'react';
 import { Icon } from '../components/ui/Icon';
-import { messages, type Locale } from './i18n';
+import {
+  ensureLocaleLoaded,
+  getLocaleRevision,
+  messages,
+  onLocaleLoaded,
+  type Locale,
+} from './i18n';
 import { storageDriverLabel } from './connectors';
 import {
   api,
+  apiUrl,
   query,
   type ShareListPage,
   type TrashListPage,
@@ -55,6 +63,7 @@ import type {
   OverlayKey,
   SessionRecord,
   Share,
+  SiteBranding,
   StoragePolicy,
   Transfer,
   TrashItem,
@@ -65,6 +74,7 @@ export interface AppState extends Appearance {
   brand: string;
   siteSubtitle: string;
   siteAnnouncement: string;
+  branding?: SiteBranding;
   adminPath: string;
   // Real backend auth & bootstrap state
   authReady: boolean;
@@ -130,7 +140,15 @@ export interface AppState extends Appearance {
   shareFilter: 'all' | 'private' | 'public';
   taskFilter: JobFilter;
   profileTab: 'overview' | 'security' | 'tokens' | 'dav' | 'events';
-  settingsTab: 'files' | 'sharing' | 'account' | 'notifications' | 'policies' | 'appearance';
+  settingsTab:
+    | 'account'
+    | 'security'
+    | 'files'
+    | 'sharing'
+    | 'policies'
+    | 'notifications'
+    | 'appearance'
+    | 'events';
   authMode: 'login' | 'register';
 
   transfers: Transfer[];
@@ -138,6 +156,7 @@ export interface AppState extends Appearance {
   transferForceVisible: boolean;
 
   theme: 'light' | 'dark';
+  localeVersion: number;
   animateEntrance: boolean;
   defaultPolicy: string;
   defaultPolicyId: string;
@@ -196,7 +215,7 @@ function parseInitialLocation(): {
   if (path === '/admin' || path.startsWith('/admin/')) {
     return { overlay: null, nav: 'admin', guestShareToken: null };
   }
-  if (path === '/profile') return { overlay: null, nav: 'profile', guestShareToken: null };
+  if (path === '/profile') return { overlay: null, nav: 'settings', guestShareToken: null };
   if (path === '/settings') return { overlay: null, nav: 'settings', guestShareToken: null };
   if (path === '/billing') return { overlay: null, nav: 'billing', guestShareToken: null };
   return { overlay: 'home', nav: 'files', guestShareToken: null };
@@ -276,6 +295,7 @@ export function mapUserDTO(u: UserDTO): UserProfile {
     role: u.role,
     avatarText: u.avatar_text || u.name.slice(0, 2).toUpperCase() || 'MP',
     avatarBg: u.avatar_bg || '#0B57D0',
+    avatarUrl: u.avatar_url || undefined,
     twoFA: u.two_fa_enabled,
     joinedAt: formatShortTime(u.created_at),
     lastIp: u.last_ip || '',
@@ -444,13 +464,21 @@ const initialState: AppState = {
 
   profileTab:
     location.hash === '#dav' ? 'dav' : location.hash === '#security' ? 'security' : 'overview',
-  settingsTab: 'files',
+  settingsTab:
+    location.pathname === '/profile'
+      ? location.hash === '#security'
+        ? 'security'
+        : location.hash === '#dav'
+          ? 'files'
+          : 'account'
+      : 'account',
   authMode: location.pathname === '/register' ? 'register' : 'login',
 
   transfers: [],
 
   ...savedPrefs,
   theme: resolved(savedPrefs.themeMode),
+  localeVersion: getLocaleRevision(),
   animateEntrance: true,
   defaultPolicy: '',
   defaultPolicyId: '',
@@ -480,14 +508,40 @@ interface ToastRecord {
   action?: { label: string; run: () => void; owner?: string };
 }
 
-const workspaceText = {
+const workspaceText: Partial<
+  Record<
+    Locale,
+    {
+      oauth: Record<string, string>;
+      bootstrapError: string;
+      authFailed: string;
+      linked: string;
+      signedOut: string;
+    }
+  >
+> & {
+  'zh-CN': {
+    oauth: Record<string, string>;
+    bootstrapError: string;
+    authFailed: string;
+    linked: string;
+    signedOut: string;
+  };
+  'en-US': {
+    oauth: Record<string, string>;
+    bootstrapError: string;
+    authFailed: string;
+    linked: string;
+    signedOut: string;
+  };
+} = {
   'zh-CN': {
     bootstrapError: '前台配置刷新失败，请重新加载',
     oauth: {
       access_denied: '已取消外部授权，原登录状态不受影响',
-      account_exists_bind_required: '该邮箱已存在本地账号，请先登录原账号后在个人中心绑定',
+      account_exists_bind_required: '该邮箱已存在本地账号，请先登录原账号后在个人设置中绑定',
       identity_in_use: '该外部身份已绑定到其他账号',
-      qq_bind_required: '请先登录已有账号，在个人中心绑定 QQ',
+      qq_bind_required: '请先登录已有账号，在个人设置中绑定 QQ',
       registration_domain_denied: '该邮箱域名未开放注册',
       email_required: '请先在身份服务中验证邮箱',
       oidc_validation_failed: '外部身份验证失败，请重新登录',
@@ -496,14 +550,29 @@ const workspaceText = {
     linked: '外部登录方式已绑定',
     signedOut: '已退出登录',
   },
+  'zh-TW': {
+    bootstrapError: '前景設定重新整理失敗，請重新載入',
+    oauth: {
+      access_denied: '已取消外部授權，原登入狀態不受影響',
+      account_exists_bind_required: '此信箱已存在本機帳號，請先登入原帳號後在個人設定中綁定',
+      identity_in_use: '此外部身分已綁定至其他帳號',
+      qq_bind_required: '請先登入既有帳號，並在個人設定中綁定 QQ',
+      registration_domain_denied: '此信箱網域未開放註冊',
+      email_required: '請先在身分服務中驗證信箱',
+      oidc_validation_failed: '外部身分驗證失敗，請重新登入',
+    },
+    authFailed: '外部授權未完成',
+    linked: '已綁定外部登入方式',
+    signedOut: '已登出',
+  },
   'en-US': {
     bootstrapError: 'Could not load site settings. Reload the page.',
     oauth: {
       access_denied: 'Authorization canceled. Your current session is unchanged.',
       account_exists_bind_required:
-        'Sign in with your existing account and link this provider in Profile.',
+        'Sign in with your existing account and link this provider in Personal settings.',
       identity_in_use: 'This identity is linked to another account.',
-      qq_bind_required: 'Sign in with your existing account, then link QQ in Profile.',
+      qq_bind_required: 'Sign in with your existing account, then link QQ in Personal settings.',
       registration_domain_denied: 'Registration is unavailable for this email domain.',
       email_required: 'Verify your email with your identity provider first.',
       oidc_validation_failed: 'Identity verification failed. Sign in again.',
@@ -512,30 +581,182 @@ const workspaceText = {
     linked: 'Sign-in method linked',
     signedOut: 'Signed out',
   },
-} satisfies Record<
-  Locale,
-  {
-    oauth: Record<string, string>;
-    bootstrapError: string;
-    authFailed: string;
-    linked: string;
-    signedOut: string;
-  }
->;
+  'ja-JP': {
+    bootstrapError: 'サイト設定を読み込めませんでした。再読み込みしてください。',
+    oauth: {
+      access_denied: '外部認証はキャンセルされました。現在のセッションは維持されます。',
+      account_exists_bind_required:
+        '既存のアカウントでログインし、個人設定から外部プロバイダーを連携してください。',
+      identity_in_use: 'この外部アカウントは既に別のアカウントに連携されています。',
+      qq_bind_required: '既存のアカウントでログインしてから個人設定で QQ を連携してください。',
+      registration_domain_denied: 'このメールドメインでは登録できません。',
+      email_required: '先に認証プロバイダー側でメールアドレスを確認してください。',
+      oidc_validation_failed: '外部認証の検証に失敗しました。再度ログインしてください。',
+    },
+    authFailed: '外部認証に失敗しました',
+    linked: '外部ログインを連携しました',
+    signedOut: 'ログアウトしました',
+  },
+  'fr-FR': {
+    bootstrapError: 'Impossible de charger les paramètres du site. Veuillez actualiser.',
+    oauth: {
+      access_denied: 'Autorisation annulée. Votre session actuelle reste inchangée.',
+      account_exists_bind_required:
+        'Connectez-vous à votre compte existant puis associez ce fournisseur dans Paramètres personnels.',
+      identity_in_use: 'Cette identité est déjà associée à un autre compte.',
+      qq_bind_required:
+        'Connectez-vous à votre compte existant puis associez QQ dans Paramètres personnels.',
+      registration_domain_denied: "L'inscription n'est pas autorisée pour ce domaine.",
+      email_required: "Vérifiez d'abord votre adresse e-mail auprès du fournisseur.",
+      oidc_validation_failed: "Échec de la vérification d'identité. Reconnectez-vous.",
+    },
+    authFailed: "Échec de l'autorisation",
+    linked: 'Méthode de connexion associée',
+    signedOut: 'Déconnecté',
+  },
+  'de-DE': {
+    bootstrapError: 'Seiteneinstellungen konnten nicht geladen werden. Bitte neu laden.',
+    oauth: {
+      access_denied: 'Autorisierung abgebrochen. Ihre Sitzung bleibt unverändert.',
+      account_exists_bind_required:
+        'Melden Sie sich mit Ihrem bestehenden Konto an und verknüpfen Sie den Anbieter in den persönlichen Einstellungen.',
+      identity_in_use: 'Diese Identität ist bereits mit einem anderen Konto verknüpft.',
+      qq_bind_required:
+        'Melden Sie sich an und verknüpfen Sie QQ in den persönlichen Einstellungen.',
+      registration_domain_denied: 'Registrierung für diese E-Mail-Domain nicht verfügbar.',
+      email_required: 'Bestätigen Sie zuerst Ihre E-Mail-Adresse beim Identitätsanbieter.',
+      oidc_validation_failed: 'Identitätsprüfung fehlgeschlagen. Bitte erneut anmelden.',
+    },
+    authFailed: 'Autorisierung fehlgeschlagen',
+    linked: 'Anmeldemethode verknüpft',
+    signedOut: 'Abgemeldet',
+  },
+  'ko-KR': {
+    bootstrapError: '사이트 설정을 불러올 수 없습니다. 페이지를 새로고침하세요.',
+    oauth: {
+      access_denied: '외부 인증이 취소되었습니다. 현재 세션은 유지됩니다.',
+      account_exists_bind_required: '기존 계정으로 로그인한 뒤 개인 설정에서 연결하세요.',
+      identity_in_use: '이 외부 계정은 이미 다른 계정에 연결되어 있습니다.',
+      qq_bind_required: '기존 계정으로 로그인한 뒤 개인 설정에서 QQ를 연결하세요.',
+      registration_domain_denied: '이 이메일 도메인은 가입할 수 없습니다.',
+      email_required: '먼저 인증 공급자에서 이메일을 인증하세요.',
+      oidc_validation_failed: '외부 인증에 실패했습니다. 다시 로그인하세요.',
+    },
+    authFailed: '외부 인증 실패',
+    linked: '로그인 방식이 연결되었습니다',
+    signedOut: '로그아웃되었습니다',
+  },
+  'es-ES': {
+    bootstrapError: 'No se pudo cargar la configuración del sitio. Recarga la página.',
+    oauth: {
+      access_denied: 'Autorización cancelada. Tu sesión actual no cambió.',
+      account_exists_bind_required:
+        'Inicia sesión en tu cuenta existente y vincula este proveedor en Ajustes personales.',
+      identity_in_use: 'Esta identidad ya está vinculada a otra cuenta.',
+      qq_bind_required: 'Inicia sesión en tu cuenta existente y vincula QQ en Ajustes personales.',
+      registration_domain_denied: 'El registro no está disponible para este dominio.',
+      email_required: 'Verifica primero tu correo con el proveedor de identidad.',
+      oidc_validation_failed: 'Error de verificación de identidad. Inicia sesión de nuevo.',
+    },
+    authFailed: 'Error de autorización',
+    linked: 'Método de inicio de sesión vinculado',
+    signedOut: 'Sesión cerrada',
+  },
+};
 
-const fileActions = new Map([
-  ['打开目录', 'Open folder'],
-  ['在线预览', 'Preview'],
-  ['获取直链', 'Get direct link'],
-  ['下载', 'Download'],
-  ['创建分享', 'Share'],
-  ['创建副本', 'Make a copy'],
-  ['管理分类', 'Manage categories'],
-  ['移动到...', 'Move to…'],
-  ['重命名', 'Rename'],
-  ['查看详情', 'View details'],
-  ['移至回收站', 'Move to trash'],
-]);
+const fileActionsByLocale: Partial<Record<Locale, Record<string, string>>> = {
+  'zh-TW': {
+    打开目录: '開啟資料夾',
+    在线预览: '線上預覽',
+    获取直链: '取得直連',
+    下载: '下載',
+    创建分享: '建立分享',
+    创建副本: '建立複本',
+    管理分类: '管理分類',
+    '移动到...': '移動到…',
+    重命名: '重新命名',
+    查看详情: '檢視詳情',
+    移至回收站: '移至資源回收筒',
+  },
+  'en-US': {
+    打开目录: 'Open folder',
+    在线预览: 'Preview',
+    获取直链: 'Get direct link',
+    下载: 'Download',
+    创建分享: 'Share',
+    创建副本: 'Make a copy',
+    管理分类: 'Manage categories',
+    '移动到...': 'Move to…',
+    重命名: 'Rename',
+    查看详情: 'View details',
+    移至回收站: 'Move to trash',
+  },
+  'ja-JP': {
+    打开目录: 'フォルダを開く',
+    在线预览: 'プレビュー',
+    获取直链: 'ダイレクトリンクを取得',
+    下载: 'ダウンロード',
+    创建分享: '共有を作成',
+    创建副本: 'コピーを作成',
+    管理分类: 'カテゴリを管理',
+    '移动到...': '移動…',
+    重命名: '名前を変更',
+    查看详情: '詳細を表示',
+    移至回收站: 'ゴミ箱へ移動',
+  },
+  'fr-FR': {
+    打开目录: 'Ouvrir le dossier',
+    在线预览: 'Aperçu',
+    获取直链: 'Lien direct',
+    下载: 'Télécharger',
+    创建分享: 'Partager',
+    创建副本: 'Créer une copie',
+    管理分类: 'Gérer les catégories',
+    '移动到...': 'Déplacer vers…',
+    重命名: 'Renommer',
+    查看详情: 'Afficher les détails',
+    移至回收站: 'Mettre à la corbeille',
+  },
+  'de-DE': {
+    打开目录: 'Ordner öffnen',
+    在线预览: 'Vorschau',
+    获取直链: 'Direktlink abrufen',
+    下载: 'Herunterladen',
+    创建分享: 'Teilen',
+    创建副本: 'Kopie erstellen',
+    管理分类: 'Kategorien verwalten',
+    '移动到...': 'Verschieben nach…',
+    重命名: 'Umbenennen',
+    查看详情: 'Details anzeigen',
+    移至回收站: 'In den Papierkorb',
+  },
+  'ko-KR': {
+    打开目录: '폴더 열기',
+    在线预览: '미리보기',
+    获取直链: '직접 링크 가져오기',
+    下载: '다운로드',
+    创建分享: '공유 만들기',
+    创建副本: '사본 만들기',
+    管理分类: '카테고리 관리',
+    '移动到...': '이동…',
+    重命名: '이름 바꾸기',
+    查看详情: '세부 정보 보기',
+    移至回收站: '휴지통으로 이동',
+  },
+  'es-ES': {
+    打开目录: 'Abrir carpeta',
+    在线预览: 'Vista previa',
+    获取直链: 'Obtener enlace directo',
+    下载: 'Descargar',
+    创建分享: 'Compartir',
+    创建副本: 'Crear una copia',
+    管理分类: 'Gestionar categorías',
+    '移动到...': 'Mover a…',
+    重命名: 'Renombrar',
+    查看详情: 'Ver detalles',
+    移至回收站: 'Mover a la papelera',
+  },
+};
 
 interface AppContextValue {
   jobFeed: ReturnType<typeof useJobFeed>;
@@ -635,6 +856,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
   }, [applyAppearance]);
 
+  useEffect(() => {
+    let active = true;
+    const syncLoaded = () => {
+      const rev = getLocaleRevision();
+      if (!active) return;
+      setState((prev) => (prev.localeVersion === rev ? prev : { ...prev, localeVersion: rev }));
+    };
+    const off = onLocaleLoaded(syncLoaded);
+    syncLoaded();
+    void ensureLocaleLoaded(state.locale);
+    return () => {
+      active = false;
+      off();
+    };
+  }, [state.locale]);
+
   const syncPrefs = useCallback(
     (u: UserDTO, version: number) => {
       if (version !== revision.current || !u.preferences || !Object.keys(u.preferences).length)
@@ -651,12 +888,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
       revision.current++;
       applyAppearance({ ...appearance.current, [key]: value });
       if (!state.authenticated) return;
-      const field = key === 'themeMode' ? 'theme' : key === 'railMode' ? 'rail_mode' : key;
+      const field =
+        key === 'themeMode'
+          ? 'theme'
+          : key === 'railMode'
+            ? 'rail_mode'
+            : key === 'desktopNotifications'
+              ? 'desktop_notifications'
+              : key;
       pendingSave.current = pendingSave.current
         .then(async () => {
           await api.auth.updateProfile({ preferences: { [field]: value } });
         })
-        .catch(() => toast(messages[appearance.current.locale].errors.sync, 'error'));
+        .catch(() =>
+          toast((messages[appearance.current.locale] ?? messages['en-US']).errors.sync, 'error'),
+        );
     },
     [state.authenticated, applyAppearance, toast],
   );
@@ -674,6 +920,48 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     policiesRef.current = state.policies;
   }, [state.policies]);
+
+  // Apply site branding (title, SEO meta tags, favicon & app icons) dynamically.
+  useEffect(() => {
+    const branding = state.branding;
+    const seoTitle = branding?.site_seo_title?.trim();
+    const title =
+      seoTitle ||
+      (state.siteSubtitle ? `${state.brand} - ${state.siteSubtitle}` : state.brand || 'MeowPan');
+    if (title) document.title = title;
+
+    const setMeta = (name: string, content?: string) => {
+      const value = content?.trim();
+      let el = document.querySelector<HTMLMetaElement>(`meta[name="${name}"]`);
+      if (!value) {
+        if (el && el.dataset.mpDynamic === '1') el.remove();
+        return;
+      }
+      if (!el) {
+        el = document.createElement('meta');
+        el.name = name;
+        el.dataset.mpDynamic = '1';
+        document.head.appendChild(el);
+      }
+      el.content = value;
+    };
+    setMeta('description', branding?.site_seo_description || state.siteSubtitle);
+    setMeta('keywords', branding?.site_seo_keywords);
+
+    const setLink = (rel: string, href?: string) => {
+      const value = href?.trim();
+      if (!value) return;
+      let el = document.querySelector<HTMLLinkElement>(`link[rel="${rel}"]`);
+      if (!el) {
+        el = document.createElement('link');
+        el.rel = rel;
+        document.head.appendChild(el);
+      }
+      el.href = apiUrl(value);
+    };
+    if (branding?.site_favicon) setLink('icon', branding.site_favicon);
+    if (branding?.site_icon_192) setLink('apple-touch-icon', branding.site_icon_192);
+  }, [state.brand, state.siteSubtitle, state.branding]);
 
   // R7: Esc closes ONLY topmost layer (menu -> modal -> popover -> overlay) and restores focus
   useEffect(() => {
@@ -809,6 +1097,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
           : location.hash === '#security'
             ? 'security'
             : prev.profileTab,
+      settingsTab:
+        path === '/profile'
+          ? location.hash === '#security'
+            ? 'security'
+            : location.hash === '#dav'
+              ? 'files'
+              : 'account'
+          : prev.settingsTab,
       activePopover: null,
       authMode: path === '/register' || prev.needsSetup ? 'register' : 'login',
       overlay:
@@ -1037,6 +1333,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           brand: boot.brand,
           siteSubtitle: boot.site_subtitle,
           siteAnnouncement: boot.site_announcement,
+          branding: boot.branding,
           ...(boot.user && prev.user.id !== boot.user.id
             ? { ...accountFiles, ...workspaceDefaultsFor(boot.user.preferences) }
             : {}),
@@ -1056,7 +1353,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         };
       });
     } catch {
-      toast(workspaceText[appearance.current.locale].bootstrapError, 'error');
+      toast(pickLocale(appearance.current.locale, workspaceText).bootstrapError, 'error');
     }
   }, [applyUserQuota, toast]);
 
@@ -1066,7 +1363,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const params = new URLSearchParams(window.location.search);
     const oauthErr = params.get('oauth_error');
     const oauthOk = params.get('oauth');
-    const copy = workspaceText[appearance.current.locale];
+    const copy = pickLocale(appearance.current.locale, workspaceText);
     if (oauthErr) {
       const reason = Object.hasOwn(copy.oauth, oauthErr)
         ? copy.oauth[oauthErr as keyof typeof copy.oauth]
@@ -1112,6 +1409,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
             brand: boot.brand,
             siteSubtitle: boot.site_subtitle,
             siteAnnouncement: boot.site_announcement,
+            branding: boot.branding,
             features: boot.features,
             oauthProviders: boot.oauth_providers ?? [],
             policies: mappedPolicies,
@@ -1138,6 +1436,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
             brand: boot.brand,
             siteSubtitle: boot.site_subtitle,
             siteAnnouncement: boot.site_announcement,
+            branding: boot.branding,
             features: boot.features,
             oauthProviders: boot.oauth_providers ?? [],
             policies: mappedPolicies,
@@ -1200,7 +1499,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       activePopover: null,
     }));
     navigatePath('/login');
-    toast(workspaceText[appearance.current.locale].signedOut);
+    toast(pickLocale(appearance.current.locale, workspaceText).signedOut);
   }, [navigatePath, toast]);
 
   const openMenu = useCallback(
@@ -1242,9 +1541,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [navigatePath]);
   const goNav = useCallback(
     (key: NavKey) => {
+      const normalized = key === 'profile' ? 'settings' : key;
       setState((prev) => ({
         ...prev,
-        nav: key,
+        nav: normalized,
+        ...(key === 'profile' ? { settingsTab: 'account' as const } : {}),
         appealReportId: undefined,
         category: null,
         transferForceVisible:
@@ -1259,8 +1560,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }));
       document.getElementById('content-scroll')?.scrollTo(0, 0);
       if (key === 'admin') goAdmin('/admin');
-      else if (key === 'profile' || key === 'billing' || key === 'settings')
-        navigatePath('/' + key);
+      else if (key === 'profile' || key === 'settings') navigatePath('/settings');
+      else if (key === 'billing') navigatePath('/billing');
       else navigatePath('/');
     },
     [navigatePath, goAdmin, jobFeed],
@@ -1386,9 +1687,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
             >
               <Icon name={item.icon} className="h-4 w-4" />
               <span>
-                {state.locale === 'en-US'
-                  ? (fileActions.get(item.label) ?? item.label)
-                  : item.label}
+                {state.locale === 'zh-CN'
+                  ? item.label
+                  : ((fileActionsByLocale[state.locale] ?? fileActionsByLocale['en-US'])?.[
+                      item.label
+                    ] ?? item.label)}
               </span>
             </button>
           </div>

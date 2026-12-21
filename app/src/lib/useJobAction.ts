@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef } from 'react';
 import { api, ApiError, requestData, type JobDTO } from './api';
 import { formatError } from './i18n/errors';
 import { useApp } from './store';
+import { isNonChineseLocale } from './appearance';
 
 export type JobAction = 'pause' | 'retry' | 'cancel' | 'locate';
 
@@ -24,7 +25,7 @@ export function useJobAction(refresh?: () => void) {
 
   return useCallback(
     async (job: JobDTO, action: JobAction) => {
-      const en = locale === 'en-US';
+      const en = isNonChineseLocale(locale);
       try {
         if (action === 'locate') {
           const id = job.result?.node_id ?? (await jobFeed.publishedNode(job));

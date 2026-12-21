@@ -402,7 +402,13 @@
   opacity: 0;
   pointer-events: none;
 }
-.group:is(:hover, :focus-within) .mp-check-wrap {
+.group:is(:hover, :focus-visible) .mp-check-wrap,
+.mp-check-wrap:has(:focus-visible) {
+  opacity: 1;
+  pointer-events: auto;
+}
+.group:focus-visible .mp-select-item,
+.mp-select-item:focus-visible {
   opacity: 1;
   pointer-events: auto;
 }
@@ -413,15 +419,26 @@
 [data-file-id]:is(:hover, :focus-within, .selected) [data-action='more'] {
   opacity: 1;
 }
+.mp-page-spinner {
+  flex: 1 1 auto;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  min-height: min(60dvh, 420px);
+}
+#content-scroll:has(#main-content .mp-page-spinner),
 #content-scroll:has(#main-content > div > .mp-spinner:only-child) {
   padding-bottom: 0;
   display: flex;
   flex-direction: column;
 }
 #main-content:has(> div > .mp-spinner:only-child),
-#main-content > div:has(> .mp-spinner:only-child) {
+#main-content > div:has(> .mp-spinner:only-child),
+#main-content:has(.mp-page-spinner),
+#main-content > div:has(.mp-page-spinner) {
   flex: 1;
-  display: grid;
+  display: flex;
+  flex-direction: column;
 }
 #file-pager .mp-pagination {
   padding-block: 9px;
@@ -456,20 +473,79 @@
 [data-file-id] .mp-select-item {
   flex: none;
 }
-@media (hover: none) {
-  .group .mp-check-wrap,
-  .group .mp-select-item,
+@media (hover: none) and (pointer: coarse) {
   [data-file-id] [data-action='more'] {
     opacity: 1;
     pointer-events: auto;
-  }
-  [data-file-id] [data-action='more'] {
     height: 36px;
     width: 36px;
   }
   .group .mp-select-item {
     height: 24px;
     width: 24px;
+  }
+}
+
+/* Smooth 250ms ease-out native <dialog> entrance/exit & backdrop */
+@keyframes mpDialogPopIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+@keyframes mpBackdropIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+dialog.mp-dialog-anim {
+  opacity: 0;
+  transform: translateY(8px) scale(0.98);
+  transition:
+    opacity 250ms ease-out,
+    transform 250ms ease-out,
+    overlay 250ms ease-out allow-discrete,
+    display 250ms ease-out allow-discrete;
+}
+dialog.mp-dialog-anim[open] {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  animation: mpDialogPopIn 250ms ease-out;
+}
+dialog.mp-dialog-anim::backdrop {
+  background: rgb(0 0 0 / 0%);
+  transition:
+    background-color 250ms ease-out,
+    overlay 250ms ease-out allow-discrete,
+    display 250ms ease-out allow-discrete;
+}
+dialog.mp-dialog-anim[open]::backdrop {
+  background: rgb(0 0 0 / 42%);
+  animation: mpBackdropIn 250ms ease-out;
+}
+@starting-style {
+  dialog.mp-dialog-anim[open] {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+  dialog.mp-dialog-anim[open]::backdrop {
+    background: rgb(0 0 0 / 0%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  dialog.mp-dialog-anim,
+  dialog.mp-dialog-anim[open],
+  dialog.mp-dialog-anim::backdrop,
+  dialog.mp-dialog-anim[open]::backdrop {
+    animation: none !important;
+    transition: none !important;
   }
 }
 @media (max-width: 510px) {

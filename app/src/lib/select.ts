@@ -1,5 +1,6 @@
 import type { AppState } from './store';
 import type { FileItem, NavKey } from './types';
+import { isNonChineseLocale, pickLocale } from './appearance';
 import { messages } from './i18n';
 import { displayBounds, emptyFileFilters, folderPath, isFileSearch } from './browse';
 
@@ -11,7 +12,7 @@ export const NAV_TITLES: Record<NavKey, string> = {
 export function getAdvancedFilters(state: AppState) {
   const { advType, advPolicy, advSize, advExtension } = state;
   const { from, to } = displayBounds(state);
-  const bar = messages[state.locale].topbar;
+  const bar = pickLocale(state.locale, messages).topbar;
   const filters: Array<{ key: string; label: string; clear: Partial<AppState> }> = [];
   if (advType !== 'all')
     filters.push({ key: 'type', label: bar.types[advType], clear: { advType: 'all' } });
@@ -137,13 +138,13 @@ export function getVisibleFiles(state: AppState): FileItem[] {
 }
 
 export function getBreadcrumbPath(state: AppState): Array<{ id: string; name: string }> {
-  const titles = state.locale === 'zh-CN' ? NAV_TITLES : messages[state.locale].nav;
+  const titles = state.locale === 'zh-CN' ? NAV_TITLES : pickLocale(state.locale, messages).nav;
   if (state.nav !== 'files') return [{ id: state.nav, name: titles[state.nav] }];
   const root = { id: 'root', name: titles.files };
   if (state.category) return [root, { id: state.category.id, name: state.category.name }];
   const scope = getFileScope(state);
   if (scope !== 'folder') {
-    const en = state.locale === 'en-US';
+    const en = isNonChineseLocale(state.locale);
     const name = state.search.trim()
       ? en
         ? 'Search results'
@@ -173,7 +174,7 @@ export function getBreadcrumbPath(state: AppState): Array<{ id: string; name: st
 }
 
 export function getCountLabel(state: AppState, collectionTotal?: number): string {
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   const count = (n: number, unit: string, noun: string) =>
     en ? `${n.toLocaleString(state.locale)} ${noun}${n === 1 ? '' : 's'}` : `共 ${n} ${unit}`;
   switch (state.nav) {
@@ -201,7 +202,7 @@ export function getCountLabel(state: AppState, collectionTotal?: number): string
       return collectionTotal === undefined ? '' : count(collectionTotal, '项', 'item');
     case 'settings':
       if (state.settingsTab !== 'policies') return '';
-      return messages[state.locale].availablePolicies(
+      return pickLocale(state.locale, messages).availablePolicies(
         state.policies.filter((p) => p.enabled !== false).length,
       );
     case 'admin':
@@ -214,9 +215,9 @@ export function getCountLabel(state: AppState, collectionTotal?: number): string
 
 export function selectionClass(selected: boolean, count: number) {
   return (
-    'md-checkbox mp-select-item transition-opacity duration-150 ease-out ' +
+    'md-checkbox mp-select-item transition-opacity duration-[250ms] ease-out ' +
     (selected || count > 0
       ? 'opacity-100 pointer-events-auto'
-      : 'opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto')
+      : 'opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto')
   );
 }

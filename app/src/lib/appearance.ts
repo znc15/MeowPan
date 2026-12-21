@@ -1,13 +1,72 @@
 import { animateLocale, prefersReducedMotion } from './motion';
 import './appearance.css';
 
+export type SupportedLocale =
+  'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'fr-FR' | 'de-DE' | 'ko-KR' | 'es-ES';
+
+export interface LocaleOption {
+  code: SupportedLocale;
+  nativeLabel: string;
+  shortLabel: string;
+  htmlLang: string;
+}
+
+export const SUPPORTED_LOCALES: readonly LocaleOption[] = [
+  { code: 'zh-CN', nativeLabel: '简体中文', shortLabel: '简中', htmlLang: 'zh-CN' },
+  { code: 'zh-TW', nativeLabel: '繁體中文', shortLabel: '繁中', htmlLang: 'zh-TW' },
+  { code: 'en-US', nativeLabel: 'English', shortLabel: 'EN', htmlLang: 'en' },
+  { code: 'ja-JP', nativeLabel: '日本語', shortLabel: '日本語', htmlLang: 'ja' },
+  { code: 'fr-FR', nativeLabel: 'Français', shortLabel: 'FR', htmlLang: 'fr' },
+  { code: 'de-DE', nativeLabel: 'Deutsch', shortLabel: 'DE', htmlLang: 'de' },
+  { code: 'ko-KR', nativeLabel: '한국어', shortLabel: '한국어', htmlLang: 'ko' },
+  { code: 'es-ES', nativeLabel: 'Español', shortLabel: 'ES', htmlLang: 'es' },
+] as const;
+
+const LOCALE_SET = new Set<string>(SUPPORTED_LOCALES.map((item) => item.code));
+
+export function isSupportedLocale(value: unknown): value is SupportedLocale {
+  return typeof value === 'string' && LOCALE_SET.has(value);
+}
+
+export function isNonChineseLocale(locale: SupportedLocale): boolean {
+  return locale !== 'zh-CN' && locale !== 'zh-TW';
+}
+
+export function pickLocale<T>(
+  locale: SupportedLocale,
+  table: Partial<Record<SupportedLocale, T>> & { 'zh-CN': T; 'en-US': T },
+): T {
+  return table[locale] ?? (locale === 'zh-TW' ? table['zh-CN'] : table['en-US']);
+}
+
+export function normalizeLocale(
+  value: unknown,
+  fallback: SupportedLocale = 'zh-CN',
+): SupportedLocale {
+  if (isSupportedLocale(value)) return value;
+  if (typeof value !== 'string') return fallback;
+  const lower = value.trim().toLowerCase();
+  if (!lower) return fallback;
+  if (lower.startsWith('zh-tw') || lower.startsWith('zh-hk') || lower.startsWith('zh-hant'))
+    return 'zh-TW';
+  if (lower.startsWith('zh')) return 'zh-CN';
+  if (lower.startsWith('ja')) return 'ja-JP';
+  if (lower.startsWith('fr')) return 'fr-FR';
+  if (lower.startsWith('de')) return 'de-DE';
+  if (lower.startsWith('ko')) return 'ko-KR';
+  if (lower.startsWith('es')) return 'es-ES';
+  if (lower.startsWith('en')) return 'en-US';
+  return fallback;
+}
+
 export interface Appearance {
   themeMode: 'light' | 'dark' | 'system';
   seed: 'blue' | 'sage' | 'terracotta' | 'violet' | 'amber' | 'rose';
   shape: 'crisp' | 'standard' | 'expressive';
   density: 'comfortable' | 'compact';
-  locale: 'zh-CN' | 'en-US';
+  locale: SupportedLocale;
   railMode: boolean;
+  desktopNotifications: boolean;
 }
 const defaults: Appearance = {
   themeMode: 'system',
@@ -16,6 +75,7 @@ const defaults: Appearance = {
   density: 'comfortable',
   railMode: false,
   locale: 'zh-CN',
+  desktopNotifications: false,
 };
 export const prefKey = 'meowpan_prefs_v1';
 export const legacyKey = 'meowpan_ui_prefs_v1';
@@ -27,6 +87,7 @@ export function resolved(mode: Appearance['themeMode']) {
 export function parsePrefs(raw: Record<string, unknown> = {}, base = defaults): Appearance {
   const theme = raw.themeMode ?? raw.theme;
   const rail = raw.rail_mode ?? raw.railMode;
+  const desktopNotif = raw.desktop_notifications ?? raw.desktopNotifications;
   return {
     themeMode: theme === 'light' || theme === 'dark' || theme === 'system' ? theme : base.themeMode,
     seed:
@@ -41,7 +102,9 @@ export function parsePrefs(raw: Record<string, unknown> = {}, base = defaults): 
     density:
       raw.density === 'compact' || raw.density === 'comfortable' ? raw.density : base.density,
     railMode: typeof rail === 'boolean' ? rail : base.railMode,
-    locale: raw.locale === 'en-US' || raw.locale === 'zh-CN' ? raw.locale : base.locale,
+    locale: normalizeLocale(raw.locale, base.locale),
+    desktopNotifications:
+      typeof desktopNotif === 'boolean' ? desktopNotif : base.desktopNotifications,
   };
 }
 

@@ -71,39 +71,47 @@ const defaultPackNames: Record<string, { zh: string; en: string }> = {
   'pack-2t': { zh: '2TB 扩容包', en: '2 TB storage pack' },
 };
 
+/** Channel and status tables only exist in Chinese and English; other locales read English. */
+function chineseLocale(locale: Locale) {
+  return locale === 'zh-CN' || locale === 'zh-TW';
+}
+
 export function paymentChannelLabel(locale: Locale, method?: string | null) {
-  if (!method) return locale === 'en-US' ? 'Not selected' : '未选择渠道';
-  const map = locale === 'en-US' ? enChannels : zhChannels;
-  return map[method] ?? (locale === 'en-US' ? 'Other payment method' : '其他支付方式');
+  const cn = chineseLocale(locale);
+  if (!method) return cn ? '未选择渠道' : 'Not selected';
+  const map = cn ? zhChannels : enChannels;
+  return map[method] ?? (cn ? '其他支付方式' : 'Other payment method');
 }
 
 export function orderStatusLabel(locale: Locale, status?: string | null) {
-  const map = locale === 'en-US' ? enStatuses : zhStatuses;
-  return (status && map[status]) ?? (locale === 'en-US' ? 'Unknown status' : '未知状态');
+  const cn = chineseLocale(locale);
+  const map = cn ? zhStatuses : enStatuses;
+  return (status && map[status]) ?? (cn ? '未知状态' : 'Unknown status');
 }
 
 export function cycleLabel(locale: Locale, cycle?: string | null) {
-  const map = locale === 'en-US' ? enCycles : zhCycles;
-  return (cycle && map[cycle]) ?? (locale === 'en-US' ? 'Unknown billing cycle' : '未知周期');
+  const cn = chineseLocale(locale);
+  const map = cn ? zhCycles : enCycles;
+  return (cycle && map[cycle]) ?? (cn ? '未知周期' : 'Unknown billing cycle');
 }
 
 export function pointsReasonLabel(locale: Locale, reason?: string | null) {
-  const map = locale === 'en-US' ? enReasons : zhReasons;
-  return (reason && map[reason]) ?? (locale === 'en-US' ? 'Points adjustment' : '积分调整');
+  const cn = chineseLocale(locale);
+  const map = cn ? zhReasons : enReasons;
+  return (reason && map[reason]) ?? (cn ? '积分调整' : 'Points adjustment');
 }
 
 export function pointsLabel(locale: Locale, count: number | string) {
-  if (locale === 'en-US') {
-    return `${count} ${Number(count) === 1 ? 'point' : 'points'}`;
-  }
+  if (!chineseLocale(locale)) return `${count} ${Number(count) === 1 ? 'point' : 'points'}`;
   return `${count} 积分`;
 }
 
 export function planName(locale: Locale, planId?: string | null, name?: string | null) {
+  const cn = chineseLocale(locale);
   const known = planId ? defaultPlanNames[planId] : undefined;
-  if (known && (!name || name === known.zh)) return locale === 'en-US' ? known.en : known.zh;
+  if (known && (!name || name === known.zh)) return cn ? known.zh : known.en;
   if (name) return name;
-  return locale === 'en-US' ? 'Current plan' : '当前会员';
+  return cn ? '当前会员' : 'Current plan';
 }
 
 type ProductRef = {
@@ -113,6 +121,7 @@ type ProductRef = {
 };
 
 export function productName(locale: Locale, product: ProductRef) {
+  const cn = chineseLocale(locale);
   const type = product.type ?? '';
   const id = product.product_id ?? '';
   const name = product.product_name ?? '';
@@ -123,14 +132,14 @@ export function productName(locale: Locale, product: ProductRef) {
   if (type === 'plan') return planName(locale, id, name);
   if (type === 'pack') {
     const known = defaultPackNames[id];
-    if (known && (!name || name === known.zh)) return locale === 'en-US' ? known.en : known.zh;
-    return name || (locale === 'en-US' ? 'Storage pack' : '容量扩容包');
+    if (known && (!name || name === known.zh)) return cn ? known.zh : known.en;
+    return name || (cn ? '容量扩容包' : 'Storage pack');
   }
   if (type === 'share') {
-    if (locale === 'en-US' && (!name || name === '分享访问权限')) return 'Share access';
-    return name || (locale === 'en-US' ? 'Paid share' : '付费分享');
+    if (!cn && (!name || name === '分享访问权限')) return 'Share access';
+    return name || (cn ? '付费分享' : 'Paid share');
   }
-  return name || (locale === 'en-US' ? 'Order' : '订单');
+  return name || (cn ? '订单' : 'Order');
 }
 
 const zh = {
@@ -212,7 +221,9 @@ const zh = {
   openPaymentPage: '打开支付页面',
 };
 
-const en: typeof zh = {
+export type BillingCopy = typeof zh;
+
+const en: BillingCopy = {
   spaceUsedAria: 'Storage used',
   used: (amount) => `Used ${amount}`,
   reserved: (amount) => `Reserved ${amount}`,
@@ -291,7 +302,20 @@ const en: typeof zh = {
   openPaymentPage: 'Open payment page',
 };
 
-export const billingMessages: Record<Locale, typeof zh> = { 'zh-CN': zh, 'en-US': en };
+export const billingMessages: Record<Locale, BillingCopy> = {
+  'zh-CN': zh,
+  'en-US': en,
+  'zh-TW': zh,
+  'ja-JP': en,
+  'fr-FR': en,
+  'de-DE': en,
+  'ko-KR': en,
+  'es-ES': en,
+};
+
+export function setBillingMessages(locale: Locale, copy: BillingCopy) {
+  billingMessages[locale] = copy;
+}
 
 const englishErrors: Record<string, string> = {
   未获取订单: 'Could not retrieve the order.',
@@ -342,7 +366,7 @@ const englishErrors: Record<string, string> = {
 };
 
 export function billingErrorText(locale: Locale, message?: string) {
-  if (!message || locale !== 'en-US') return message;
+  if (!message || chineseLocale(locale)) return message;
   const direct = englishErrors[message];
   if (direct) return direct;
   for (const [source, target] of Object.entries(englishErrors)) {
@@ -358,7 +382,7 @@ type BillingFailure = {
 };
 
 export function localizedBillingError(locale: Locale, error: unknown) {
-  if (locale !== 'en-US' || !error || typeof error !== 'object') return undefined;
+  if (chineseLocale(locale) || !error || typeof error !== 'object') return undefined;
   const candidate = error as BillingFailure;
   if (candidate.code === 'PAYMENT_UNAVAILABLE')
     return 'Payment not confirmed. Check the order or try again.';

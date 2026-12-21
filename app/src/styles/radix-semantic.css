@@ -41,6 +41,16 @@
   --rx-blue-10: #0588f0;
   --rx-blue-11: #0d74ce;
   --rx-blue-12: #113264;
+
+  /* Radix Purple (Light) */
+  --rx-purple-2: #fbf7fe;
+  --rx-purple-3: #f7edfe;
+  --rx-purple-6: #dfbef8;
+  --rx-purple-8: #be93e4;
+  --rx-purple-9: #8e4ec6;
+  --rx-purple-10: #8347b9;
+  --rx-purple-11: #8145b5;
+  --rx-purple-12: #402060;
 }
 
 .dark {
@@ -83,6 +93,16 @@
   --rx-blue-10: #3b9eff;
   --rx-blue-11: #70b8ff;
   --rx-blue-12: #c2e6ff;
+
+  /* Radix Purple (Dark) */
+  --rx-purple-2: #1e1523;
+  --rx-purple-3: #2b1a3d;
+  --rx-purple-6: #523273;
+  --rx-purple-8: #8457aa;
+  --rx-purple-9: #8e4ec6;
+  --rx-purple-10: #9a5cd0;
+  --rx-purple-11: #d19dff;
+  --rx-purple-12: #ecd9fa;
 }
 
 /* Semantic status pills & banners backed by Radix UI Colors */
@@ -144,19 +164,17 @@
     background-color 250ms ease-out;
 }
 
-/* Restored prototype motion: overlay entrance, page stagger, toast and backdrop */
+/* Restrained single-pass overlay fade, toast and backdrop */
 @keyframes cvOverlayEnter {
   from {
     opacity: 0;
-    transform: translateY(8px) scale(0.992);
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
   }
 }
 .cv-overlay-enter {
-  animation: cvOverlayEnter 240ms ease-out backwards;
+  animation: cvOverlayEnter 250ms ease-out both;
 }
 
 /* Wrapper carries both classes so children stagger while the page view enters. */

@@ -1,4 +1,4 @@
-import type { FileType } from './types';
+import type { FileItem, FileType } from './types';
 
 export function formatBytes(bytes?: number): string {
   if (!bytes || bytes <= 0) return '—';
@@ -17,6 +17,28 @@ export interface FileMeta {
   bg: string;
   text: string;
   label: string;
+}
+
+const AUDIO_EXTENSIONS = new Set(['mp3', 'flac', 'wav', 'm4a', 'aac', 'ogg', 'opus']);
+
+export function isAudioFile(
+  item:
+    | Pick<FileItem, 'mediaKind' | 'mimeType' | 'name'>
+    | {
+        mediaKind?: 'video' | 'audio' | '' | null;
+        mimeType?: string | null;
+        name?: string | null;
+      },
+): boolean {
+  if (item.mediaKind === 'audio') return true;
+  if (item.mimeType && item.mimeType.toLowerCase().startsWith('audio/')) return true;
+  const name = item.name ?? '';
+  const dot = name.lastIndexOf('.');
+  if (dot > 0) {
+    const ext = name.slice(dot + 1).toLowerCase();
+    if (AUDIO_EXTENSIONS.has(ext)) return true;
+  }
+  return false;
 }
 
 const FILE_META: Record<string, FileMeta> = {
@@ -54,7 +76,13 @@ const FILE_META: Record<string, FileMeta> = {
     icon: 'film',
     bg: 'md-container-high',
     text: 'md-text-variant',
-    label: '影音媒体',
+    label: '视频',
+  },
+  audio: {
+    icon: 'music',
+    bg: 'bg-[var(--rx-purple-3)]',
+    text: 'text-[var(--rx-purple-11)]',
+    label: '音频',
   },
   archive: {
     icon: 'archive',
@@ -75,6 +103,18 @@ export function getFileMeta(type: FileType | string): FileMeta {
   );
 }
 
+export function getItemVisualMeta(item: {
+  type?: FileType | string;
+  mediaKind?: 'video' | 'audio' | '' | null;
+  mimeType?: string | null;
+  name?: string | null;
+}): FileMeta {
+  if (item.type !== 'folder' && isAudioFile(item)) {
+    return FILE_META.audio;
+  }
+  return getFileMeta(item.type ?? 'file');
+}
+
 export function guessFileType(filename: string): FileType {
   const ext = (filename.split('.').pop() || '').toLowerCase();
   if (['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg'].includes(ext)) return 'image';
@@ -82,7 +122,10 @@ export function guessFileType(filename: string): FileType {
   if (['doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt', 'md'].includes(ext)) return 'doc';
   if (['js', 'ts', 'json', 'yml', 'yaml', 'css', 'html', 'go', 'py', 'sh', 'log'].includes(ext))
     return 'code';
-  if (['mp4', 'mov', 'mkv', 'webm', 'mp3', 'flac'].includes(ext)) return 'video';
+  if (
+    ['mp4', 'mov', 'mkv', 'webm', 'mp3', 'flac', 'wav', 'm4a', 'aac', 'ogg', 'opus'].includes(ext)
+  )
+    return 'video';
   if (['zip', 'tar', 'gz', 'zst', '7z', 'rar', 'iso'].includes(ext)) return 'archive';
   return 'doc';
 }

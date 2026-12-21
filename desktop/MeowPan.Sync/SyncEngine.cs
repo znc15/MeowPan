@@ -2,9 +2,14 @@ using System.Text;
 
 namespace MeowPan.Sync;
 
+internal enum SyncNoticeKind { Summary, Conflict, Error }
+
+internal sealed record SyncNotice(SyncNoticeKind Kind, string Message);
+
 internal sealed class SyncEngine : IDisposable
 {
     private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
+    private static readonly TimeSpan ErrorNoticeInterval = TimeSpan.FromMinutes(5);
     private readonly Workspace workspace;
     private readonly Settings cfg;
     private readonly Index index;
@@ -15,6 +20,25 @@ internal sealed class SyncEngine : IDisposable
     private Dictionary<string, Node> cloud = new(Names);
     private Dictionary<string, Stamp> local = new(Names);
     private Dictionary<string, Entry> Synced => index.Synced;
+    private int uploaded, downloaded;
+    private string lastError = "";
+    private DateTime lastErrorAt = DateTime.MinValue;
+
+    /// <summary>Raised for tray notifications, always off the UI thread.</summary>
+    public event Action<SyncNotice>? Noticed;
+
+    private void Notify(SyncNoticeKind kind, string message) =>
+        Noticed?.Invoke(new SyncNotice(kind, message));
+
+    /// <summary>Repeats one error at most once per interval so a flapping
+    /// connection cannot fill the notification area.</summary>
+    private void NotifyError(string message)
+    {
+        if (message == lastError && DateTime.UtcNow - lastErrorAt < ErrorNoticeInterval) return;
+        lastError = message;
+        lastErrorAt = DateTime.UtcNow;
+        Notify(SyncNoticeKind.Error, message);
+    }
 
     public SyncEngine(Workspace workspace, Action<string> report, CancellationToken stop = default)
     {
@@ -63,12 +87,14 @@ internal sealed class SyncEngine : IDisposable
             }
             catch (DriveException e) when (e.Status == System.Net.HttpStatusCode.Unauthorized)
             {
+                NotifyError("授权已失效，请重新绑定令牌");
                 throw new UnauthorizedAccessException("授权已失效，请重新绑定令牌", e);
             }
             catch (Exception e) when (!stop.IsCancellationRequested &&
                 e is IOException or HttpRequestException or OperationCanceledException)
             {
                 report($"{e.Message}，{delay.TotalSeconds:0} 秒后重试");
+                NotifyError(e.Message);
                 stop.WaitHandle.WaitOne(delay);
                 delay = TimeSpan.FromSeconds(Math.Min(60, delay.TotalSeconds * 2));
             }
@@ -77,6 +103,7 @@ internal sealed class SyncEngine : IDisposable
 
     public void Sync()
     {
+        uploaded = downloaded = 0;
         Workspace.VerifyRoot(cfg);
         bool changed = ReadChanges();
         cloud = Paths(index.Remote, cfg.Remote);
@@ -105,6 +132,7 @@ internal sealed class SyncEngine : IDisposable
                 Node created = stamp.Folder ? api.MakeFolder(parent, Path.GetFileName(key)) :
                     api.Upload(Full(key), parent, null);
                 Track(key, created, stamp);
+                if (!stamp.Folder) uploaded++;
                 report("上传 " + key);
             }
         }
@@ -114,6 +142,19 @@ internal sealed class SyncEngine : IDisposable
             // base is reconciled against the same remote revision on retry.
             workspace.Save(index);
         }
+        Summarize();
+    }
+
+    /// <summary>Emits one batched notice per pass so a bulk upload does not
+    /// raise a notification for every file.</summary>
+    private void Summarize()
+    {
+        if (uploaded == 0 && downloaded == 0) return;
+        var parts = new List<string>(2);
+        if (uploaded > 0) parts.Add($"上传 {uploaded} 个");
+        if (downloaded > 0) parts.Add($"下载 {downloaded} 个");
+        Notify(SyncNoticeKind.Summary, "同步完成：" + string.Join("，", parts));
+        uploaded = downloaded = 0;
     }
 
     private bool ReadChanges()
@@ -357,6 +398,7 @@ internal sealed class SyncEngine : IDisposable
                 {
                     var saved = api.Upload(Full(key), node.ParentId, node);
                     Track(key, saved, current);
+                    uploaded++;
                     report("更新云端 " + key);
                     return;
                 }
@@ -402,6 +444,7 @@ internal sealed class SyncEngine : IDisposable
             if (current != null) EnsureUnchanged(key, current);
             File.Move(temp, path, current != null);
             Track(key, node, WindowsFiles.Inspect(path));
+            if (!placeholder) downloaded++;
             report((placeholder ? "按需同步 " : "下载 ") + key);
         }
         finally { File.Delete(temp); }
@@ -431,5 +474,6 @@ internal sealed class SyncEngine : IDisposable
         Relocate(local, key, copy);
         Synced.Remove(key);
         report("保存冲突副本 " + copy);
+        Notify(SyncNoticeKind.Conflict, "检测到文件冲突，已保存副本：" + copy);
     }
 }

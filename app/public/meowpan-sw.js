@@ -1,11 +1,18 @@
+/* global self, URL, fetch, caches, Response */
 const params = new URL(self.location.href).searchParams;
 const js = params.get('js');
 const css = params.get('css');
-if (!/^\/assets\/index-[\w-]+\.js$/.test(js) || !/^\/assets\/index-[\w-]+\.css$/.test(css)) {
+const chunks = [...new Set(params.getAll('chunk'))].sort();
+if (
+  !/^\/assets\/index-[\w-]+\.js$/.test(js) ||
+  !/^\/assets\/index-[\w-]+\.css$/.test(css) ||
+  chunks.some((path) => !/^\/assets\/[\w-]+\.js$/.test(path))
+) {
   throw new Error('Invalid MeowPan shell assets');
 }
+const scripts = new Set([js, ...chunks]);
 const cachePrefix = 'meowpan-shell:';
-const cacheName = cachePrefix + js + ':' + css;
+const cacheName = cachePrefix + [js, ...chunks, css].join(':');
 
 async function loadAsset(path, mime) {
   const response = await fetch(path, { credentials: 'omit', redirect: 'error', cache: 'no-store' });
@@ -20,12 +27,16 @@ async function loadAsset(path, mime) {
 }
 
 async function install() {
-  const [script, style] = await Promise.all([
-    loadAsset(js, /^(?:text|application)\/javascript\b/i),
+  const scriptPaths = [...scripts];
+  const [style, ...scriptResponses] = await Promise.all([
     loadAsset(css, /^text\/css\b/i),
+    ...scriptPaths.map((path) => loadAsset(path, /^(?:text|application)\/javascript\b/i)),
   ]);
   const cache = await caches.open(cacheName);
-  await Promise.all([cache.put(js, script), cache.put(css, style)]);
+  await Promise.all([
+    cache.put(css, style),
+    ...scriptPaths.map((path, idx) => cache.put(path, scriptResponses[idx])),
+  ]);
   await self.skipWaiting();
 }
 
@@ -44,6 +55,9 @@ self.addEventListener('activate', (event) => {
 
 // Build a clean document locally. No navigations or API responses enter Cache Storage.
 function offlineDocument() {
+  const preloads = chunks
+    .map((path) => `<link rel="modulepreload" crossorigin href="${path}">`)
+    .join('');
   return new Response(
     `<!doctype html>
     <html lang="zh-CN" data-offline-shell>
@@ -51,9 +65,10 @@ function offlineDocument() {
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <title>MeowPan</title>
+        ${preloads}
         <link rel="stylesheet" href="${css}">
       </head>
-      <body><div id="root"></div><script type="module" src="${js}"></script></body>
+      <body><div id="root"></div><script type="module" crossorigin src="${js}"></script></body>
     </html>`,
     {
       headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
@@ -76,7 +91,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
   if (
-    (request.destination === 'script' && url.pathname === js) ||
+    (request.destination === 'script' && scripts.has(url.pathname)) ||
     (request.destination === 'style' && url.pathname === css)
   ) {
     event.respondWith(caches.match(request, { cacheName }).then((hit) => hit || fetch(request)));

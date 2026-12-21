@@ -1,0 +1,68 @@
+.lang-menu {
+  position: fixed;
+  z-index: 60;
+  margin: 0;
+  padding: 6px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  color: var(--md-on-surface);
+  background: var(--md-surface-sheet);
+  border: 0.5px solid var(--md-outline-variant);
+  border-radius: 12px;
+  box-shadow: var(--md-elevation-3);
+  animation: lang-menu-in 250ms ease-out;
+}
+.lang-menu button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 38px;
+  padding: 0 10px;
+  color: var(--md-on-surface);
+  border-radius: 8px;
+  font-size: 14px;
+  text-align: left;
+  transition: background-color 250ms ease-out;
+}
+.lang-menu button > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.lang-menu button > small {
+  flex: none;
+  font-size: 12px;
+  color: var(--md-on-surface-variant);
+}
+.lang-menu button > svg {
+  flex: none;
+  color: var(--md-primary);
+}
+.lang-menu button:hover {
+  background: var(--md-surface-container);
+}
+.lang-menu button[aria-checked='true'] {
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+}
+.lang-menu button[aria-checked='true'] > small {
+  color: inherit;
+  opacity: 0.72;
+}
+.lang-menu button[aria-checked='true'] > svg {
+  color: inherit;
+}
+@keyframes lang-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lang-menu {
+    animation: none;
+  }
+}

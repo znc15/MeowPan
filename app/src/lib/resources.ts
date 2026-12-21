@@ -46,6 +46,19 @@ export function useResourceWithLocale<T>(
   };
 }
 
+export function useKeepPrevious<T>(value: T | undefined, resetKey?: string): T | undefined {
+  const [cache, setCache] = useState<{ value?: T; resetKey?: string }>({ value, resetKey });
+  if (cache.resetKey !== resetKey) {
+    setCache({ value, resetKey });
+    return value;
+  }
+  if (value !== undefined && value !== cache.value) {
+    setCache({ value, resetKey });
+    return value;
+  }
+  return value ?? cache.value;
+}
+
 export function useAction() {
   const {
     toast,
@@ -85,14 +98,24 @@ function formatters(locale: Locale) {
     price: new Intl.NumberFormat(locale, { style: 'currency', currency: 'CNY' }),
   };
 }
-const formats = { 'zh-CN': formatters('zh-CN'), 'en-US': formatters('en-US') };
+const formats = new Map<Locale, ReturnType<typeof formatters>>();
+function getFmt(locale: Locale) {
+  let fmt = formats.get(locale);
+  if (!fmt) {
+    fmt = formatters(locale);
+    formats.set(locale, fmt);
+  }
+  return fmt;
+}
 
 export function when(raw?: string | null, locale: Locale = 'zh-CN') {
   const time = raw ? Date.parse(raw) : NaN;
-  return Number.isNaN(time) ? messages[locale].noData : formats[locale].time.format(time);
+  return Number.isNaN(time)
+    ? (messages[locale] ?? messages['en-US']).noData
+    : getFmt(locale).time.format(time);
 }
 export function bytes(raw?: string | null, locale: Locale = 'zh-CN') {
-  if (raw == null || raw === '') return messages[locale].noData;
+  if (raw == null || raw === '') return (messages[locale] ?? messages['en-US']).noData;
   let n = Number(raw),
     i = 0;
   const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB', 'EB'];
@@ -100,13 +123,13 @@ export function bytes(raw?: string | null, locale: Locale = 'zh-CN') {
     n /= 1000;
     i++;
   }
-  return formats[locale].size.format(n) + ' ' + units[i];
+  return getFmt(locale).size.format(n) + ' ' + units[i];
 }
 
 export const value = (form: FormData, key: string) => String(form.get(key) ?? '').trim();
 
 export const money = (cents: number, locale: Locale = 'zh-CN') =>
-  formats[locale].price.format(cents / 100);
+  getFmt(locale).price.format(cents / 100);
 export const taskNames: Record<string, string> = {
   file_copy: '文件复制',
   share_save: '分享转存',

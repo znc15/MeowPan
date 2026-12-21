@@ -7,9 +7,11 @@ internal sealed class SyncWindow : Form
 {
     private readonly Workspace workspace;
     private readonly TextBox server, root, token, remote;
-    private readonly CheckBox demand;
+    private readonly CheckBox demand, notify;
     private readonly Label status;
     private readonly Button start, browse, open, unlink;
+    private readonly NotifyIcon tray;
+    private readonly ToolTip tips = new();
     private CancellationTokenSource? running;
     private bool busy, closing;
     private static readonly Color Blue = Color.FromArgb(13, 116, 206);
@@ -23,7 +25,7 @@ internal sealed class SyncWindow : Form
         Text = "MeowPan 同步";
         AutoScaleMode = AutoScaleMode.Dpi;
         AutoScaleDimensions = new(96, 96);
-        ClientSize = new(544, 490);
+        ClientSize = new(544, 526);
         Font = new("Microsoft YaHei UI", 14, GraphicsUnit.Pixel);
         ForeColor = Ink;
         BackColor = Color.FromArgb(244, 250, 255);
@@ -42,9 +44,18 @@ internal sealed class SyncWindow : Form
         Controls.Add(demand);
         status = LabelAt("", 28, 382, 488, 36);
         status.Font = new(Font.FontFamily, 12, GraphicsUnit.Pixel);
-        open = ActionAt("打开文件夹", 28, 430, 118, false);
-        unlink = ActionAt("解除绑定", 154, 430, 104, false);
-        start = ActionAt("开始同步", 386, 430, 130, true);
+        notify = new CheckBox { Text = "Windows 通知", Left = 28, Top = 424, Width = 200, Height = 32, Checked = true };
+        tips.SetToolTip(notify, "同步完成、发现冲突或同步失败时显示系统通知");
+        Controls.Add(notify);
+        tray = new NotifyIcon
+        {
+            Icon = SystemIcons.Application, Text = "MeowPan 同步", Visible = true,
+            ContextMenuStrip = TrayMenu(),
+        };
+        tray.DoubleClick += (_, _) => Restore();
+        open = ActionAt("打开文件夹", 28, 466, 118, false);
+        unlink = ActionAt("解除绑定", 154, 466, 104, false);
+        start = ActionAt("开始同步", 386, 466, 130, true);
         AcceptButton = start;
         browse.Click += (_, _) =>
         {
@@ -82,6 +93,13 @@ internal sealed class SyncWindow : Form
                 SetStatus("正在保存同步状态");
             }
         };
+        // A surviving NotifyIcon leaves a ghost tray icon behind until logout.
+        FormClosed += (_, _) =>
+        {
+            tray.Visible = false;
+            tray.Dispose();
+            tips.Dispose();
+        };
         bool bound = workspace.Configured;
         if (bound)
         {
@@ -98,6 +116,49 @@ internal sealed class SyncWindow : Form
             remote.Text = "root";
         }
         RefreshControls();
+    }
+
+    private ContextMenuStrip TrayMenu()
+    {
+        var menu = new ContextMenuStrip();
+        menu.Items.Add("显示窗口", null, (_, _) => Restore());
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("退出", null, (_, _) => { closing = false; Close(); });
+        return menu;
+    }
+
+    private void Restore()
+    {
+        Show();
+        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+        Activate();
+    }
+
+    /// <summary>Runs a tray balloon on the UI thread for one engine notice.</summary>
+    private void OnNoticed(SyncNotice notice)
+    {
+        if (IsDisposed || !notify.Checked) return;
+        if (InvokeRequired)
+        {
+            try { BeginInvoke(() => ShowNotice(notice)); }
+            catch (InvalidOperationException) { /* the window was disposed mid-pass */ }
+            return;
+        }
+        ShowNotice(notice);
+    }
+
+    private void ShowNotice(SyncNotice notice)
+    {
+        if (IsDisposed || !notify.Checked) return;
+        var (title, icon) = notice.Kind switch
+        {
+            SyncNoticeKind.Conflict => ("MeowPan 同步冲突", ToolTipIcon.Warning),
+            SyncNoticeKind.Error => ("MeowPan 同步失败", ToolTipIcon.Error),
+            _ => ("MeowPan 同步完成", ToolTipIcon.Info),
+        };
+        // Keep the balloon text within the shell's limit so it is not truncated.
+        string message = notice.Message.Length > 255 ? notice.Message[..252] + "..." : notice.Message;
+        tray.ShowBalloonTip(4000, title, message, icon);
     }
 
     private async Task Toggle()
@@ -133,7 +194,9 @@ internal sealed class SyncWindow : Form
             await Task.Run(() =>
             {
                 using var engine = new SyncEngine(workspace, ((IProgress<string>)progress).Report, running.Token);
-                engine.Run(TimeSpan.FromSeconds(10));
+                engine.Noticed += OnNoticed;
+                try { engine.Run(TimeSpan.FromSeconds(10)); }
+                finally { engine.Noticed -= OnNoticed; }
             });
             SetStatus("同步已暂停");
         }

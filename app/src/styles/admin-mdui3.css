@@ -288,6 +288,7 @@
   flex: none;
 }
 .adm-sidebar a span,
+.adm-back span,
 .adm-brand strong {
   text-overflow: ellipsis;
   overflow: hidden;
@@ -348,11 +349,19 @@
   color: var(--md-primary);
   font-weight: 650;
 }
-.adm-back {
-  border-radius: 0;
+.adm-sidebar-foot {
   flex: none;
-  height: 56px;
+  padding: 10px 0 12px;
+}
+.adm-back {
+  width: 100%;
+  height: 38px;
   margin: 0;
+  padding: 0 12px;
+  border-radius: var(--md-radius-ctrl);
+}
+.adm-back:hover:not(:disabled) {
+  color: var(--md-on-surface);
 }
 .rail .adm-group {
   height: 0;

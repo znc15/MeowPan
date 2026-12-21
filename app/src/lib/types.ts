@@ -137,9 +137,99 @@ export interface UserProfile {
   role?: 'user' | 'operator' | 'admin';
   avatarText: string;
   avatarBg: string;
+  avatarUrl?: string;
   twoFA: boolean;
   joinedAt: string;
   lastIp: string;
+}
+
+export interface SiteBranding {
+  site_name: string;
+  site_subtitle: string;
+  site_url?: string;
+  site_seo_title?: string;
+  site_seo_description?: string;
+  site_seo_keywords?: string;
+  site_footer_html?: string;
+  site_terms_url?: string;
+  site_privacy_url?: string;
+  site_logo_light?: string;
+  site_logo_dark?: string;
+  site_favicon?: string;
+  site_icon_192?: string;
+  site_icon_512?: string;
+  require_email_verification?: boolean;
+}
+
+export interface GroupOptions {
+  allow_view_shares?: boolean;
+  share_free_paid?: boolean;
+  allow_anonymous_write_share?: boolean;
+  max_share_count?: number;
+  max_share_expiry_days?: number;
+  allow_archive_compress?: boolean;
+  allow_archive_extract?: boolean;
+  allow_select_offline_node?: boolean;
+  allowed_offline_node_ids?: string[];
+  max_walk_files?: number;
+  max_versions?: number;
+  server_archive_download?: boolean;
+  direct_link_enabled?: boolean;
+  direct_link_batch_limit?: number;
+  direct_link_redirect?: boolean;
+  direct_link_reuse?: boolean;
+  allow_dir_direct_link?: boolean;
+  upload_speed_limit_kbps?: number;
+  max_concurrent_uploads?: number;
+  allowed_extensions?: string[];
+  blocked_extensions?: string[];
+  allow_advanced_delete?: boolean;
+  custom_note?: string;
+}
+
+export interface ManagedAria2StatusDTO {
+  available: boolean;
+  running: boolean;
+  binary_path?: string;
+  rpc_url?: string;
+  rpc_port?: number;
+  download_dir?: string;
+  pid?: number;
+  last_error?: string;
+}
+
+export interface Aria2StatusDTO {
+  node_id: string;
+  node_name: string;
+  endpoint: string;
+  connected: boolean;
+  version?: string;
+  enabled_features?: string[];
+  download_speed_bps: string;
+  upload_speed_bps: string;
+  num_active: number;
+  num_waiting: number;
+  num_stopped: number;
+  num_stopped_total: number;
+  error?: string;
+  managed: ManagedAria2StatusDTO;
+}
+
+export interface Aria2TaskDTO {
+  gid: string;
+  status: 'active' | 'waiting' | 'paused' | 'error' | 'complete' | 'removed' | string;
+  name: string;
+  total_length: string;
+  completed_length: string;
+  upload_length: string;
+  download_speed: string;
+  upload_speed: string;
+  connections: number;
+  num_seeders?: number;
+  error_code?: string;
+  error_message?: string;
+  dir?: string;
+  info_hash?: string;
 }
 
 export interface UploadConflict {
@@ -181,6 +271,7 @@ export interface Transfer {
   name: string;
   size: number;
   confirmedBytes?: number;
+  inFlightBytes?: number;
   progress: number;
   rate?: { bytes: number; startedAt: number; speedBps: number };
   status:

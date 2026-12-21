@@ -1,5 +1,11 @@
 /* Unified MeowPan API v1 Client (Section 4.3 Contract) */
-import type { UploadProgress } from './types';
+import type {
+  Aria2StatusDTO,
+  Aria2TaskDTO,
+  GroupOptions,
+  SiteBranding,
+  UploadProgress,
+} from './types';
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/+$/, '');
 
@@ -175,10 +181,101 @@ export async function requestData<T>(path: string, opts: RequestOptions = {}): P
   return env.data;
 }
 
+function xhrSend<T>(
+  url: string,
+  opts: {
+    method: string;
+    body: Blob | FormData;
+    withCredentials: boolean;
+    headers?: Record<string, string>;
+    signal?: AbortSignal;
+    parseJson?: boolean;
+    onProgress?: (loaded: number, total: number) => void;
+  },
+): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const { signal } = opts;
+    if (signal?.aborted) {
+      reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+      return;
+    }
+    const xhr = new XMLHttpRequest();
+    xhr.open(opts.method, url, true);
+    xhr.withCredentials = opts.withCredentials;
+    if (opts.headers) {
+      for (const [k, v] of Object.entries(opts.headers)) xhr.setRequestHeader(k, v);
+    }
+    const onAbort = () => xhr.abort();
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (opts.onProgress && xhr.upload) {
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable || ev.loaded > 0) {
+          opts.onProgress?.(ev.loaded, ev.lengthComputable ? ev.total : 0);
+        }
+      };
+    }
+    xhr.onerror = () => {
+      signal?.removeEventListener('abort', onAbort);
+      reject(new TypeError('Failed to fetch'));
+    };
+    xhr.onabort = () => {
+      signal?.removeEventListener('abort', onAbort);
+      reject(signal?.reason ?? new DOMException('Aborted', 'AbortError'));
+    };
+    xhr.onload = () => {
+      signal?.removeEventListener('abort', onAbort);
+      const reqId = xhr.getResponseHeader('X-Request-Id') ?? '';
+      const contentType = xhr.getResponseHeader('Content-Type') ?? '';
+      const isJSON = contentType.includes('application/json');
+      if (xhr.status < 200 || xhr.status >= 300) {
+        if (isJSON) {
+          try {
+            const payload = JSON.parse(xhr.responseText) as {
+              request_id?: string;
+              error?: ApiErrorBody;
+            };
+            if (payload?.error) {
+              reject(new ApiError(xhr.status, payload.error, payload.request_id || reqId));
+              return;
+            }
+          } catch {
+            // Fall through to generic error
+          }
+        }
+        reject(
+          new ApiError(
+            xhr.status,
+            {
+              code: 'INTERNAL_ERROR',
+              message: `请求失败 (${xhr.status})`,
+              retryable: xhr.status >= 500,
+            },
+            reqId,
+          ),
+        );
+        return;
+      }
+      if (opts.parseJson === false || xhr.status === 204) {
+        resolve(undefined as T);
+        return;
+      }
+      try {
+        const parsed = JSON.parse(xhr.responseText) as ApiEnvelope<T>;
+        resolve(parsed.data);
+      } catch {
+        reject(new Error('响应解析失败'));
+      }
+    };
+    xhr.send(opts.body);
+  });
+}
+
 /* ---------- Domain DTOs matching Go Backend ---------- */
 
 export interface FeatureFlags {
   password_reset_enabled?: boolean;
+  email_verification_required?: boolean;
+  smtp_configured?: boolean;
   windows_sync_available?: boolean;
   public_share_enabled?: boolean;
   registration_enabled: boolean;
@@ -204,6 +301,7 @@ export interface UserDTO {
   bio: string;
   avatar_text: string;
   avatar_bg: string;
+  avatar_url?: string;
   group_id: string;
   group_name?: string;
   role: 'user' | 'operator' | 'admin';
@@ -557,6 +655,7 @@ export interface BootstrapDTO {
   site_subtitle: string;
   site_announcement: string;
   brand: string;
+  branding?: SiteBranding;
   features: FeatureFlags;
   oauth_providers: OAuthProviderDTO[];
   authenticated: boolean;
@@ -589,10 +688,35 @@ export interface TrashListPage extends AdminPage<TrashItemDTO> {
 
 export interface AdminUser extends UserDTO {
   last_login_at: string;
+  file_count?: number;
+  share_count?: number;
+  points_balance?: number;
+}
+export interface AdminUserDetail extends AdminUser {
+  file_count: number;
+  share_count: number;
+  active_session_count: number;
+  points_balance: number;
+  identities: IdentityDTO[];
 }
 type UserChange = Partial<
-  Pick<UserDTO, 'name' | 'email' | 'bio' | 'role' | 'status' | 'group_id' | 'quota_limit_bytes'>
->;
+  Pick<
+    UserDTO,
+    | 'name'
+    | 'email'
+    | 'bio'
+    | 'role'
+    | 'status'
+    | 'group_id'
+    | 'quota_limit_bytes'
+    | 'avatar_text'
+    | 'avatar_bg'
+  >
+> & {
+  password?: string;
+  points_delta?: number;
+  points_reason?: string;
+};
 export interface AdminGroup {
   id: string;
   name: string;
@@ -608,6 +732,11 @@ export interface AdminGroup {
   drive_enabled: boolean;
   webdav_enabled: boolean;
   allow_remote_download: boolean;
+  allow_policy_migration?: boolean;
+  policy_ids?: string[];
+  balance_weights?: Record<string, number>;
+  balance_region?: string;
+  options?: GroupOptions;
 }
 type GroupChange = Partial<
   Omit<AdminGroup, 'id' | 'member_count' | 'default_policy_name' | 'created_at'>
@@ -920,11 +1049,25 @@ export interface SiteSettings {
   site_name: string;
   site_subtitle: string;
   site_announcement: string;
+  site_url?: string;
+  site_seo_title?: string;
+  site_seo_description?: string;
+  site_seo_keywords?: string;
+  site_footer_html?: string;
+  site_terms_url?: string;
+  site_privacy_url?: string;
+  site_logo_light?: string;
+  site_logo_dark?: string;
+  site_favicon?: string;
+  site_icon_192?: string;
+  site_icon_512?: string;
+  require_email_verification?: boolean;
   registration_enabled: boolean;
   default_group_id: string;
   default_policy_id: string;
   max_upload_bytes: string;
   default_chunk_bytes: string;
+  default_parallel_parts?: number;
   trash_retention_days: number;
   public_share_enabled: boolean;
   drive_enabled: boolean;
@@ -1054,7 +1197,12 @@ export const api = {
   },
 
   auth: {
-    async register(body: { email: string; name: string; password: string }) {
+    async register(body: {
+      email: string;
+      name: string;
+      password: string;
+      verification_code?: string;
+    }) {
       const data = await requestData<{ user: UserDTO; csrf_token: string }>(
         '/api/v1/auth/register',
         {
@@ -1064,6 +1212,52 @@ export const api = {
       );
       setCsrfToken(data.csrf_token);
       return data;
+    },
+    sendRegistrationCode(email: string) {
+      return requestData<{
+        required?: boolean;
+        sent?: boolean;
+        expires_in_seconds?: number;
+      }>('/api/v1/auth/registration-code', {
+        method: 'POST',
+        body: { email },
+      });
+    },
+    verifyRegistrationCode(email: string, code: string) {
+      return requestData<{ verified: boolean }>('/api/v1/auth/registration-code/verify', {
+        method: 'POST',
+        body: { email, code },
+      });
+    },
+    requestPasswordReset(email: string) {
+      return requestRaw<void>('/api/v1/auth/password-reset/request', {
+        method: 'POST',
+        body: { email },
+      });
+    },
+    confirmPasswordReset(body: {
+      token?: string;
+      email?: string;
+      code?: string;
+      new_password: string;
+    }) {
+      return requestRaw<void>('/api/v1/auth/password-reset/confirm', {
+        method: 'POST',
+        body,
+      });
+    },
+    uploadAvatar(file: File) {
+      const form = new FormData();
+      form.append('file', file);
+      return requestData<UserDTO>('/api/v1/auth/me/avatar', {
+        method: 'POST',
+        rawBody: form,
+      });
+    },
+    deleteAvatar() {
+      return requestData<UserDTO>('/api/v1/auth/me/avatar', {
+        method: 'DELETE',
+      });
     },
     async login(body: {
       email: string;
@@ -1302,7 +1496,32 @@ export const api = {
         signal,
       });
     },
-    uploadPart(uploadId: string, partNo: number, chunk: Blob, signal?: AbortSignal) {
+    uploadPart(
+      uploadId: string,
+      partNo: number,
+      chunk: Blob,
+      signal?: AbortSignal,
+      onProgress?: (loaded: number, total: number) => void,
+    ) {
+      const url = apiUrl(`/api/v1/uploads/${encodeURIComponent(uploadId)}/parts/${partNo}`);
+      if (typeof XMLHttpRequest !== 'undefined' && onProgress) {
+        const headers: Record<string, string> = {};
+        if (csrfToken) headers['X-CSRF-Token'] = csrfToken;
+        return xhrSend<{
+          part_no: number;
+          size_bytes: string;
+          etag: string;
+          sha256: string;
+          confirmed_bytes: string;
+        }>(url, {
+          method: 'PUT',
+          body: chunk,
+          withCredentials: true,
+          headers,
+          signal,
+          onProgress,
+        });
+      }
       return requestData<{
         part_no: number;
         size_bytes: string;
@@ -1333,22 +1552,42 @@ export const api = {
         headers: { 'Idempotency-Key': idemKey },
       });
     },
-    async directPart(uploadId: string, partNo: number, chunk: Blob, signal?: AbortSignal) {
+    async directPart(
+      uploadId: string,
+      partNo: number,
+      chunk: Blob,
+      signal?: AbortSignal,
+      onProgress?: (loaded: number, total: number) => void,
+    ) {
       const path = `/api/v1/uploads/${encodeURIComponent(uploadId)}/parts/${partNo}`;
       const ticket = await requestData<{ url: string; size_bytes: string }>(`${path}/sign`, {
         method: 'POST',
         signal,
       });
       if (Number(ticket.size_bytes) !== chunk.size) throw new Error('分片大小不匹配');
-      const response = await fetch(ticket.url, {
-        method: 'PUT',
-        body: chunk,
-        credentials: 'omit',
-        referrerPolicy: 'no-referrer',
-        redirect: 'error',
-        signal,
-      });
-      if (!response.ok) throw new Error('直传分片失败');
+      if (typeof XMLHttpRequest !== 'undefined' && onProgress) {
+        await xhrSend<void>(ticket.url, {
+          method: 'PUT',
+          body: chunk,
+          withCredentials: false,
+          signal,
+          parseJson: false,
+          onProgress,
+        }).catch((err) => {
+          if (signal?.aborted) throw err;
+          throw new Error('直传分片失败');
+        });
+      } else {
+        const response = await fetch(ticket.url, {
+          method: 'PUT',
+          body: chunk,
+          credentials: 'omit',
+          referrerPolicy: 'no-referrer',
+          redirect: 'error',
+          signal,
+        });
+        if (!response.ok) throw new Error('直传分片失败');
+      }
       return requestData<{ size_bytes: string; confirmed_bytes: string }>(`${path}/confirm`, {
         method: 'POST',
         signal,
@@ -1369,6 +1608,7 @@ export const api = {
           totalBytes: number,
           speedBps: number,
           upload: UploadProgress,
+          inFlightBytes?: number,
         ) => void;
         onCreateAttempt?: (key: string) => void;
         onSessionCreated?: (uploadId: string) => void;
@@ -1385,7 +1625,6 @@ export const api = {
           if (!(err instanceof ApiError && err.code === 'RESOURCE_NOT_FOUND')) throw err;
         }
         if (session?.status === 'expired') {
-          // The cleanup worker may not have released this reservation yet.
           await api.uploads.cancel(session.upload_id);
           session = undefined;
         }
@@ -1406,7 +1645,6 @@ export const api = {
           (!opts.uploadId && opts.idemKey) ||
           `up-${globalThis.crypto?.randomUUID?.() ?? Date.now() + '-' + Math.random()}`;
         opts.onCreateAttempt?.(key);
-        // Collect the ID even when canceled during creation so the queue can release it.
         session = await api.uploads.create(
           {
             parent_id: opts.parentId,
@@ -1436,39 +1674,94 @@ export const api = {
           confirmed += size;
         }
       }
-      const startedAt = Date.now();
-      const resumedBytes = confirmed;
-      const parallelParts = session.parallel_parts ?? 3;
+      const inFlightMap = new Map<number, number>();
+      const samples: Array<{ t: number; bytes: number }> = [
+        { t: performance.now(), bytes: confirmed },
+      ];
+      let lastReportAt = 0;
+      let flushTimer: ReturnType<typeof setTimeout> | undefined;
+      const clearFlush = () => {
+        if (flushTimer !== undefined) {
+          clearTimeout(flushTimer);
+          flushTimer = undefined;
+        }
+      };
+      const rawParallel = session.parallel_parts ?? 10;
+      const parallelParts =
+        Number.isFinite(rawParallel) && rawParallel >= 1
+          ? Math.min(32, Math.floor(rawParallel))
+          : 10;
       const { policy_id: policyId, expires_at: expiresAt } = session;
       let route: UploadProgress['route'] = session.direct_upload ? 'direct' : 'proxy';
-      function report() {
-        const seconds = Math.max(0.1, (Date.now() - startedAt) / 1000);
-        opts.onProgress?.(confirmed, file.size, (confirmed - resumedBytes) / seconds, {
-          policyId,
-          chunkSize,
-          confirmedParts: received.size,
-          totalParts,
-          parallelParts,
-          route,
-          expiresAt,
-        });
-      }
-      report();
-      let next = 1;
+      let fellBack = false;
       let stopped = false;
+      function computeInFlight() {
+        let sum = 0;
+        for (const v of inFlightMap.values()) sum += v;
+        return Math.min(sum, Math.max(0, file.size - confirmed));
+      }
+      function report(force = false) {
+        const now = performance.now();
+        if (!force && now - lastReportAt < 150) {
+          if (flushTimer === undefined) {
+            flushTimer = setTimeout(
+              () => {
+                flushTimer = undefined;
+                if (!stopped && !signal?.aborted) report(true);
+              },
+              Math.max(16, 150 - (now - lastReportAt)),
+            );
+          }
+          return;
+        }
+        clearFlush();
+        lastReportAt = now;
+        const inFlight = computeInFlight();
+        const transferred = Math.min(file.size, confirmed + inFlight);
+        samples.push({ t: now, bytes: transferred });
+        while (samples.length > 2 && now - samples[0].t > 4000) samples.shift();
+        const oldest = samples[0];
+        const dt = Math.max(0.15, (now - oldest.t) / 1000);
+        const speedBps = Math.max(0, (transferred - oldest.bytes) / dt);
+        opts.onProgress?.(
+          confirmed,
+          file.size,
+          speedBps,
+          {
+            policyId,
+            chunkSize,
+            confirmedParts: received.size,
+            totalParts,
+            parallelParts,
+            route,
+            expiresAt,
+          },
+          inFlight,
+        );
+      }
+      report(true);
+      let next = 1;
       async function send(partNo: number, blob: Blob) {
+        const onPartProgress = (loaded: number) => {
+          inFlightMap.set(partNo, Math.min(blob.size, loaded));
+          report(false);
+        };
         if (route === 'direct') {
           try {
-            return await api.uploads.directPart(id, partNo, blob, signal);
+            return await api.uploads.directPart(id, partNo, blob, signal, onPartProgress);
           } catch (err) {
             signal?.throwIfAborted();
             if (err instanceof ApiError && [401, 403, 429].includes(err.status)) throw err;
             if (navigator.onLine === false) throw err;
-            route = 'fallback';
-            report();
+            inFlightMap.delete(partNo);
+            if (!fellBack) {
+              fellBack = true;
+              route = 'fallback';
+              report(true);
+            }
           }
         }
-        return api.uploads.uploadPart(id, partNo, blob, signal);
+        return api.uploads.uploadPart(id, partNo, blob, signal, onPartProgress);
       }
       async function worker() {
         while (!stopped && next <= totalParts) {
@@ -1480,19 +1773,24 @@ export const api = {
           try {
             const receipt = await send(partNo, blob);
             if (Number(receipt.size_bytes) !== blob.size) throw new Error('分片写入不完整');
-            // Concurrent replies may arrive out of order. Count each acknowledged part once.
+            inFlightMap.delete(partNo);
             received.add(partNo);
             confirmed += blob.size;
-            report();
+            report(received.size >= totalParts);
           } catch (err) {
+            inFlightMap.delete(partNo);
             stopped = true;
             throw err;
           }
         }
       }
-      const results = await Promise.allSettled(
-        Array.from({ length: Math.min(parallelParts, totalParts - received.size) }, worker),
-      );
+      let results: PromiseSettledResult<void>[];
+      try {
+        const workerCount = Math.min(parallelParts, Math.max(0, totalParts - received.size));
+        results = await Promise.allSettled(Array.from({ length: workerCount }, worker));
+      } finally {
+        clearFlush();
+      }
       signal?.throwIfAborted();
       for (const result of results) if (result.status === 'rejected') throw result.reason;
       opts.onCompleting?.();
@@ -1727,6 +2025,7 @@ export const api = {
     overview: () => requestData<AdminOverview>(adminBase + '/overview'),
     listUsers: (params?: AdminQuery) =>
       requestData<AdminPage<AdminUser>>(adminBase + '/users' + query(params)),
+    getUser: (id: string) => requestData<AdminUserDetail>(resource('users', id)),
     createUser: (body: UserChange & { email: string; name: string; password: string }) =>
       requestData<AdminUser>(adminBase + '/users', { method: 'POST', body }),
     updateUser: (id: string, body: UserChange) =>
@@ -1735,6 +2034,39 @@ export const api = {
       requestRaw<void>(resource('users', id) + '/reset-password', {
         method: 'POST',
         body: { new_password },
+      }),
+    calibrateUserQuota: (id: string) =>
+      requestData<{
+        user_id: string;
+        old_used_bytes: string;
+        new_used_bytes: string;
+      }>(resource('users', id) + '/calibrate-quota', { method: 'POST' }),
+    revokeUserSessions: (id: string) =>
+      requestData<{ revoked: number }>(resource('users', id) + '/revoke-sessions', {
+        method: 'POST',
+      }),
+    disableUserMFA: (id: string) =>
+      requestData<{ two_fa_enabled: boolean }>(resource('users', id) + '/disable-mfa', {
+        method: 'POST',
+      }),
+    uploadUserAvatar: (id: string, file: File) => {
+      const form = new FormData();
+      form.append('file', file);
+      return requestData<AdminUser>(resource('users', id) + '/avatar', {
+        method: 'POST',
+        rawBody: form,
+      });
+    },
+    deleteUserAvatar: (id: string) =>
+      requestData<AdminUser>(resource('users', id) + '/avatar', { method: 'DELETE' }),
+    batchUsers: (body: {
+      user_ids: string[];
+      action: 'enable' | 'disable' | 'delete' | 'set_group' | 'calibrate_quota';
+      group_id?: string;
+    }) =>
+      requestData<{ affected: number; failed: string[] }>(adminBase + '/users/batch', {
+        method: 'POST',
+        body,
       }),
     deleteUser: (id: string) => remove(resource('users', id)),
     quotaPreview: (body: QuotaChange) =>
@@ -1789,6 +2121,61 @@ export const api = {
     getSettings: () => requestData<SiteSettings>(adminBase + '/settings'),
     updateSettings: (body: Partial<SiteSettings> & { aria2_rpc_secret?: string }) =>
       requestData<SiteSettings>(adminBase + '/settings', { method: 'PATCH', body }),
+    uploadSiteAsset: (
+      slot: 'logo_light' | 'logo_dark' | 'favicon' | 'icon_192' | 'icon_512',
+      file: File,
+    ) => {
+      const form = new FormData();
+      form.append('file', file);
+      return requestData<{ slot: string; url: string; content_type: string }>(
+        `${adminBase}/settings/assets/${encodeURIComponent(slot)}`,
+        { method: 'POST', rawBody: form },
+      );
+    },
+    deleteSiteAsset: (slot: 'logo_light' | 'logo_dark' | 'favicon' | 'icon_192' | 'icon_512') =>
+      remove(`${adminBase}/settings/assets/${encodeURIComponent(slot)}`),
+    aria2: {
+      status: (nodeId: string) =>
+        requestData<Aria2StatusDTO>(`${adminBase}/aria2/${encodeURIComponent(nodeId)}/status`),
+      tasks: (nodeId: string, state: 'all' | 'active' | 'waiting' | 'stopped' = 'all') =>
+        requestData<{
+          active: Aria2TaskDTO[];
+          waiting: Aria2TaskDTO[];
+          stopped: Aria2TaskDTO[];
+        }>(`${adminBase}/aria2/${encodeURIComponent(nodeId)}/tasks${query({ state })}`),
+      addTask: (
+        nodeId: string,
+        body: {
+          uri?: string;
+          torrent_base64?: string;
+          dir?: string;
+          options?: Record<string, string>;
+        },
+      ) => post<{ gid: string }>(`${adminBase}/aria2/${encodeURIComponent(nodeId)}/tasks`, body),
+      taskAction: (nodeId: string, gid: string, action: 'pause' | 'unpause' | 'remove') =>
+        post<{ gid: string; action: string }>(
+          `${adminBase}/aria2/${encodeURIComponent(nodeId)}/tasks/${encodeURIComponent(gid)}/${action}`,
+        ),
+      purge: (nodeId: string) =>
+        post<{ ok: boolean }>(`${adminBase}/aria2/${encodeURIComponent(nodeId)}/purge`),
+      getOptions: (nodeId: string) =>
+        requestData<Record<string, string>>(
+          `${adminBase}/aria2/${encodeURIComponent(nodeId)}/options`,
+        ),
+      updateOptions: (nodeId: string, options: Record<string, string>) =>
+        patch<Record<string, string>>(`${adminBase}/aria2/${encodeURIComponent(nodeId)}/options`, {
+          options,
+        }),
+      managedAction: (
+        action: 'start' | 'stop' | 'restart',
+        body?: {
+          rpc_port?: number;
+          rpc_secret?: string;
+          download_dir?: string;
+          binary_path?: string;
+        },
+      ) => post<Aria2StatusDTO['managed']>(`${adminBase}/aria2/managed/${action}`, body ?? {}),
+    },
     listProviders: () => requestData<AdminProvider[]>(adminBase + '/oauth-providers'),
     updateProvider: (
       key: string,

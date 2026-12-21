@@ -13,7 +13,9 @@ export function useFileListing(
 ) {
   const current = useRef(state);
   const pending = useRef<AbortController | null>(null);
-  const location = useRef<{ page: BrowsePage; id: string; query: string } | null>(null);
+  const location = useRef<{ page: BrowsePage; id: string; query: string; select: boolean } | null>(
+    null,
+  );
   const query = fileQuery(state);
   const owner = state.user.id;
   const target = state.fileTarget;
@@ -35,13 +37,31 @@ export function useFileListing(
       if (requested) search.set('locate_id', requested.id);
       else if (typeof position === 'number') search.set('page', String(position));
       else if (position) search.set('cursor', position);
-      if (change !== 'query')
+      const hasCached = snapshot.files.length > 0;
+      let spinnerTimer: number | undefined;
+      if (hasCached) {
         setState((prev) => ({ ...prev, loadingFiles: true, filesError: null }));
+      } else {
+        spinnerTimer = window.setTimeout(() => {
+          if (!signal.aborted) {
+            setState((prev) =>
+              prev.files.length === 0 ? { ...prev, loadingFiles: true, filesError: null } : prev,
+            );
+          }
+        }, 180);
+      }
       try {
         const result = await browseFiles(search, signal);
+        if (spinnerTimer !== undefined) window.clearTimeout(spinnerTimer);
         if (signal.aborted) return;
         pending.current = null;
-        if (requested) location.current = { page: result.page, id: requested.id, query: params };
+        if (requested)
+          location.current = {
+            page: result.page,
+            id: requested.id,
+            query: params,
+            select: requested.select,
+          };
         const files = result.data.map((node) => mapNode(node, current.current.policies));
         const visible = new Set(files.map((file) => file.id));
         const changedPage = snapshot.filePage?.offset !== result.page.offset;
@@ -69,6 +89,7 @@ export function useFileListing(
           document.getElementById('content-scroll')?.scrollTo(0, 0);
         }
       } catch (err) {
+        if (spinnerTimer !== undefined) window.clearTimeout(spinnerTimer);
         if (!signal.aborted)
           setState((prev) => ({
             ...prev,
@@ -89,7 +110,9 @@ export function useFileListing(
         '#main-content [data-file-id="' + CSS.escape(located.id) + '"]',
       );
       card?.scrollIntoView({ block: 'center' });
-      if (!document.querySelector('#modal-root:not(.hidden)')) card?.focus({ preventScroll: true });
+      if (located.select && !document.querySelector('#modal-root:not(.hidden)')) {
+        card?.focus({ preventScroll: true });
+      }
       return;
     }
     if (!query) {
@@ -109,12 +132,7 @@ export function useFileListing(
     }
     setState((prev) => ({
       ...prev,
-      files: [],
-      filePage: null,
-      loadingFiles: true,
       filesError: null,
-      inspectedId: null,
-      selectedIds: new Set<string>(),
     }));
     const timer = window.setTimeout(
       () => void load('query'),

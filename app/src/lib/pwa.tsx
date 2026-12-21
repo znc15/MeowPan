@@ -1,7 +1,13 @@
 import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from 'react';
 import { Icon } from '../components/ui/Icon';
 import { loadPrefs, paint, resolved, savePrefs, scheme } from './appearance';
-import { messages, type Locale } from './i18n';
+import {
+  ensureLocaleLoaded,
+  getLocaleRevision,
+  messages,
+  onLocaleLoaded,
+  type Locale,
+} from './i18n';
 import { LanguageButton, ThemeSwitch } from './i18n/AppearanceButtons';
 
 interface InstallEvent extends Event {
@@ -31,15 +37,22 @@ export function registerAppShell() {
     window.addEventListener('appinstalled', () => setPrompt(null));
   }
 
-  // Vite emits one entry and one stylesheet. Their filenames version the shell together.
+  // Vite emits the entry script, vendor chunks and stylesheet. Their filenames version the shell together.
   const css = document.querySelector<HTMLLinkElement>(
     'link[rel="stylesheet"][href^="/assets/index-"]',
   );
   if (!css) return;
+  const entry = new URL(import.meta.url).pathname;
   const assets = new URLSearchParams({
-    js: new URL(import.meta.url).pathname,
+    js: entry,
     css: new URL(css.href).pathname,
   });
+  for (const link of document.querySelectorAll<HTMLLinkElement>(
+    'link[rel="modulepreload"][href^="/assets/"]',
+  )) {
+    const path = new URL(link.href).pathname;
+    if (path !== entry && /^\/assets\/[\w-]+\.js$/.test(path)) assets.append('chunk', path);
+  }
   void navigator.serviceWorker
     .register('/meowpan-sw.js?' + assets, { updateViaCache: 'none' })
     .catch(() => console.warn('MeowPan offline shell unavailable'));
@@ -81,6 +94,7 @@ function subscribeScheme(listener: () => void) {
 
 export function OfflineShell() {
   const [prefs, setPrefs] = useState(loadPrefs);
+  const [, setLocaleRev] = useState(getLocaleRevision);
   const t = messages[prefs.locale].pwa;
   const dark = useSyncExternalStore(subscribeScheme, () => resolved(prefs.themeMode) === 'dark');
   useLayoutEffect(() => {
@@ -89,6 +103,19 @@ export function OfflineShell() {
   useEffect(() => {
     savePrefs(prefs);
   }, [prefs]);
+  useEffect(() => {
+    let active = true;
+    const sync = () => {
+      if (active) setLocaleRev(getLocaleRevision());
+    };
+    const off = onLocaleLoaded(sync);
+    sync();
+    void ensureLocaleLoaded(prefs.locale);
+    return () => {
+      active = false;
+      off();
+    };
+  }, [prefs.locale]);
 
   useEffect(() => {
     const reload = () => window.location.reload();

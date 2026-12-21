@@ -1,17 +1,24 @@
 import type { Appearance } from '../appearance';
+import {
+  ensureLocaleLoaded,
+  getLoadedLocalePack,
+  getLocaleRevision,
+  isExtraLocale,
+  onLocaleLoaded,
+} from './locales';
 import { enHome, zhHome } from './home';
 
 export type Locale = Appearance['locale'];
 
-const zh = {
+export const zh = {
   home: zhHome,
   nav: {
     files: '我的文件',
     shares: '我的分享',
     tasks: '任务中心',
     trash: '回收站',
-    profile: '个人中心',
-    settings: '设置',
+    profile: '个人设置',
+    settings: '个人设置',
     admin: '后台管理',
     billing: '会员扩容',
     images: '图片',
@@ -203,8 +210,8 @@ const en: typeof zh = {
     shares: 'My shares',
     tasks: 'Tasks',
     trash: 'Trash',
-    profile: 'Profile',
-    settings: 'Settings',
+    profile: 'Personal settings',
+    settings: 'Personal settings',
     admin: 'Admin',
     billing: 'Upgrade',
     images: 'Photos',
@@ -394,7 +401,24 @@ const en: typeof zh = {
   loading: 'Loading…',
 };
 
-export const messages: Record<Locale, typeof zh> = { 'zh-CN': zh, 'en-US': en };
+export type Messages = typeof zh;
+
+export const messages: Record<Locale, Messages> = {
+  'zh-CN': zh,
+  'en-US': en,
+  'zh-TW': getLoadedLocalePack('zh-TW')?.ui ?? zh,
+  'ja-JP': getLoadedLocalePack('ja-JP')?.ui ?? en,
+  'fr-FR': getLoadedLocalePack('fr-FR')?.ui ?? en,
+  'de-DE': getLoadedLocalePack('de-DE')?.ui ?? en,
+  'ko-KR': getLoadedLocalePack('ko-KR')?.ui ?? en,
+  'es-ES': getLoadedLocalePack('es-ES')?.ui ?? en,
+};
+
+onLocaleLoaded((locale, pack) => {
+  messages[locale] = pack.ui;
+});
+
+export { ensureLocaleLoaded, getLocaleRevision, isExtraLocale, onLocaleLoaded };
 
 export function formatCapacityGB(locale: Locale, gb: number) {
   if (!Number.isFinite(gb) || gb < 0) return messages[locale].noData;
