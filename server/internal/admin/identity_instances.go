@@ -387,17 +387,47 @@ func (s *Service) saveInstance(r *http.Request, key string, req loginChange) (an
 				baseURL = strings.TrimRight(baseURL[:len(baseURL)-len("/connect.php")], "/")
 			}
 			c.BaseURL = baseURL
-			rainbowType := c.RainbowType
-			if req.RainbowType != nil {
-				rainbowType = strings.ToLower(strings.TrimSpace(*req.RainbowType))
+			var channels []string
+			switch {
+			case req.RainbowTypes != nil:
+				seen := make(map[string]struct{}, len(req.RainbowTypes))
+				channels = make([]string, 0, len(req.RainbowTypes))
+				for _, raw := range req.RainbowTypes {
+					ch := strings.ToLower(strings.TrimSpace(raw))
+					if !rainbowTypePattern.MatchString(ch) {
+						return invalid("rainbow_types", "登录渠道标识无效")
+					}
+					if _, dup := seen[ch]; dup {
+						continue
+					}
+					seen[ch] = struct{}{}
+					channels = append(channels, ch)
+				}
+				if len(channels) < 1 || len(channels) > 16 {
+					return invalid("rainbow_types", "请至少选择 1 个且不超过 16 个登录渠道")
+				}
+			case req.RainbowType != nil:
+				ch := strings.ToLower(strings.TrimSpace(*req.RainbowType))
+				if ch == "" {
+					ch = "qq"
+				}
+				if !rainbowTypePattern.MatchString(ch) {
+					return invalid("rainbow_type", "登录渠道标识无效")
+				}
+				channels = []string{ch}
+			default:
+				channels = db.NormalizeRainbowTypes(c.RainbowTypes, c.RainbowType)
+				if len(channels) == 0 {
+					channels = []string{"qq"}
+				}
+				for _, ch := range channels {
+					if !rainbowTypePattern.MatchString(ch) {
+						return invalid("rainbow_types", "登录渠道标识无效")
+					}
+				}
 			}
-			if rainbowType == "" {
-				rainbowType = "qq"
-			}
-			if !rainbowTypePattern.MatchString(rainbowType) {
-				return invalid("rainbow_type", "登录渠道标识无效")
-			}
-			c.RainbowType = rainbowType
+			c.RainbowTypes = channels
+			c.RainbowType = channels[0]
 			if newInstance && c.RequireEmail == nil {
 				v := false
 				c.RequireEmail = &v
@@ -409,7 +439,7 @@ func (s *Service) saveInstance(r *http.Request, key string, req loginChange) (an
 			connectURL := baseURL + "/connect.php"
 			if e = upsertProvider(
 				"rainbow",
-				baseURL+"/rainbow/"+c.ClientID+"/"+rainbowType,
+				baseURL+"/rainbow/"+c.ClientID,
 				connectURL,
 				connectURL,
 				connectURL,
@@ -597,9 +627,7 @@ func (s *Service) deleteLogin(r *http.Request) (any, error) {
 	if actor == nil || actor.TokenScope != "" || !s.authSvc.VerifyRecentAuth(actor, 15*time.Minute) {
 		return nil, domain.NewAPIError(403, domain.CodePermissionDenied, "请重新登录后删除身份服务", false)
 	}
-	if key == "google" || key == "entra" || key == "github" || key == "qq" {
-		return nil, invalid("provider_key", "内置登录服务不支持删除")
-	}
+	isSeededBuiltin := key == "google" || key == "entra" || key == "github"
 	err := s.mutate(r, "login.delete", "oauth_provider", key, func(tx *db.Tx) error {
 		var exists bool
 		if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM oauth_providers WHERE provider_key=? AND purpose='login')", key).Scan(&exists); err != nil {
@@ -617,8 +645,14 @@ func (s *Service) deleteLogin(r *http.Request) (any, error) {
 		if _, err := tx.Exec(ctx, "DELETE FROM system_settings WHERE key IN (?, ?)", "provider:"+key, "login:"+key); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, "DELETE FROM oauth_providers WHERE provider_key=? AND purpose='login'", key); err != nil {
-			return err
+		if isSeededBuiltin {
+			if _, err := tx.Exec(ctx, "UPDATE oauth_providers SET enabled=0, updated_at=? WHERE provider_key=? AND purpose='login'", domain.NowUTC(), key); err != nil {
+				return err
+			}
+		} else {
+			if _, err := tx.Exec(ctx, "DELETE FROM oauth_providers WHERE provider_key=? AND purpose='login'", key); err != nil {
+				return err
+			}
 		}
 		tx.MarkSettingsDirty()
 		return nil

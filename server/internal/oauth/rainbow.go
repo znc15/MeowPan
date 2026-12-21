@@ -10,9 +10,11 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/meowpan/server/internal/db"
 	"github.com/meowpan/server/internal/domain"
 	"github.com/meowpan/server/internal/httpwrap"
 )
@@ -23,6 +25,13 @@ const (
 )
 
 var rainbowTypeValidRe = regexp.MustCompile(`^[a-z0-9_-]{1,32}$`)
+
+func (p *providerRow) rainbowTypes() []string {
+	if types := db.NormalizeRainbowTypes(p.RainbowTypes, p.RainbowType); len(types) > 0 {
+		return types
+	}
+	return []string{"qq"}
+}
 
 func (p *providerRow) rainbowBaseURL() string {
 	if base := strings.TrimRight(strings.TrimSpace(p.BaseURL), "/"); base != "" {
@@ -104,15 +113,21 @@ func (s *Service) rainbowGET(ctx context.Context, prov *providerRow, q url.Value
 	return nil
 }
 
-func (s *Service) startRainbow(w http.ResponseWriter, r *http.Request, prov *providerRow, purpose, sessionID, userID, returnTo string) {
+func (s *Service) startRainbow(w http.ResponseWriter, r *http.Request, prov *providerRow, purpose, sessionID, userID, returnTo, channel string) {
 	secret := s.resolveClientSecret(prov)
 	if prov.ClientID == "" || secret == "" {
 		httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusBadRequest, domain.CodeInvalidArgument, "彩虹聚合登录凭据未配置", false))
 		return
 	}
-	loginType := strings.ToLower(strings.TrimSpace(prov.RainbowType))
+	allowed := prov.rainbowTypes()
+	loginType := strings.ToLower(strings.TrimSpace(channel))
 	if loginType == "" {
-		loginType = "qq"
+		loginType = allowed[0]
+	} else if !slices.Contains(allowed, loginType) {
+		apiErr := domain.NewAPIError(http.StatusBadRequest, domain.CodeInvalidArgument, "该彩虹登录渠道未启用", false)
+		apiErr.FieldErrors = map[string]string{"channel": "该彩虹登录渠道未启用"}
+		httpwrap.WriteError(w, r, apiErr)
+		return
 	}
 
 	q := url.Values{}
@@ -143,8 +158,8 @@ func (s *Service) startRainbow(w http.ResponseWriter, r *http.Request, prov *pro
 	expiresAt := now.Add(oauthStateTTL)
 	_, err = s.db.Exec(r.Context(), `
 		INSERT INTO oauth_states (state_hash, session_id, user_id, provider_key, purpose, redirect_uri, return_to, code_verifier_enc, nonce, expires_at, consumed_at, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, '', '', ?, NULL, ?)
-	`, stateHash, sessionID, userID, prov.ProviderKey, purpose, prov.RedirectURI, returnTo, expiresAt.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
+		VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, NULL, ?)
+	`, stateHash, sessionID, userID, prov.ProviderKey, purpose, prov.RedirectURI, returnTo, loginType, expiresAt.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
 	if err != nil {
 		httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusInternalServerError, domain.CodeInternalError, "保存授权状态失败", true))
 		return
@@ -175,9 +190,10 @@ func (s *Service) completeRainbowCallback(ctx context.Context, prov *providerRow
 	if prov.ClientID == "" || secret == "" {
 		return nil, errors.New("rainbow credentials missing")
 	}
+	allowed := prov.rainbowTypes()
 	loginType = strings.ToLower(strings.TrimSpace(loginType))
 	if !rainbowTypeValidRe.MatchString(loginType) {
-		loginType = strings.ToLower(strings.TrimSpace(prov.RainbowType))
+		loginType = allowed[0]
 		if !rainbowTypeValidRe.MatchString(loginType) {
 			loginType = "qq"
 		}

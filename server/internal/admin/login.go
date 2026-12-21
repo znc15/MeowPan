@@ -37,6 +37,7 @@ type loginChange struct {
 	PKCEEnabled   *bool             `json:"pkce_enabled"`
 	BasicAuth     *bool             `json:"basic_auth"`
 	RainbowType   *string           `json:"rainbow_type"`
+	RainbowTypes  []string          `json:"rainbow_types"`
 	MIAOMCHeaders *db.MIAOMCHeaders `json:"miaomc_headers"`
 	RequireEmail  *bool             `json:"require_email"`
 	TrustEmail    *bool             `json:"trust_email"`
@@ -62,7 +63,7 @@ func (s *Service) changeLogin(r *http.Request) (any, error) {
 	if req.Issuer != nil || req.Mapping != nil || req.Protocol != nil || req.BaseURL != nil ||
 		req.AuthURL != nil || req.TokenURL != nil || req.UserInfoURL != nil || req.JWKSURL != nil ||
 		req.Scopes != nil || req.PKCEEnabled != nil || req.BasicAuth != nil || req.RainbowType != nil ||
-		req.MIAOMCHeaders != nil {
+		req.RainbowTypes != nil || req.MIAOMCHeaders != nil {
 		return nil, invalid("provider_key", "内置服务使用固定配置")
 	}
 	var result db.Provider

@@ -1280,6 +1280,11 @@ paths:
                     description: 登录 login，绑定 bind，添加设备账号 add；后两者需要会话和 CSRF,
                   }
                 return_to: { type: string }
+                channel:
+                  {
+                    type: string,
+                    description: 彩虹聚合登录渠道标识（如 qq / wx / alipay），未传时使用首个已启用渠道,
+                  }
       responses:
         '200':
           description: 返回授权跳转 URL
@@ -2973,7 +2978,7 @@ paths:
     delete:
       operationId: adminDeleteLogin
       tags: [Admin]
-      summary: 删除自定义登录提供商及其绑定记录与授权状态
+      summary: 移除登录提供商配置及其绑定记录与授权状态（内置服务清空凭据并停用，自定义服务与 QQ 互联移除记录）
       security:
         - sessionCookie: []
           csrfToken: []
@@ -2983,7 +2988,11 @@ paths:
             in: path,
             name: provider_key,
             required: true,
-            schema: { type: string, description: 非内置自定义登录服务标识 },
+            schema:
+              {
+                type: string,
+                description: 登录服务标识，支持内置服务（google / github / entra）与自定义实例（qq / logto / oidc / oauth2 / custom / miaomc / rainbow 及命名实例）,
+              },
           }
       responses:
         '204':
@@ -9092,6 +9101,11 @@ components:
         pkce_enabled: { type: boolean }
         basic_auth: { type: boolean }
         rainbow_type: { type: string }
+        rainbow_types:
+          type: array
+          items: { type: string }
+          minItems: 1
+          maxItems: 16
         miaomc_headers: { $ref: '#/components/schemas/MIAOMCHeaders' }
         require_email: { type: boolean }
         trust_email: { type: boolean }
@@ -9116,10 +9130,12 @@ components:
         basic_auth: { type: boolean }
         base_url: { type: string }
         rainbow_type: { type: string }
+        rainbow_types: { type: array, items: { type: string } }
         miaomc_headers: { $ref: '#/components/schemas/MIAOMCHeaders' }
         require_email: { type: boolean }
         trust_email: { type: boolean }
         custom: { type: boolean }
+        configured: { type: boolean }
         mapping: { $ref: '#/components/schemas/LoginMapping' }
         provider_key:
           {
@@ -10590,6 +10606,7 @@ components:
         purpose: { type: string }
         protocol: { type: string }
         rainbow_type: { type: string }
+        rainbow_types: { type: array, items: { type: string } }
         enabled: { type: boolean }
     AdminProvider:
       type: object
@@ -10614,6 +10631,7 @@ components:
         purpose: { type: string }
         protocol: { type: string }
         enabled: { type: boolean }
+        configured: { type: boolean }
         credentials_ready: { type: boolean }
         available: { type: boolean }
         redirect_uri: { type: string }

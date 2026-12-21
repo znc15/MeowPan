@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/meowpan/server/internal/config"
@@ -186,9 +187,39 @@ type LoginConfig struct {
 	SecretEnc     string         `json:"secret_enc"`
 	BaseURL       string         `json:"base_url,omitempty"`
 	RainbowType   string         `json:"rainbow_type,omitempty"`
+	RainbowTypes  []string       `json:"rainbow_types,omitempty"`
 	MIAOMCHeaders *MIAOMCHeaders `json:"miaomc_headers,omitempty"`
 	RequireEmail  *bool          `json:"require_email,omitempty"`
 	TrustEmail    bool           `json:"trust_email,omitempty"`
+}
+
+// NormalizeRainbowTypes trims, lowercases, and deduplicates Rainbow login channels
+// preserving order, falling back to single when types is empty, capped at 16 entries.
+func NormalizeRainbowTypes(types []string, single string) []string {
+	const maxRainbowTypes = 16
+	out := make([]string, 0, len(types))
+	seen := make(map[string]struct{}, len(types))
+	add := func(v string) {
+		v = strings.ToLower(strings.TrimSpace(v))
+		if v == "" || len(out) >= maxRainbowTypes {
+			return
+		}
+		if _, dup := seen[v]; dup {
+			return
+		}
+		seen[v] = struct{}{}
+		out = append(out, v)
+	}
+	for _, item := range types {
+		add(item)
+	}
+	if len(out) == 0 && single != "" {
+		add(single)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func Login(ctx context.Context, q Reader, key string) (LoginConfig, error) {
@@ -215,10 +246,12 @@ type Provider struct {
 	BasicAuth        bool           `json:"basic_auth"`
 	BaseURL          string         `json:"base_url,omitempty"`
 	RainbowType      string         `json:"rainbow_type,omitempty"`
+	RainbowTypes     []string       `json:"rainbow_types,omitempty"`
 	MIAOMCHeaders    *MIAOMCHeaders `json:"miaomc_headers,omitempty"`
 	RequireEmail     *bool          `json:"require_email,omitempty"`
 	TrustEmail       bool           `json:"trust_email"`
 	Custom           bool           `json:"custom"`
+	Configured       bool           `json:"configured"`
 	Mapping          *LoginMapping  `json:"mapping,omitempty"`
 	ClientID         string         `json:"client_id"`
 	TenantID         string         `json:"tenant_id"`
@@ -280,7 +313,11 @@ func Providers(ctx context.Context, q Reader, cfg *config.Config, admin bool, us
 			}
 		}
 		p.Custom = p.Purpose == "login" && p.ProviderKey != "google" && p.ProviderKey != "entra" && p.ProviderKey != "github" && p.ProviderKey != "qq"
-		p.Enabled = true
+		if p.Purpose == "login" {
+			p.Enabled = ready == 1
+		} else {
+			p.Enabled = true
+		}
 		if err := json.Unmarshal([]byte(raw), &p.ProviderConfig); err != nil {
 			return nil, err
 		}
@@ -292,6 +329,9 @@ func Providers(ctx context.Context, q Reader, cfg *config.Config, admin bool, us
 			c = &config.OAuthClientConfig{RedirectURI: p.RedirectURI}
 		}
 		if c != nil {
+			if p.RedirectURI == "" && c.RedirectURI != "" {
+				p.RedirectURI = c.RedirectURI
+			}
 			p.ClientID = c.ClientID
 			p.TenantID = c.TenantID
 			p.SecretConfigured = c.ClientSecret != ""
@@ -299,7 +339,10 @@ func Providers(ctx context.Context, q Reader, cfg *config.Config, admin bool, us
 			if err = json.Unmarshal([]byte(login), &stored); err != nil {
 				return nil, err
 			}
-			p.RainbowType = stored.RainbowType
+			p.RainbowTypes = NormalizeRainbowTypes(stored.RainbowTypes, stored.RainbowType)
+			if len(p.RainbowTypes) > 0 {
+				p.RainbowType = p.RainbowTypes[0]
+			}
 			if admin {
 				p.Mapping = stored.Mapping
 				p.BasicAuth = stored.BasicAuth
@@ -325,6 +368,8 @@ func Providers(ctx context.Context, q Reader, cfg *config.Config, admin bool, us
 				}
 			}
 		}
+		p.Configured = (p.ProviderKey != "google" && p.ProviderKey != "entra" && p.ProviderKey != "github") ||
+			p.Ready || p.ClientID != "" || p.SecretConfigured || p.ConnectedCount > 0
 		p.allowed = p.Enabled && (p.Purpose != "drive" || (st.DriveEnabled && drive == 1 && (p.Protocol != "webdav" || webdav == 1)))
 
 		p.Available = ready == 1 && p.allowed
@@ -373,8 +418,13 @@ func loadPublicProviders(ctx context.Context, q Reader, cfg *config.Config, user
 			"protocol":     p.Protocol,
 			"enabled":      p.Available,
 		}
-		if p.Protocol == "rainbow" && p.RainbowType != "" {
-			item["rainbow_type"] = p.RainbowType
+		if p.Protocol == "rainbow" {
+			if p.RainbowType != "" {
+				item["rainbow_type"] = p.RainbowType
+			}
+			if len(p.RainbowTypes) > 0 {
+				item["rainbow_types"] = p.RainbowTypes
+			}
 		}
 		out = append(out, item)
 	}

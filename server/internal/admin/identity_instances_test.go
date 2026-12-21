@@ -102,7 +102,7 @@ func TestCustomOAuth2MIAOMCRainbowAndDelete(t *testing.T) {
 	e.call("PATCH", base+"miaomc-bad", `{"display_name":"Bad","client_id":"a","client_secret":"s","base_url":"http://passport.example/api"}`, 400, nil)
 	e.call("PATCH", base+"miaomc-bad", `{"display_name":"Bad","client_id":"a","client_secret":"s","base_url":"https://passport.example/api?x=1"}`, 400, nil)
 
-	// 2. Rainbow Aggregate Login (strips trailing /connect.php, validates rainbow_type)
+	// 2. Rainbow Aggregate Login (strips trailing /connect.php, supports legacy rainbow_type & multi-channel rainbow_types)
 	var rainbow db.Provider
 	e.call("PATCH", base+"rainbow-wx", `{
 		"display_name": "微信快捷登录",
@@ -112,15 +112,50 @@ func TestCustomOAuth2MIAOMCRainbowAndDelete(t *testing.T) {
 		"base_url": "https://login.example.com/connect.php",
 		"rainbow_type": "wx"
 	}`, 200, &rainbow)
-	if rainbow.Protocol != "rainbow" || !rainbow.Custom || !rainbow.Available ||
+	if rainbow.Protocol != "rainbow" || !rainbow.Custom || !rainbow.Configured || !rainbow.Available ||
 		rainbow.BaseURL != "https://login.example.com" ||
 		rainbow.RainbowType != "wx" ||
+		len(rainbow.RainbowTypes) != 1 || rainbow.RainbowTypes[0] != "wx" ||
 		rainbow.AuthURL != "https://login.example.com/connect.php" ||
-		rainbow.Issuer != "https://login.example.com/rainbow/10086/wx" ||
+		rainbow.Issuer != "https://login.example.com/rainbow/10086" ||
 		rainbow.RequireEmail == nil || *rainbow.RequireEmail {
 		t.Fatalf("unexpected rainbow provider: %+v", rainbow)
 	}
 	e.call("PATCH", base+"rainbow-bad", `{"display_name":"Bad","client_id":"1","client_secret":"s","rainbow_type":"bad/type"}`, 400, nil)
+	e.call("PATCH", base+"rainbow-bad", `{"display_name":"Bad","client_id":"1","client_secret":"s","rainbow_types":[]}`, 400, nil)
+	e.call("PATCH", base+"rainbow-bad", `{"display_name":"Bad","client_id":"1","client_secret":"s","rainbow_types":["qq","bad/type"]}`, 400, nil)
+	e.call("PATCH", base+"rainbow-bad", `{"display_name":"Bad","client_id":"1","client_secret":"s","rainbow_types":["c1","c2","c3","c4","c5","c6","c7","c8","c9","c10","c11","c12","c13","c14","c15","c16","c17"]}`, 400, nil)
+	e.call("PATCH", base+"github", `{"rainbow_types":["qq"]}`, 400, nil)
+
+	// Multi-channel Rainbow deduplicates & lowercases, preserves order, and persists single site issuer
+	var rainbowMulti db.Provider
+	e.call("PATCH", base+"rainbow-multi", `{
+		"display_name": "彩虹聚合登录",
+		"enabled": true,
+		"client_id": "10099",
+		"client_secret": "sensitive-value",
+		"base_url": "https://login.example.com",
+		"rainbow_types": ["QQ", "wx", "alipay", "qq"]
+	}`, 200, &rainbowMulti)
+	if rainbowMulti.RainbowType != "qq" ||
+		len(rainbowMulti.RainbowTypes) != 3 ||
+		rainbowMulti.RainbowTypes[0] != "qq" || rainbowMulti.RainbowTypes[1] != "wx" || rainbowMulti.RainbowTypes[2] != "alipay" ||
+		rainbowMulti.Issuer != "https://login.example.com/rainbow/10099" || !rainbowMulti.Configured || !rainbowMulti.Available {
+		t.Fatalf("unexpected multi-channel rainbow provider: %+v", rainbowMulti)
+	}
+	// Updating enabled flag preserves existing rainbow_types
+	e.call("PATCH", base+"rainbow-multi", `{"enabled": false}`, 200, &rainbowMulti)
+	if rainbowMulti.Available || len(rainbowMulti.RainbowTypes) != 3 || rainbowMulti.RainbowTypes[1] != "wx" {
+		t.Fatalf("expected rainbow_types preserved on toggle: %+v", rainbowMulti)
+	}
+	// Re-enable for PublicProviders check
+	e.call("PATCH", base+"rainbow-multi", `{"enabled": true}`, 200, &rainbowMulti)
+	// Brand-new Rainbow with neither rainbow_types nor rainbow_type defaults to ["qq"]
+	var rainbowDefault db.Provider
+	e.call("PATCH", base+"rainbow-def", `{"display_name":"默认彩虹","enabled":true,"client_id":"10100","client_secret":"sensitive-value"}`, 200, &rainbowDefault)
+	if rainbowDefault.RainbowType != "qq" || len(rainbowDefault.RainbowTypes) != 1 || rainbowDefault.RainbowTypes[0] != "qq" {
+		t.Fatalf("unexpected default rainbow channels: %+v", rainbowDefault)
+	}
 
 	// 3. Custom OAuth2 with explicit endpoints, scopes, mapping, trust_email
 	var oauth2Prov db.Provider
@@ -153,38 +188,42 @@ func TestCustomOAuth2MIAOMCRainbowAndDelete(t *testing.T) {
 		t.Fatalf("unexpected custom oauth2 provider: %+v", oauth2Prov)
 	}
 
-	// Verify PublicProviders exposes protocol and rainbow_type (only for rainbow)
+	// Verify PublicProviders exposes protocol, rainbow_type, and rainbow_types (only for rainbow)
 	pub, err := db.PublicProviders(t.Context(), e.db, e.cfg, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	foundRainbow, foundMIAOMC := false, false
+	foundRainbow, foundMulti, foundMIAOMC := false, false, false
 	for _, item := range pub {
 		switch item["provider_key"] {
 		case "rainbow-wx":
 			foundRainbow = true
-			if item["protocol"] != "rainbow" || item["rainbow_type"] != "wx" || item["enabled"] != true {
+			rts, ok := item["rainbow_types"].([]string)
+			if item["protocol"] != "rainbow" || item["rainbow_type"] != "wx" || !ok || len(rts) != 1 || rts[0] != "wx" || item["enabled"] != true {
 				t.Fatalf("public rainbow mismatch: %+v", item)
+			}
+		case "rainbow-multi":
+			foundMulti = true
+			rts, ok := item["rainbow_types"].([]string)
+			if item["protocol"] != "rainbow" || item["rainbow_type"] != "qq" || !ok || len(rts) != 3 || rts[0] != "qq" || rts[1] != "wx" || rts[2] != "alipay" || item["enabled"] != true {
+				t.Fatalf("public multi rainbow mismatch: %+v", item)
 			}
 		case "miaomc-main":
 			foundMIAOMC = true
-			if item["protocol"] != "miaomc" || item["rainbow_type"] != nil || item["enabled"] != true {
+			if item["protocol"] != "miaomc" || item["rainbow_type"] != nil || item["rainbow_types"] != nil || item["enabled"] != true {
 				t.Fatalf("public miaomc mismatch: %+v", item)
 			}
 		}
 	}
-	if !foundRainbow || !foundMIAOMC {
+	if !foundRainbow || !foundMulti || !foundMIAOMC {
 		t.Fatalf("missing custom providers in PublicProviders: %+v", pub)
 	}
 
-	// Built-in providers cannot be deleted
-	for _, builtin := range []string{"google", "entra", "github", "qq"} {
-		e.call("DELETE", base+builtin, "", 400, nil)
-	}
-	// Missing custom provider returns 404
+	// Missing provider and non-login provider return 404
 	e.call("DELETE", base+"custom-missing", "", 404, nil)
+	e.call("DELETE", base+"google_drive", "", 404, nil)
 
-	// Insert dependent oauth_states and user_identities to verify full transactional cleanup
+	// Insert dependent oauth_states and user_identities to verify full transactional cleanup for custom provider
 	e.exec(`INSERT INTO oauth_states(state_hash,session_id,user_id,provider_key,purpose,redirect_uri,return_to,code_verifier_enc,nonce,expires_at,created_at) VALUES('h1','s1','','miaomc-main','login','https://drive.example/oauth/miaomc-main/login/callback','/','','','2099-01-01T00:00:00Z','2026-01-01T00:00:00Z')`)
 	e.exec(`INSERT INTO user_identities(id,user_id,provider_key,issuer,subject,email,email_verified,tenant_id,display_name,created_at,updated_at) VALUES('idn-m1','usr-admin','miaomc-main','iss','sub','','0','','n','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`)
 
@@ -195,4 +234,112 @@ func TestCustomOAuth2MIAOMCRainbowAndDelete(t *testing.T) {
 	e.checkInt(0, "SELECT COUNT(*) FROM system_settings WHERE key IN ('provider:miaomc-main','login:miaomc-main')")
 	e.checkInt(1, "SELECT COUNT(*) FROM audit_logs WHERE action='admin.login.delete' AND target_id='miaomc-main'")
 	e.checkInt(0, "SELECT COUNT(*) FROM system_settings WHERE value_json LIKE '%sensitive-value%'")
+}
+
+func TestBuiltinAndQQDeleteAndReconfigure(t *testing.T) {
+	e := newAdminEnv(t)
+	e.cfg.BaseURL = "https://drive.example"
+	e.cfg.GitHubLogin.RedirectURI = e.cfg.BaseURL + "/oauth/github/login/callback"
+	const base = "settings/oauth-login/"
+
+	findProvider := func(key string) (db.Provider, bool) {
+		var list []db.Provider
+		e.call("GET", "settings/oauth-login", "", 200, &list)
+		for _, p := range list {
+			if p.ProviderKey == key {
+				return p, true
+			}
+		}
+		return db.Provider{}, false
+	}
+
+	// Unconfigured built-ins start with configured=false, enabled=false, available=false
+	for _, key := range []string{"google", "entra", "github"} {
+		p, ok := findProvider(key)
+		if !ok {
+			t.Fatalf("missing seeded built-in %s", key)
+		}
+		if p.Configured || p.Enabled || p.Ready || p.Available {
+			t.Fatalf("expected unconfigured built-in %s: %+v", key, p)
+		}
+	}
+
+	// Configure GitHub via PATCH
+	var gh db.Provider
+	e.call("PATCH", base+"github", `{
+		"display_name": "GitHub",
+		"enabled": true,
+		"client_id": "gh-client-1",
+		"client_secret": "sensitive-value"
+	}`, 200, &gh)
+	if !gh.Configured || !gh.Enabled || !gh.Ready || !gh.Available || !gh.SecretConfigured || gh.ClientID != "gh-client-1" {
+		t.Fatalf("expected configured github: %+v", gh)
+	}
+
+	// Insert dependent states and identities, then DELETE github
+	e.exec(`INSERT INTO oauth_states(state_hash,session_id,user_id,provider_key,purpose,redirect_uri,return_to,code_verifier_enc,nonce,expires_at,created_at) VALUES('h-gh','s-gh','','github','login','https://drive.example/oauth/github/login/callback','/','','','2099-01-01T00:00:00Z','2026-01-01T00:00:00Z')`)
+	e.exec(`INSERT INTO user_identities(id,user_id,provider_key,issuer,subject,email,email_verified,tenant_id,display_name,created_at,updated_at) VALUES('idn-gh1','usr-admin','github','https://github.com','gh-42','','0','','gh','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`)
+
+	e.call("DELETE", base+"github", "", 204, nil)
+	e.checkInt(1, "SELECT COUNT(*) FROM oauth_providers WHERE provider_key='github' AND enabled=0")
+	e.checkInt(0, "SELECT COUNT(*) FROM oauth_states WHERE provider_key='github'")
+	e.checkInt(0, "SELECT COUNT(*) FROM user_identities WHERE provider_key='github'")
+	e.checkInt(0, "SELECT COUNT(*) FROM system_settings WHERE key IN ('provider:github','login:github')")
+	e.checkInt(1, "SELECT COUNT(*) FROM audit_logs WHERE action='admin.login.delete' AND target_id='github'")
+
+	clearedGH, ok := findProvider("github")
+	if !ok {
+		t.Fatal("seeded github row should remain")
+	}
+	if clearedGH.Configured || clearedGH.Enabled || clearedGH.Ready || clearedGH.Available || clearedGH.SecretConfigured || clearedGH.ClientID != "" {
+		t.Fatalf("expected cleared github after delete: %+v", clearedGH)
+	}
+
+	// Re-configuring GitHub via PATCH restores configured, ready, and available
+	var restoredGH db.Provider
+	e.call("PATCH", base+"github", `{
+		"display_name": "GitHub",
+		"enabled": true,
+		"client_id": "gh-client-2",
+		"client_secret": "sensitive-value"
+	}`, 200, &restoredGH)
+	if !restoredGH.Configured || !restoredGH.Enabled || !restoredGH.Ready || !restoredGH.Available || !restoredGH.SecretConfigured || restoredGH.ClientID != "gh-client-2" {
+		t.Fatalf("expected restored github: %+v", restoredGH)
+	}
+
+	// Configure QQ, delete it (removes oauth_providers row), verify 404 on second delete, then re-configure
+	var qq db.Provider
+	e.call("PATCH", base+"qq", `{
+		"display_name": "QQ 互联",
+		"enabled": true,
+		"client_id": "qq-app-1",
+		"client_secret": "sensitive-value"
+	}`, 200, &qq)
+	if !qq.Configured || !qq.Enabled || !qq.Ready || !qq.Available {
+		t.Fatalf("expected configured qq: %+v", qq)
+	}
+	e.exec(`INSERT INTO oauth_states(state_hash,session_id,user_id,provider_key,purpose,redirect_uri,return_to,code_verifier_enc,nonce,expires_at,created_at) VALUES('h-qq','s-qq','','qq','login','https://drive.example/oauth/qq/login/callback','/','','','2099-01-01T00:00:00Z','2026-01-01T00:00:00Z')`)
+	e.exec(`INSERT INTO user_identities(id,user_id,provider_key,issuer,subject,email,email_verified,tenant_id,display_name,created_at,updated_at) VALUES('idn-qq1','usr-admin','qq','https://graph.qq.com','qq-42','','0','','qq','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`)
+
+	e.call("DELETE", base+"qq", "", 204, nil)
+	e.checkInt(0, "SELECT COUNT(*) FROM oauth_providers WHERE provider_key='qq'")
+	e.checkInt(0, "SELECT COUNT(*) FROM oauth_states WHERE provider_key='qq'")
+	e.checkInt(0, "SELECT COUNT(*) FROM user_identities WHERE provider_key='qq'")
+	e.checkInt(0, "SELECT COUNT(*) FROM system_settings WHERE key IN ('provider:qq','login:qq')")
+	e.checkInt(1, "SELECT COUNT(*) FROM audit_logs WHERE action='admin.login.delete' AND target_id='qq'")
+	if _, ok := findProvider("qq"); ok {
+		t.Fatal("qq should be absent from login providers after delete")
+	}
+	e.call("DELETE", base+"qq", "", 404, nil)
+
+	var restoredQQ db.Provider
+	e.call("PATCH", base+"qq", `{
+		"display_name": "QQ 互联",
+		"enabled": true,
+		"client_id": "qq-app-2",
+		"client_secret": "sensitive-value"
+	}`, 200, &restoredQQ)
+	if !restoredQQ.Configured || !restoredQQ.Enabled || !restoredQQ.Ready || !restoredQQ.Available || restoredQQ.ClientID != "qq-app-2" {
+		t.Fatalf("expected restored qq: %+v", restoredQQ)
+	}
 }

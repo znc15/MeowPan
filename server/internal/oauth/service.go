@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -79,6 +80,7 @@ type providerRow struct {
 	LoginSecret, Tenant string
 	BaseURL             string
 	RainbowType         string
+	RainbowTypes        []string
 	MIAOMCHeaders       *db.MIAOMCHeaders
 	RequireEmail        *bool
 	TrustEmail          bool
@@ -145,7 +147,12 @@ func (s *Service) loadProvider(ctx context.Context, key string) (*providerRow, *
 		p.Mapping = c.Mapping
 		p.BasicAuth = c.BasicAuth
 		p.BaseURL = c.BaseURL
-		p.RainbowType = c.RainbowType
+		p.RainbowTypes = db.NormalizeRainbowTypes(c.RainbowTypes, c.RainbowType)
+		if len(p.RainbowTypes) > 0 {
+			p.RainbowType = p.RainbowTypes[0]
+		} else {
+			p.RainbowType = c.RainbowType
+		}
 		p.MIAOMCHeaders = c.MIAOMCHeaders
 		p.RequireEmail = c.RequireEmail
 		p.TrustEmail = c.TrustEmail
@@ -225,6 +232,7 @@ func (s *Service) handleProviders(w http.ResponseWriter, r *http.Request) {
 type startRequest struct {
 	Purpose  string `json:"purpose"`
 	ReturnTo string `json:"return_to"`
+	Channel  string `json:"channel"`
 }
 
 func validPurposeForProvider(prov *providerRow, purpose string) bool {
@@ -468,7 +476,7 @@ func (s *Service) doStart(w http.ResponseWriter, r *http.Request, prov *provider
 		return
 	}
 	if prov.Protocol == "rainbow" {
-		s.startRainbow(w, r, prov, purpose, sessionID, userID, returnTo)
+		s.startRainbow(w, r, prov, purpose, sessionID, userID, returnTo, req.Channel)
 		return
 	}
 
@@ -728,7 +736,18 @@ func (s *Service) handleCallback(w http.ResponseWriter, r *http.Request) {
 			redirectOAuthError(w, r, safeReturn, "invalid_request")
 			return
 		}
-		loginType := firstNonEmptyStr(q.Get("type"), prov.RainbowType, "qq")
+		expectedChannel := strings.ToLower(strings.TrimSpace(nonce))
+		queryType := strings.ToLower(strings.TrimSpace(q.Get("type")))
+		if queryType != "" && expectedChannel != "" && queryType != expectedChannel {
+			redirectOAuthError(w, r, safeReturn, "invalid_request")
+			return
+		}
+		allowed := prov.rainbowTypes()
+		loginType := firstNonEmptyStr(expectedChannel, queryType, allowed[0])
+		if !slices.Contains(allowed, loginType) {
+			redirectOAuthError(w, r, safeReturn, "invalid_request")
+			return
+		}
 		ident, err := s.completeRainbowCallback(r.Context(), prov, loginType, code)
 		if err != nil {
 			s.audit(r.Context(), "oauth.token_exchange_failed", "", "", "", "", "warn", map[string]any{

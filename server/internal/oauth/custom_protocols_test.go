@@ -1,6 +1,7 @@
 package oauth
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -373,6 +374,234 @@ func TestRainbowAggregateLoginFlow(t *testing.T) {
 	mux.ServeHTTP(cb2Rec, cb2)
 	if !strings.Contains(cb2Rec.Header().Get("Location"), "registration_domain_denied") {
 		t.Fatalf("expected registration_domain_denied, got %q", cb2Rec.Header().Get("Location"))
+	}
+}
+
+func doStartWithChannel(t *testing.T, mux *http.ServeMux, provider, purpose, returnTo, channel string, principal *domain.Principal) (*httptest.ResponseRecorder, startData, *http.Cookie, *http.Cookie) {
+	t.Helper()
+	body := map[string]any{}
+	if purpose != "" {
+		body["purpose"] = purpose
+	}
+	if returnTo != "" {
+		body["return_to"] = returnTo
+	}
+	if channel != "" {
+		body["channel"] = channel
+	}
+	raw, _ := json.Marshal(body)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/oauth/"+provider+"/start", bytes.NewReader(raw))
+	req.Header.Set("Content-Type", "application/json")
+	if principal != nil {
+		req = req.WithContext(domain.ContextWithPrincipal(req.Context(), principal))
+	}
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	var env struct {
+		Data startData `json:"data"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &env)
+	var sid, st *http.Cookie
+	for _, c := range rec.Result().Cookies() {
+		switch c.Name {
+		case oauthSIDCookieName:
+			sid = c
+		case rainbowStateCookieName:
+			st = c
+		}
+	}
+	return rec, env.Data, sid, st
+}
+
+func TestRainbowMultiChannelAndBindFlow(t *testing.T) {
+	const (
+		appID  = "20088"
+		appKey = "rainbow-multi-secret"
+	)
+	var mu sync.Mutex
+	var loginTypes []string
+	var callbackTypes []string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/connect.php" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		q := r.URL.Query()
+		if q.Get("appid") != appID || q.Get("appkey") != appKey {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		ch := q.Get("type")
+		switch q.Get("act") {
+		case "login":
+			mu.Lock()
+			loginTypes = append(loginTypes, ch)
+			mu.Unlock()
+			if !strings.HasSuffix(q.Get("redirect_uri"), "/oauth/rainbow-multi/login/callback") {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"msg":  "succ",
+				"type": ch,
+				"url":  "https://idp.example/" + ch + "/authorize",
+			})
+		case "callback":
+			mu.Lock()
+			callbackTypes = append(callbackTypes, ch)
+			mu.Unlock()
+			code := q.Get("code")
+			if code == "" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"code": -1, "msg": "bad code"})
+				return
+			}
+			// Return identical social_uid for bind tests to prove QQ & WeChat distinguish by issuer
+			uid := "uid_" + code
+			if strings.HasPrefix(code, "bind-") {
+				uid = "shared_social_uid_42"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code":         0,
+				"msg":          "succ",
+				"type":         ch,
+				"access_token": "tok-" + ch,
+				"social_uid":   uid,
+				"nickname":     "User-" + ch,
+			})
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer srv.Close()
+
+	cfg := testConfig(t, srv.URL)
+	database := setupOAuthDB(t, cfg)
+	insertUser(t, database, "usr-owner", "owner@example.org", "admin")
+	ctx := context.Background()
+	sealed, err := cfg.Seal(appKey, "login:rainbow-multi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = database.WithTx(ctx, func(tx *db.Tx) error {
+		now := domain.NowUTC()
+		if _, e := tx.Exec(ctx, `INSERT INTO oauth_providers(provider_key,display_name,purpose,protocol,issuer,auth_url,token_url,userinfo_url,jwks_url,redirect_uri,scopes_json,pkce_enabled,nonce_enabled,enabled,updated_at)
+			VALUES('rainbow-multi','彩虹聚合','login','rainbow',?,?,?,?,'',?,'[]',0,0,1,?)`,
+			srv.URL+"/rainbow/"+appID, srv.URL+"/connect.php", srv.URL+"/connect.php", srv.URL+"/connect.php",
+			cfg.BaseURL+"/oauth/rainbow-multi/login/callback", now); e != nil {
+			return e
+		}
+		return db.PutSetting(ctx, tx, "login:rainbow-multi", db.LoginConfig{
+			ClientID:     appID,
+			SecretEnc:    sealed,
+			BaseURL:      srv.URL,
+			RainbowType:  "qq",
+			RainbowTypes: []string{"qq", "wx", "alipay"},
+			RequireEmail: boolPtr(false),
+		}, "usr-admin", now)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	authSvc := &fakeAuth{}
+	_, mux := newTestService(t, cfg, database, authSvc)
+
+	// 1. Unconfigured channel is rejected with 400
+	badRec, _, _, _ := doStartWithChannel(t, mux, "rainbow-multi", "login", "/files", "baidu", nil)
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("unconfigured channel expected 400, got %d %s", badRec.Code, badRec.Body.String())
+	}
+
+	// 2. Start with channel="wx", callback with mismatched ?type=qq is rejected
+	wxRec, wxData, wxSid, wxSt := doStartWithChannel(t, mux, "rainbow-multi", "login", "/files", "wx", nil)
+	if wxRec.Code != http.StatusOK || wxData.AuthorizeURL != "https://idp.example/wx/authorize" || wxSid == nil || wxSt == nil {
+		t.Fatalf("start wx failed: %d %+v %s", wxRec.Code, wxData, wxRec.Body.String())
+	}
+	mismatchReq := httptest.NewRequest(http.MethodGet, "/oauth/rainbow-multi/login/callback?type=qq&code=wx-mismatch", nil)
+	mismatchReq.AddCookie(wxSid)
+	mismatchReq.AddCookie(wxSt)
+	mismatchRec := httptest.NewRecorder()
+	mux.ServeHTTP(mismatchRec, mismatchReq)
+	if mismatchRec.Code != http.StatusSeeOther || !strings.Contains(mismatchRec.Header().Get("Location"), "oauth_error=invalid_request") {
+		t.Fatalf("expected invalid_request on type mismatch, got %d %q", mismatchRec.Code, mismatchRec.Header().Get("Location"))
+	}
+
+	// 3. Start with channel="wx" and complete callback (even without ?type= query param, uses stored nonce)
+	wxRec2, _, wxSid2, wxSt2 := doStartWithChannel(t, mux, "rainbow-multi", "login", "/wx-home", "wx", nil)
+	if wxRec2.Code != http.StatusOK {
+		t.Fatalf("start wx 2 failed: %d %s", wxRec2.Code, wxRec2.Body.String())
+	}
+	wxCb := httptest.NewRequest(http.MethodGet, "/oauth/rainbow-multi/login/callback?code=wx-login-1", nil)
+	wxCb.AddCookie(wxSid2)
+	wxCb.AddCookie(wxSt2)
+	wxCbRec := httptest.NewRecorder()
+	mux.ServeHTTP(wxCbRec, wxCb)
+	if wxCbRec.Code != http.StatusSeeOther || wxCbRec.Header().Get("Location") != "/wx-home" {
+		t.Fatalf("wx callback failed: %d %q %s", wxCbRec.Code, wxCbRec.Header().Get("Location"), wxCbRec.Body.String())
+	}
+
+	// 4. Start with omitted channel defaults to first configured channel ("qq")
+	qqRec, qqData, qqSid, qqSt := doStartWithChannel(t, mux, "rainbow-multi", "login", "/qq-home", "", nil)
+	if qqRec.Code != http.StatusOK || qqData.AuthorizeURL != "https://idp.example/qq/authorize" {
+		t.Fatalf("start default channel failed: %d %+v %s", qqRec.Code, qqData, qqRec.Body.String())
+	}
+	qqCb := httptest.NewRequest(http.MethodGet, "/oauth/rainbow-multi/login/callback?type=qq&code=qq-login-1", nil)
+	qqCb.AddCookie(qqSid)
+	qqCb.AddCookie(qqSt)
+	qqCbRec := httptest.NewRecorder()
+	mux.ServeHTTP(qqCbRec, qqCb)
+	if qqCbRec.Code != http.StatusSeeOther || qqCbRec.Header().Get("Location") != "/qq-home" {
+		t.Fatalf("qq callback failed: %d %q %s", qqCbRec.Code, qqCbRec.Header().Get("Location"), qqCbRec.Body.String())
+	}
+
+	// 5. Bind BOTH QQ and WeChat to the same user (usr-owner) and verify distinct issuers
+	owner := &domain.Principal{UserID: "usr-owner", Email: "owner@example.org", Role: domain.RoleAdmin, SessionID: "sess-owner"}
+	for _, ch := range []string{"qq", "wx"} {
+		bRec, bData, _, bSt := doStartWithChannel(t, mux, "rainbow-multi", "bind", "/settings", ch, owner)
+		if bRec.Code != http.StatusOK || bData.AuthorizeURL != "https://idp.example/"+ch+"/authorize" || bSt == nil {
+			t.Fatalf("bind start %s failed: %d %+v %s", ch, bRec.Code, bData, bRec.Body.String())
+		}
+		cbReq := httptest.NewRequest(http.MethodGet, "/oauth/rainbow-multi/login/callback?type="+ch+"&code=bind-"+ch, nil)
+		cbReq = cbReq.WithContext(domain.ContextWithPrincipal(cbReq.Context(), owner))
+		cbReq.AddCookie(bSt)
+		cbRec := httptest.NewRecorder()
+		mux.ServeHTTP(cbRec, cbReq)
+		if cbRec.Code != http.StatusSeeOther || cbRec.Header().Get("Location") != "/settings" {
+			t.Fatalf("bind callback %s failed: %d %q %s", ch, cbRec.Code, cbRec.Header().Get("Location"), cbRec.Body.String())
+		}
+	}
+
+	rows, err := database.Query(ctx, `SELECT issuer, subject FROM user_identities WHERE user_id='usr-owner' AND provider_key='rainbow-multi' ORDER BY issuer`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var gotIssuers []string
+	for rows.Next() {
+		var iss, sub string
+		if err := rows.Scan(&iss, &sub); err != nil {
+			t.Fatal(err)
+		}
+		if sub != "shared_social_uid_42" {
+			t.Fatalf("unexpected bound subject: %q", sub)
+		}
+		gotIssuers = append(gotIssuers, iss)
+	}
+	wantQQ := srv.URL + "/rainbow/" + appID + "/qq"
+	wantWX := srv.URL + "/rainbow/" + appID + "/wx"
+	if len(gotIssuers) != 2 || gotIssuers[0] != wantQQ || gotIssuers[1] != wantWX {
+		t.Fatalf("expected distinct QQ & WeChat issuers [%q %q], got %v", wantQQ, wantWX, gotIssuers)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(loginTypes) != 5 || loginTypes[0] != "wx" || loginTypes[1] != "wx" || loginTypes[2] != "qq" || loginTypes[3] != "qq" || loginTypes[4] != "wx" {
+		t.Fatalf("unexpected upstream login types: %v", loginTypes)
+	}
+	if len(callbackTypes) != 4 || callbackTypes[0] != "wx" || callbackTypes[1] != "qq" || callbackTypes[2] != "qq" || callbackTypes[3] != "wx" {
+		t.Fatalf("unexpected upstream callback types: %v", callbackTypes)
 	}
 }
 
