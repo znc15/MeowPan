@@ -141,7 +141,8 @@ func (s *Service) EmailVerificationRequired(ctx context.Context) (required bool,
 
 func (s *Service) sendRegistrationCode(r *http.Request) (any, error) {
 	var req struct {
-		Email string `json:"email"`
+		Email   string             `json:"email"`
+		Captcha *CaptchaSubmission `json:"captcha"`
 	}
 	if e := httpwrap.DecodeJSON(r, &req); e != nil {
 		return nil, e
@@ -161,6 +162,11 @@ func (s *Service) sendRegistrationCode(r *http.Request) (any, error) {
 	}
 	if totalUsers > 0 && !st.RegistrationEnabled {
 		return nil, domain.NewAPIError(http.StatusForbidden, domain.CodePermissionDenied, "当前未开放注册", false)
+	}
+	if totalUsers > 0 {
+		if apiErr := s.verifyCaptcha(ctx, r, "register", req.Captcha); apiErr != nil {
+			return nil, apiErr
+		}
 	}
 	var existing int
 	if e = s.database.QueryRow(ctx, `SELECT COUNT(*) FROM users WHERE LOWER(email) = ?`, email).Scan(&existing); e != nil {

@@ -38,12 +38,14 @@ const (
 
 // Service implements domain.AuthService and owns password, session, CSRF, and quota accounting.
 type Service struct {
-	database  *db.DB
-	cfg       *config.Config
-	cache     *cache.Cache
-	sendCode  func(context.Context, db.RegistrationPolicy, string, string, string) error
-	sendReset func(context.Context, db.RegistrationPolicy, string, string, string) error
-	now       func() time.Time
+	database         *db.DB
+	cfg              *config.Config
+	cache            *cache.Cache
+	sendCode         func(context.Context, db.RegistrationPolicy, string, string, string) error
+	sendReset        func(context.Context, db.RegistrationPolicy, string, string, string) error
+	now              func() time.Time
+	captchaClient    *http.Client
+	captchaEndpoints map[string]string
 }
 
 var _ domain.AuthService = (*Service)(nil)

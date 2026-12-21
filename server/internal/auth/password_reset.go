@@ -131,7 +131,8 @@ func (s *Service) requestPasswordReset(r *http.Request) (any, error) {
 		return nil, internalError()
 	}
 	var req struct {
-		Email string `json:"email"`
+		Email   string             `json:"email"`
+		Captcha *CaptchaSubmission `json:"captcha"`
 	}
 	if err := httpwrap.DecodeJSON(r, &req); err != nil {
 		return nil, err
@@ -148,6 +149,9 @@ func (s *Service) requestPasswordReset(r *http.Request) (any, error) {
 	baseURL, baseOK := s.resetBaseURL(ctx)
 	if !smtpConfigured(c) || !baseOK {
 		return nil, domain.NewAPIError(http.StatusServiceUnavailable, domain.CodeProviderError, "邮件服务暂不可用", false)
+	}
+	if apiErr := s.verifyCaptcha(ctx, r, "password_reset", req.Captcha); apiErr != nil {
+		return nil, apiErr
 	}
 	for _, rule := range []struct {
 		key    string

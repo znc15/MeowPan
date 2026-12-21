@@ -123,6 +123,8 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("DELETE /api/v1/admin/settings/oauth-login/{provider_key}", secure(respond(204, s.deleteLogin)))
 	mux.Handle("GET /api/v1/admin/settings", secure(respond(200, s.getSettings)))
 	mux.Handle("PATCH /api/v1/admin/settings", secure(respond(200, s.updateSettings)))
+	mux.Handle("GET /api/v1/admin/settings/captcha", secure(respond(200, s.getCaptcha)))
+	mux.Handle("PUT /api/v1/admin/settings/captcha", secure(respond(200, s.updateCaptcha)))
 	mux.Handle("POST /api/v1/admin/settings/assets/{slot}", secure(s.HandleUploadSiteAsset))
 	mux.Handle("DELETE /api/v1/admin/settings/assets/{slot}", secure(s.HandleDeleteSiteAsset))
 	mux.Handle("GET /api/v1/admin/oauth-providers", secure(respond(200, s.listProviders)))

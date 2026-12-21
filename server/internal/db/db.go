@@ -90,6 +90,7 @@ func InvalidateSettingsWithCache(ctx context.Context, c *cache.Cache) {
 	}
 	c.Delete(ctx, settingsCacheKey)
 	c.Delete(ctx, publicProvidersCacheKey)
+	c.Delete(ctx, captchaCacheKey)
 	c.DeletePrefix(ctx, "providers:")
 }
 

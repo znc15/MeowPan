@@ -91,10 +91,11 @@ func (s *Service) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Email            string `json:"email"`
-		Name             string `json:"name"`
-		Password         string `json:"password"`
-		VerificationCode string `json:"verification_code"`
+		Email            string             `json:"email"`
+		Name             string             `json:"name"`
+		Password         string             `json:"password"`
+		VerificationCode string             `json:"verification_code"`
+		Captcha          *CaptchaSubmission `json:"captcha"`
 	}
 	if apiErr := httpwrap.DecodeJSON(r, &req); apiErr != nil {
 		httpwrap.WriteError(w, r, apiErr)
@@ -119,8 +120,38 @@ func (s *Service) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ctx := r.Context()
+	var totalUsersPre int
+	if err := s.database.QueryRow(ctx, `SELECT COUNT(*) FROM users`).Scan(&totalUsersPre); err != nil {
+		httpwrap.WriteError(w, r, internalError())
+		return
+	}
+	if totalUsersPre > 0 {
+		stPre, err := db.Settings(ctx, s.database, s.cfg)
+		if err != nil {
+			httpwrap.WriteError(w, r, internalError())
+			return
+		}
+		if !stPre.RegistrationEnabled {
+			httpwrap.WriteError(w, r, domain.NewAPIError(http.StatusForbidden, domain.CodePermissionDenied, "当前未开放注册", false))
+			return
+		}
+		regPre, err := db.Registration(ctx, s.database)
+		if err != nil {
+			httpwrap.WriteError(w, r, internalError())
+			return
+		}
+		skipCaptcha := (stPre.RequireEmailVerification || regPre.Restricted()) && strings.TrimSpace(req.VerificationCode) != ""
+		if !skipCaptcha {
+			if apiErr := s.verifyCaptcha(ctx, r, "register", req.Captcha); apiErr != nil {
+				httpwrap.WriteError(w, r, apiErr)
+				return
+			}
+		}
+	}
+
 	if req.VerificationCode != "" {
-		if ok, _ := s.database.CheckRateLimit(r.Context(), "registration:verify:"+email, 10, 10*time.Minute); !ok {
+		if ok, _ := s.database.CheckRateLimit(ctx, "registration:verify:"+email, 10, 10*time.Minute); !ok {
 			httpwrap.WriteError(w, r, domain.NewAPIError(429, domain.CodeRateLimited, "验证次数过多，请稍后重试", true))
 			return
 		}
@@ -130,7 +161,6 @@ func (s *Service) handleRegister(w http.ResponseWriter, r *http.Request) {
 		httpwrap.WriteError(w, r, internalError())
 		return
 	}
-	ctx := r.Context()
 	nowStr := formatTime(time.Now())
 	userID := "usr-" + uuid.NewString()
 	avatarText := avatarTextFor(name, email)
@@ -226,10 +256,11 @@ func (s *Service) handleRegister(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) handleLogin(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Email      string `json:"email"`
-		Password   string `json:"password"`
-		RememberMe bool   `json:"remember_me"`
-		TOTP       string `json:"totp_code"`
+		Email      string             `json:"email"`
+		Password   string             `json:"password"`
+		RememberMe bool               `json:"remember_me"`
+		TOTP       string             `json:"totp_code"`
+		Captcha    *CaptchaSubmission `json:"captcha"`
 	}
 	if apiErr := httpwrap.DecodeJSON(r, &req); apiErr != nil {
 		httpwrap.WriteError(w, r, apiErr)
@@ -249,6 +280,10 @@ func (s *Service) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
+	if apiErr := s.verifyCaptcha(ctx, r, "login", req.Captcha); apiErr != nil {
+		httpwrap.WriteError(w, r, apiErr)
+		return
+	}
 	bucketKey := "login:" + clientIP(r) + ":" + email
 	allowed, retryAfter := s.checkRateLimit(ctx, bucketKey, loginRateLimit, loginRateWindow)
 	if !allowed {

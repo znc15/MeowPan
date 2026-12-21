@@ -176,6 +176,11 @@ func BuildApp(ctx context.Context, cfg *config.Config, openapiPath string) (*Ser
 			httpwrap.WriteError(w, r, nil)
 			return
 		}
+		captchaCfg, err := db.Captcha(r.Context(), database)
+		if err != nil {
+			httpwrap.WriteError(w, r, nil)
+			return
+		}
 		features := cfg.Features
 		features.RegistrationEnabled = st.RegistrationEnabled
 		features.DriveEnabled = st.DriveEnabled
@@ -226,6 +231,7 @@ func BuildApp(ctx context.Context, cfg *config.Config, openapiPath string) (*Ser
 			"needs_setup":     needsSetup,
 			"web_mode":        cfg.WebMode,
 			"features":        features,
+			"captcha":         db.PublicCaptcha(captchaCfg),
 			"oauth_providers": providers,
 			"authenticated":   false,
 		}

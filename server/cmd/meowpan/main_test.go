@@ -412,6 +412,56 @@ func TestAdminSettingsAcrossRestart(t *testing.T) {
 	if st["site_name"] != "云盘" || st["default_policy_id"] != "new-local" || st["registration_enabled"] != true {
 		t.Fatal("settings merge")
 	}
+
+	// Bootstrap exposes sanitized public CAPTCHA config and never leaks secret material.
+	bootBefore := call("GET", "bootstrap", nil, 200)
+	capBefore, ok := bootBefore["captcha"].(map[string]any)
+	if !ok || capBefore["provider"] != "none" || capBefore["site_key"] != "" {
+		t.Fatalf("default bootstrap captcha: %+v", bootBefore["captcha"])
+	}
+	const captchaSecret = "bootstrap-never-leak-secret-999"
+	call("PUT", "admin/settings/captcha", map[string]any{
+		"provider":            "recaptcha_v3",
+		"site_key":            "rc3-public-key",
+		"secret":              captchaSecret,
+		"scenes":              map[string]any{"login": true, "register": true, "password_reset": false},
+		"recaptcha_cn":        true,
+		"recaptcha_min_score": 0.6,
+	}, 200)
+	bootResp, bootRaw := doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/bootstrap", "", nil)
+	if bootResp.StatusCode != http.StatusOK {
+		t.Fatalf("bootstrap after captcha update: %d", bootResp.StatusCode)
+	}
+	if strings.Contains(string(bootRaw), captchaSecret) || strings.Contains(string(bootRaw), "secret_enc") || strings.Contains(string(bootRaw), "secret_configured") {
+		t.Fatalf("bootstrap leaked captcha secret: %s", string(bootRaw))
+	}
+	var bootEnv struct {
+		Data struct {
+			Captcha struct {
+				Provider    string `json:"provider"`
+				SiteKey     string `json:"site_key"`
+				RecaptchaCN bool   `json:"recaptcha_cn"`
+				Scenes      struct {
+					Login         bool `json:"login"`
+					Register      bool `json:"register"`
+					PasswordReset bool `json:"password_reset"`
+				} `json:"scenes"`
+			} `json:"captcha"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(bootRaw, &bootEnv); err != nil {
+		t.Fatal(err)
+	}
+	if bootEnv.Data.Captcha.Provider != "recaptcha_v3" || bootEnv.Data.Captcha.SiteKey != "rc3-public-key" ||
+		!bootEnv.Data.Captcha.RecaptchaCN || !bootEnv.Data.Captcha.Scenes.Login || !bootEnv.Data.Captcha.Scenes.Register || bootEnv.Data.Captcha.Scenes.PasswordReset {
+		t.Fatalf("unexpected bootstrap captcha: %+v", bootEnv.Data.Captcha)
+	}
+	// Reset CAPTCHA to none so the remaining visitor registration test proceeds normally.
+	call("PUT", "admin/settings/captcha", map[string]any{
+		"provider": "none",
+		"scenes":   map[string]any{"login": false, "register": false, "password_reset": false},
+	}, 200)
+
 	user := call("POST", "auth/register", visitor, 201)["user"].(map[string]any)
 	if user["group_id"] != group["id"] || user["quota_limit_bytes"] != "1024" || user["role"] != "user" {
 		t.Fatal("new user defaults")
