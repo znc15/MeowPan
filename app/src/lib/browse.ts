@@ -27,7 +27,7 @@ export interface BrowsePage extends PageMeta {
   category_ids?: Record<string, string[]>;
 }
 
-interface BrowseResult {
+export interface BrowseResult {
   data: NodeDTO[];
   page: BrowsePage;
 }

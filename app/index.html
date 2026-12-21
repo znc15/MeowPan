@@ -45,6 +45,20 @@
         root.dataset.seed = prefs.seed || 'blue';
         root.dataset.shape = prefs.shape || 'standard';
         root.dataset.density = prefs.density || 'comfortable';
+        if (
+          !root.hasAttribute('data-offline-shell') &&
+          navigator.onLine !== false &&
+          !/^\/(?:s|reports)\//.test(location.pathname)
+        ) {
+          try {
+            const promise = fetch('/api/v1/bootstrap', {
+              credentials: 'include',
+              headers: { Accept: 'application/json' },
+            });
+            promise.catch(() => {});
+            window.__mpBoot = { promise };
+          } catch {}
+        }
       })();
     </script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -54,17 +68,31 @@
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230B57D0'/%3E%3Cpath d='M10 21h12.5a4.5 4.5 0 0 0 .7-8.95A6 6 0 0 0 11.4 10.5 4.2 4.2 0 0 0 10 21Z' fill='%23fff'/%3E%3C/svg%3E"
     />
     <title>MeowPan</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
+    <link rel="dns-prefetch" href="https://fonts.googleapis.com" />
+    <link rel="dns-prefetch" href="https://fonts.gstatic.com" />
     <link
       rel="stylesheet"
       href="https://cdn.jsdelivr.net/npm/harmonyos-sans-sc-webfont-splitted@1.1.0/dist/index.css"
+      media="print"
+      onload="this.media='all'"
     />
     <link
       rel="stylesheet"
       href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
+      media="print"
+      onload="this.media='all'"
     />
+    <noscript>
+      <link
+        rel="stylesheet"
+        href="https://cdn.jsdelivr.net/npm/harmonyos-sans-sc-webfont-splitted@1.1.0/dist/index.css"
+      />
+      <link
+        rel="stylesheet"
+        href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
+      />
+    </noscript>
   </head>
   <body class="overflow-hidden select-none">
     <div id="root" class="contents"></div>

@@ -1,6 +1,8 @@
 import { Icon } from '../ui/Icon';
 import { useApp } from '../../lib/store';
 import { messages } from '../../lib/i18n';
+import { prefetchProps } from '../../lib/prefetch';
+import { workspaceLoaders } from '../../lib/routeLoaders';
 import type { NavKey } from '../../lib/types';
 
 const MOB_MAP: Partial<Record<NavKey, number>> = {
@@ -62,11 +64,22 @@ export default function MobileNav() {
         {items.map((item, itemIdx) => {
           const isActive = itemIdx === idx;
           const isTransferSlot = item.key === 'tasks' && !offlineEnabled;
+          const prefetchHandlers =
+            item.key === 'tasks'
+              ? isTransferSlot
+                ? prefetchProps('workspace:transferWidget', workspaceLoaders.transferWidget)
+                : prefetchProps('workspace:tasks', workspaceLoaders.tasks)
+              : item.key === 'shares'
+                ? prefetchProps('workspace:shares', workspaceLoaders.shares)
+                : item.key === 'profile'
+                  ? prefetchProps('workspace:settings', workspaceLoaders.settings)
+                  : {};
           return (
             <button
               key={item.key}
               data-nav={item.key}
               type="button"
+              {...prefetchHandlers}
               className={`flex min-h-[52px] min-w-0 flex-col items-center justify-center gap-0.5 px-1 text-[12px] font-medium md-text-variant${
                 isActive ? ' active' : ''
               }`}

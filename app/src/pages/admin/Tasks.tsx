@@ -8,7 +8,7 @@ import { taskNames } from '../../lib/resources';
 import { transferInfo, transferNamesEn } from '../../lib/transferJob';
 import { useJobAction } from '../../lib/useJobAction';
 import Picker from '../../components/ui/Select';
-import Spinner from '../../components/ui/Spinner';
+import { TableSkeleton, type TableSkeletonColumn } from '../../components/ui/Skeleton';
 import { Check, Editor, Input, Field, PagedFields } from './forms';
 import Aria2Panel from './Aria2Panel';
 import {
@@ -442,12 +442,27 @@ function Nodes({ visible }: { visible: boolean }) {
     if (!wasVisible.current && visible && !busy) reload();
     wasVisible.current = visible;
   }, [visible, busy, reload]);
+  const nodeSkeletonColumns: TableSkeletonColumn[] = en
+    ? [
+        { label: 'Node / region', kind: 'dual' },
+        { label: 'Engine / destination', kind: 'dual', width: '160px' },
+        { label: 'Groups / speed limit', kind: 'dual', width: '170px' },
+        { label: 'Status / last check', kind: 'badge', width: '140px' },
+        { label: 'Actions', kind: 'actions', width: '120px', align: 'right' },
+      ]
+    : [
+        { label: '名称 / 地区', kind: 'dual' },
+        { label: '引擎 / 保存位置', kind: 'dual', width: '160px' },
+        { label: '用户组 / 限速', kind: 'dual', width: '170px' },
+        { label: '状态 / 最近检查', kind: 'badge', width: '140px' },
+        { label: '操作', kind: 'actions', width: '120px', align: 'right' },
+      ];
   const nodesSettled = initialNodes !== undefined || Boolean(source.error);
   const groupsSettled = groupList !== undefined || Boolean(groups.error);
   if (!nodesSettled || !groupsSettled) {
     return (
-      <div className={visible ? 'flex flex-1 flex-col' : undefined} hidden={!visible}>
-        <Spinner centered />
+      <div className="adm-panel task-nodes" hidden={!visible}>
+        <TableSkeleton bordered={false} toolbar rows={6} columns={nodeSkeletonColumns} />
       </div>
     );
   }
@@ -467,7 +482,11 @@ function Nodes({ visible }: { visible: boolean }) {
   return (
     <div className="adm-panel task-nodes" hidden={!visible}>
       <ErrorBar message={groups.error} retry={groups.reload} />
-      <Resource source={source} keepPrevious>
+      <Resource
+        source={source}
+        keepPrevious
+        fallback={<TableSkeleton bordered={false} toolbar rows={6} columns={nodeSkeletonColumns} />}
+      >
         {(nodes) => {
           const enabled = nodes.filter((n) => n.enabled);
           const failed = enabled.filter((n) => errors.has(n.id));
@@ -1011,9 +1030,22 @@ function JobList({ filters, active }: { filters: Filters; active: boolean }) {
   const running = data?.items.some((j) => j.status === 'queued' || j.status === 'running');
   useVisibleRefresh(reload, active && !!running && !busy && !cancel, 10_000);
 
-  if (!initialJobs) {
-    if (source.error) return <ErrorBar message={source.error} retry={reload} />;
-    return <Spinner centered />;
+  const jobSkeletonColumns: TableSkeletonColumn[] = en
+    ? [
+        { label: 'Task / owner', kind: 'dual' },
+        { label: 'Status / progress', kind: 'progress', width: '180px' },
+        { label: 'Execution details', kind: 'dual', width: '210px' },
+        { label: 'Updated / actions', kind: 'actions', width: '160px', align: 'right' },
+      ]
+    : [
+        { label: '任务 / 所属用户', kind: 'dual' },
+        { label: '状态 / 进度', kind: 'progress', width: '180px' },
+        { label: '执行详情', kind: 'dual', width: '210px' },
+        { label: '更新时间 / 操作', kind: 'actions', width: '160px', align: 'right' },
+      ];
+
+  if (!initialJobs && source.error) {
+    return <ErrorBar message={source.error} retry={reload} />;
   }
 
   async function act(job: AdminJob, action: JobAction) {
@@ -1082,7 +1114,11 @@ function JobList({ filters, active }: { filters: Filters; active: boolean }) {
           <RefreshCw size={16} />
         </button>
       </div>
-      <Results filters={filters} source={source}>
+      <Results
+        filters={filters}
+        source={source}
+        fallback={<TableSkeleton bordered={false} rows={10} columns={jobSkeletonColumns} />}
+      >
         {({ items, page }) => (
           <Table
             page={page}

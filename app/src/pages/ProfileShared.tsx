@@ -4,7 +4,7 @@ import { useAction } from '../lib/resources';
 import { Notice, Popup } from '../components/ui/Common';
 import CollectionSearch from '../components/ui/CollectionSearch';
 import Select from '../components/ui/Select';
-import Spinner from '../components/ui/Spinner';
+import { ListSkeleton } from '../components/ui/Skeleton';
 import { isNonChineseLocale } from '../lib/appearance';
 
 export function usePagedList<T>(
@@ -76,9 +76,11 @@ export function ProfileTools({
 export function ProfileReadout<T>({
   source,
   children,
+  fallback,
 }: {
   source: { data?: T; error?: string; reload: () => void };
   children: (data: T) => ReactNode;
+  fallback?: ReactNode;
 }) {
   const { state } = useApp();
   if (source.error)
@@ -90,7 +92,11 @@ export function ProfileReadout<T>({
         </button>
       </div>
     );
-  return source.data === undefined ? <Spinner /> : <>{children(source.data)}</>;
+  return source.data === undefined ? (
+    (fallback ?? <ListSkeleton rows={3} />)
+  ) : (
+    <>{children(source.data)}</>
+  );
 }
 
 export function ProfileEmpty({

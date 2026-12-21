@@ -14,13 +14,18 @@ import { Icon } from '../ui/Icon';
 import { useApp } from '../../lib/store';
 import { isNonChineseLocale, pickLocale } from '../../lib/appearance';
 import { emptyFileFilters } from '../../lib/browse';
-import { NewFolderDialog, NewMarkdownDialog } from '../../features/FileCreateDialogs';
-import OfflineTaskDialog from '../../features/OfflineTaskDialog';
+import {
+  NewFolderDialog,
+  NewMarkdownDialog,
+  OfflineTaskDialog,
+} from '../../features/LazyWorkspaceDialogs';
 import { DefaultShareLinks } from '../../features/SharedInbox';
 import { formatCapacityGB, messages } from '../../lib/i18n';
-import Spinner from '../ui/Spinner';
+import { prefetchProps } from '../../lib/prefetch';
+import { workspaceLoaders } from '../../lib/routeLoaders';
+import { DialogSkeleton } from '../ui/Skeleton';
 
-const SpaceReport = lazy(() => import('../../features/SpaceReport'));
+const SpaceReport = lazy(workspaceLoaders.spaceReport);
 
 export default function Sidebar({ startUploads }: { startUploads: (files: File[]) => void }) {
   const { state, set, patch, toast, goNav, openModal } = useApp();
@@ -353,6 +358,7 @@ export default function Sidebar({ startUploads }: { startUploads: (files: File[]
               state.nav === 'shares' ? ' active' : ''
             }`}
             title={t.nav.shares}
+            {...prefetchProps('workspace:shares', workspaceLoaders.shares)}
             onClick={() => {
               goNav('shares');
               set('selectedIds', new Set<string>());
@@ -378,6 +384,7 @@ export default function Sidebar({ startUploads }: { startUploads: (files: File[]
                 state.nav === 'tasks' ? ' active' : ''
               }`}
               title={t.nav.tasks}
+              {...prefetchProps('workspace:tasks', workspaceLoaders.tasks)}
               onClick={() => {
                 goNav('tasks');
                 set('selectedIds', new Set<string>());
@@ -402,6 +409,7 @@ export default function Sidebar({ startUploads }: { startUploads: (files: File[]
               state.nav === 'trash' ? ' active' : ''
             }`}
             title={t.nav.trash}
+            {...prefetchProps('workspace:trash', workspaceLoaders.trash)}
             onClick={() => {
               goNav('trash');
               set('selectedIds', new Set<string>());
@@ -428,9 +436,10 @@ export default function Sidebar({ startUploads }: { startUploads: (files: File[]
             type="button"
             data-sidebar-space
             aria-label={isNonChineseLocale(locale) ? 'Storage analysis' : '空间分析'}
+            {...prefetchProps('workspace:spaceReport', workspaceLoaders.spaceReport)}
             onClick={() =>
               openModal(
-                <Suspense fallback={<Spinner />}>
+                <Suspense fallback={<DialogSkeleton />}>
                   <SpaceReport />
                 </Suspense>,
               )
@@ -481,6 +490,7 @@ export default function Sidebar({ startUploads }: { startUploads: (files: File[]
               id="sidebar-upgrade-btn"
               type="button"
               className="md-btn-filled md-ripple flex h-9 items-center justify-center gap-1.5 rounded-[10px] px-2 text-[12px] font-semibold leading-none"
+              {...prefetchProps('workspace:billing', workspaceLoaders.billing)}
               onClick={() => goNav('billing')}
             >
               <Icon name="crown" className="h-3.5 w-3.5" />
@@ -491,6 +501,7 @@ export default function Sidebar({ startUploads }: { startUploads: (files: File[]
             id="webdav-btn"
             type="button"
             className="md-btn-tonal md-ripple flex h-9 items-center justify-center gap-1 rounded-[10px] text-[12px] font-semibold leading-none"
+            {...prefetchProps('workspace:settings', workspaceLoaders.settings)}
             onClick={() => {
               set('settingsTab', 'files');
               goNav('settings');

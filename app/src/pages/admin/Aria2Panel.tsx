@@ -20,7 +20,7 @@ import type { Aria2StatusDTO, Aria2TaskDTO, ManagedAria2StatusDTO } from '../../
 import { useApp } from '../../lib/store';
 import Pagination, { usePagination } from '../../components/ui/Pagination';
 import Select from '../../components/ui/Select';
-import Spinner from '../../components/ui/Spinner';
+import { Aria2Skeleton, FormSectionSkeleton } from '../../components/ui/Skeleton';
 import { admin, bytes, useResource, value } from './data';
 import { Editor, Field, Input } from './forms';
 import { isEnglish } from './adminTheme';
@@ -244,6 +244,7 @@ interface PanelSnapshot {
   tasksError?: unknown;
   options?: Record<string, string>;
   optionsError?: unknown;
+  actionError?: unknown;
 }
 
 export default function Aria2Panel({ active = true }: { active?: boolean }) {
@@ -265,7 +266,6 @@ export default function Aria2Panel({ active = true }: { active?: boolean }) {
   const [panel, setPanel] = useState<PanelSnapshot>();
   const [initialized, setInitialized] = useState(false);
   const [busy, setBusy] = useState('');
-  const [error, setError] = useState<unknown>();
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState(false);
   const [managedConfig, setManagedConfig] = useState(false);
@@ -359,15 +359,26 @@ export default function Aria2Panel({ active = true }: { active?: boolean }) {
     return () => window.clearInterval(timer);
   }, [active, live, nodeId, initialized, refresh]);
 
-  async function act(key: string, run: () => Promise<unknown>, message: string) {
+  async function act(
+    key: string,
+    run: () => Promise<unknown>,
+    message: string,
+    inlineToastOnly = false,
+  ) {
     setBusy(key);
-    setError(undefined);
+    setPanel((prev) =>
+      prev?.actionError !== undefined ? { ...prev, actionError: undefined } : prev,
+    );
     try {
       await run();
       if (message) toast(message, 'success');
       await refresh(true);
     } catch (e) {
-      setError(e);
+      const detail = reasonText(e, en);
+      toast(detail, 'error');
+      if (!inlineToastOnly) {
+        setPanel((prev) => (prev?.key === nodeId ? { ...prev, actionError: e } : prev));
+      }
     } finally {
       setBusy('');
     }
@@ -392,11 +403,11 @@ export default function Aria2Panel({ active = true }: { active?: boolean }) {
         />
       );
     }
-    return <Spinner centered label={en ? 'Loading' : '加载中'} />;
+    return <Aria2Skeleton label={en ? 'Loading' : '加载中'} />;
   }
 
   if (!initialized) {
-    return <Spinner centered label={en ? 'Loading' : '加载中'} />;
+    return <Aria2Skeleton label={en ? 'Loading' : '加载中'} />;
   }
 
   const info = panel?.key === nodeId ? panel.status : undefined;
@@ -435,8 +446,11 @@ export default function Aria2Panel({ active = true }: { active?: boolean }) {
     panel?.key === nodeId && panel.statusError !== undefined
       ? reasonText(panel.statusError, en)
       : undefined;
-  const topError =
-    (error !== undefined ? reasonText(error, en) : undefined) || statusError || visibleTaskError;
+  const actionError =
+    panel?.key === nodeId && panel.actionError !== undefined
+      ? reasonText(panel.actionError, en)
+      : undefined;
+  const topError = actionError || statusError || visibleTaskError;
 
   return (
     <div className="aria2">
@@ -449,7 +463,9 @@ export default function Aria2Panel({ active = true }: { active?: boolean }) {
               value={nodeId}
               options={nodeOptions}
               onChange={(next) => {
-                setError(undefined);
+                setPanel((prev) =>
+                  prev?.actionError !== undefined ? { ...prev, actionError: undefined } : prev,
+                );
                 setNodeId(next);
               }}
             />
@@ -472,7 +488,12 @@ export default function Aria2Panel({ active = true }: { active?: boolean }) {
             aria-label={en ? 'Refresh' : '刷新'}
             title={en ? 'Refresh' : '刷新'}
             disabled={!nodeId || !!busy}
-            onClick={() => setRevision((n) => n + 1)}
+            onClick={() => {
+              setPanel((prev) =>
+                prev?.actionError !== undefined ? { ...prev, actionError: undefined } : prev,
+              );
+              setRevision((n) => n + 1);
+            }}
           >
             <RefreshCw size={16} />
           </button>
@@ -495,7 +516,9 @@ export default function Aria2Panel({ active = true }: { active?: boolean }) {
       <ErrorBar
         message={topError}
         retry={() => {
-          setError(undefined);
+          setPanel((prev) =>
+            prev?.actionError !== undefined ? { ...prev, actionError: undefined } : prev,
+          );
           setRevision((n) => n + 1);
         }}
       />
@@ -709,7 +732,12 @@ export default function Aria2Panel({ active = true }: { active?: boolean }) {
                   type="button"
                   className="adm-secondary aria2-btn-compact"
                   disabled={!!busy}
-                  onClick={() => setRevision((n) => n + 1)}
+                  onClick={() => {
+                    setPanel((prev) =>
+                      prev?.actionError !== undefined ? { ...prev, actionError: undefined } : prev,
+                    );
+                    setRevision((n) => n + 1);
+                  }}
                 >
                   <RefreshCw size={14} />
                   {en ? 'Retry connection' : '重试连接'}
@@ -731,7 +759,6 @@ export default function Aria2Panel({ active = true }: { active?: boolean }) {
             >
               {list.map((task) => {
                 const pct = percent(task);
-                const done = task.status === 'complete';
                 return (
                   <tr key={task.gid}>
                     <td className="aria2-name">
@@ -783,31 +810,31 @@ export default function Aria2Panel({ active = true }: { active?: boolean }) {
                                 task.gid,
                                 () => admin.aria2.taskAction(nodeId, task.gid, 'pause'),
                                 en ? 'Task paused' : '任务已暂停',
+                                true,
                               )
                             }
                           >
                             <Pause size={15} />
                           </button>
-                        ) : (
-                          !done && (
-                            <button
-                              type="button"
-                              className="adm-icon"
-                              title={en ? 'Resume' : '继续'}
-                              aria-label={en ? 'Resume task' : '继续任务'}
-                              disabled={!!busy}
-                              onClick={() =>
-                                void act(
-                                  task.gid,
-                                  () => admin.aria2.taskAction(nodeId, task.gid, 'unpause'),
-                                  en ? 'Task resumed' : '任务已继续',
-                                )
-                              }
-                            >
-                              <Play size={15} />
-                            </button>
-                          )
-                        )}
+                        ) : task.status === 'paused' ? (
+                          <button
+                            type="button"
+                            className="adm-icon"
+                            title={en ? 'Resume' : '继续'}
+                            aria-label={en ? 'Resume task' : '继续任务'}
+                            disabled={!!busy}
+                            onClick={() =>
+                              void act(
+                                task.gid,
+                                () => admin.aria2.taskAction(nodeId, task.gid, 'unpause'),
+                                en ? 'Task resumed' : '任务已继续',
+                                true,
+                              )
+                            }
+                          >
+                            <Play size={15} />
+                          </button>
+                        ) : null}
                         <button
                           type="button"
                           className="adm-icon"
@@ -819,6 +846,7 @@ export default function Aria2Panel({ active = true }: { active?: boolean }) {
                               task.gid,
                               () => admin.aria2.taskAction(nodeId, task.gid, 'remove'),
                               en ? 'Task removed' : '任务已移除',
+                              true,
                             )
                           }
                         >
@@ -1268,7 +1296,11 @@ function OptionsEditor({
         options.error ? (
           <ErrorBar message={options.error} retry={options.reload} />
         ) : (
-          <Spinner label={en ? 'Loading' : '加载中'} />
+          <FormSectionSkeleton
+            sections={1}
+            fieldsPerSection={6}
+            label={en ? 'Loading' : '加载中'}
+          />
         )
       ) : (
         <Editor

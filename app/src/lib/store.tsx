@@ -3,6 +3,7 @@ import { useCategories, type Category } from './categories';
 import { useCollectionPage, type CollectionPage } from './useCollectionPage';
 import { workspaceDefaultsFor, type WorkspacePrefs } from './workspacePrefs';
 import { emptyFileFilters, fileQuery, isFileSearch, type BrowsePage } from './browse';
+import { invalidateBrowseCache } from './browseCache';
 import { useJobFeed } from './useJobFeed';
 import { useFileListing } from './useFileListing';
 import {
@@ -175,6 +176,15 @@ export interface AppState extends Appearance {
 
   activeShareOverlayId: string | null;
   shareUnlockedIds: Set<string>;
+}
+
+function setAuthHint(authed: boolean) {
+  try {
+    if (authed) localStorage.setItem('meowpan_auth_hint', '1');
+    else localStorage.removeItem('meowpan_auth_hint');
+  } catch {
+    // Storage unavailable.
+  }
 }
 
 export function loginRedirect() {
@@ -1116,17 +1126,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const finishLogin = useCallback(
     (user?: UserDTO) => {
       if (user) {
+        setAuthHint(true);
         syncPrefs(user, revision.current);
-        setState((prev) => ({
-          ...prev,
-          authenticated: true,
-          authReady: true,
-          needsSetup: false,
-          ...(prev.user.id === user.id
-            ? {}
-            : { ...accountFiles, ...workspaceDefaultsFor(user.preferences) }),
-          user: mapUserDTO(user),
-        }));
+        setState((prev) => {
+          if (prev.user.id !== user.id) invalidateBrowseCache();
+          return {
+            ...prev,
+            authenticated: true,
+            authReady: true,
+            needsSetup: false,
+            ...(prev.user.id === user.id
+              ? {}
+              : { ...accountFiles, ...workspaceDefaultsFor(user.preferences) }),
+            user: mapUserDTO(user),
+          };
+        });
       }
       history.replaceState({}, '', loginRedirect());
       syncLocation();
@@ -1264,6 +1278,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         mappedPolicies.find((p) => p.enabled) ??
         mappedPolicies[0];
       setState((prev) => {
+        if (prev.user.id !== me.user.id) invalidateBrowseCache();
         const current =
           prev.authenticated && prev.user.id === me.user.id
             ? mappedPolicies.find((p) => p.enabled && p.id === prev.defaultPolicyId)
@@ -1321,6 +1336,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const policies = boot.policies?.map(mapPolicyDTO) ?? [];
       const def = policies.find((p) => p.enabled && p.isDefault) ?? policies.find((p) => p.enabled);
       setState((prev) => {
+        if (boot.user && prev.user.id !== boot.user.id) invalidateBrowseCache();
         const current = prev.policies.find((p) => p.id === prev.defaultPolicyId);
         const selected =
           current && !current.isDefault
@@ -1384,7 +1400,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     void (async () => {
       try {
         const version = revision.current;
-        const boot = await api.bootstrap();
+        const boot = await api.bootstrap({ useEarly: true });
         if (!active) return;
         const mappedPolicies =
           boot.policies && boot.policies.length > 0
@@ -1397,6 +1413,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           mappedPolicies[0];
 
         if (boot.authenticated && boot.user) {
+          setAuthHint(true);
           syncPrefs(boot.user, version);
           if (location.pathname === '/login' && params.has('redirect')) finishLogin();
           const loc = parseInitialLocation();
@@ -1425,6 +1442,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
                 : null,
           }));
         } else {
+          setAuthHint(false);
+          invalidateBrowseCache();
           const loc = parseInitialLocation();
           const needsSetup = boot.needs_setup === true;
           setState((prev) => ({
@@ -1473,6 +1492,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(async () => {
     sessionVersion.current++;
+    setAuthHint(false);
+    invalidateBrowseCache();
     setToasts([]);
     setModal(null);
     try {

@@ -1,14 +1,24 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Bell, X } from 'lucide-react';
 import { requestData } from '../lib/api';
 import { isNonChineseLocale } from '../lib/appearance';
 import { sendDesktopNotification } from '../lib/desktopNotify';
+import { prefetchProps } from '../lib/prefetch';
 import { useApp } from '../lib/store';
-import NotificationSubscriptions from './NotificationSubscriptions';
-import Announcement, { AnnouncementList, type AnnouncementSummary } from './Announcement';
-import InboxList from './InboxList';
+import { ListSkeleton } from '../components/ui/Skeleton';
+import type { AnnouncementSummary } from './Announcement';
 import './notifications.css';
+
+const loadAnnouncement = () => import('./Announcement');
+const loadInboxList = () => import('./InboxList');
+const loadNotificationSubs = () => import('./NotificationSubscriptions');
+const Announcement = lazy(loadAnnouncement);
+const AnnouncementList = lazy(() =>
+  loadAnnouncement().then((m) => ({ default: m.AnnouncementList })),
+);
+const InboxList = lazy(loadInboxList);
+const NotificationSubscriptions = lazy(loadNotificationSubs);
 
 const path = '/api/v1/notifications';
 interface Summary {
@@ -109,6 +119,9 @@ function NotificationButton() {
         aria-label={[label, badge].filter(Boolean).join(en ? ', ' : '，')}
         title={badge || label}
         className="md-btn-organic-sq md-container-high md-text md-ctrl relative flex h-9 w-9 shrink-0 items-center justify-center sm:h-10 sm:w-10"
+        {...prefetchProps('workspace:notifications', () =>
+          Promise.all([loadInboxList(), loadAnnouncement()]),
+        )}
         onClick={() => setOpen(true)}
       >
         <Bell size={17} />
@@ -121,15 +134,18 @@ function NotificationButton() {
           </span>
         ) : null}
       </button>
-      {createPortal(
-        <Announcement
-          key={siteAnnouncement}
-          popup={summary?.announcements?.popup}
-          refresh={refresh}
-          blocked={open || !!overlay}
-        />,
-        document.body,
-      )}
+      {(siteAnnouncement || summary?.announcements?.popup) &&
+        createPortal(
+          <Suspense fallback={null}>
+            <Announcement
+              key={siteAnnouncement}
+              popup={summary?.announcements?.popup}
+              refresh={refresh}
+              blocked={open || !!overlay}
+            />
+          </Suspense>,
+          document.body,
+        )}
       {open &&
         createPortal(
           <Center
@@ -214,13 +230,21 @@ function Center({
             <X size={18} />
           </button>
         </header>
-        {tab === 'settings' ? (
-          <NotificationSubscriptions lock={setLocked} />
-        ) : tab === 'notices' ? (
-          <AnnouncementList refresh={refresh} stamp={summary?.server_time} />
-        ) : (
-          <InboxList refresh={refresh} count={summary?.unread} close={close} />
-        )}
+        <Suspense
+          fallback={
+            <div className="p-4">
+              <ListSkeleton rows={5} />
+            </div>
+          }
+        >
+          {tab === 'settings' ? (
+            <NotificationSubscriptions lock={setLocked} />
+          ) : tab === 'notices' ? (
+            <AnnouncementList refresh={refresh} stamp={summary?.server_time} />
+          ) : (
+            <InboxList refresh={refresh} count={summary?.unread} close={close} />
+          )}
+        </Suspense>
       </div>
     </dialog>
   );

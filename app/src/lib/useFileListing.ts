@@ -1,10 +1,15 @@
 import { useCallback, useLayoutEffect, useRef, type Dispatch, type SetStateAction } from 'react';
 import { formatApiErrorMessage, type NodeDTO } from './api';
 import { browseFiles, fileQuery, type BrowsePage } from './browse';
+import { getBrowseCache, getBrowseCacheEpoch, setBrowseCache } from './browseCache';
 import type { AppState } from './store';
 import type { FileItem, StoragePolicy } from './types';
 
 type Change = 'query' | 'page' | 'refresh';
+
+function browseContextKey(s: AppState): string {
+  return `${s.user.id ?? ''}\0${s.nav}\0${s.currentFolderId}\0${s.category?.id ?? ''}`;
+}
 
 export function useFileListing(
   state: AppState,
@@ -13,6 +18,7 @@ export function useFileListing(
 ) {
   const current = useRef(state);
   const pending = useRef<AbortController | null>(null);
+  const lastContext = useRef<string>('');
   const location = useRef<{ page: BrowsePage; id: string; query: string; select: boolean } | null>(
     null,
   );
@@ -37,24 +43,55 @@ export function useFileListing(
       if (requested) search.set('locate_id', requested.id);
       else if (typeof position === 'number') search.set('page', String(position));
       else if (position) search.set('cursor', position);
-      const hasCached = snapshot.files.length > 0;
-      let spinnerTimer: number | undefined;
-      if (hasCached) {
-        setState((prev) => ({ ...prev, loadingFiles: true, filesError: null }));
+
+      const userId = snapshot.user.id ?? '';
+      const cacheKey = !requested ? search.toString() : '';
+      const nextContext = browseContextKey(snapshot);
+      const contextChanged = Boolean(lastContext.current && lastContext.current !== nextContext);
+      lastContext.current = nextContext;
+
+      // Instant 0ms paint from bounded SWR cache when returning to a recently visited folder/query.
+      const cached = change === 'query' && cacheKey ? getBrowseCache(userId, cacheKey) : null;
+      if (cached) {
+        const cachedFiles = cached.data.map((node) => mapNode(node, current.current.policies));
+        const visible = new Set(cachedFiles.map((file) => file.id));
+        setState((prev) => {
+          if (prev.user.id !== snapshot.user.id || fileQuery(prev) !== params) return prev;
+          const inspected = prev.inspectedId;
+          return {
+            ...prev,
+            files: cachedFiles,
+            filePage: cached.page,
+            loadingFiles: false,
+            filesError: null,
+            selectedIds: new Set([...prev.selectedIds].filter((id) => visible.has(id))),
+            inspectedId:
+              inspected && visible.has(inspected) ? inspected : (cachedFiles[0]?.id ?? null),
+          };
+        });
+      } else if (change === 'query' && contextChanged) {
+        // Switching folders/views on cache miss shows the target skeleton immediately without stale-folder bleed.
+        setState((prev) => ({
+          ...prev,
+          files: [],
+          filePage: null,
+          loadingFiles: true,
+          filesError: null,
+          selectedIds: new Set<string>(),
+          inspectedId: null,
+        }));
       } else {
-        spinnerTimer = window.setTimeout(() => {
-          if (!signal.aborted) {
-            setState((prev) =>
-              prev.files.length === 0 ? { ...prev, loadingFiles: true, filesError: null } : prev,
-            );
-          }
-        }, 180);
+        setState((prev) => ({ ...prev, loadingFiles: true, filesError: null }));
       }
+
+      const cacheEpoch = getBrowseCacheEpoch();
       try {
         const result = await browseFiles(search, signal);
-        if (spinnerTimer !== undefined) window.clearTimeout(spinnerTimer);
         if (signal.aborted) return;
         pending.current = null;
+        if (cacheKey) {
+          setBrowseCache(userId, cacheKey, result, cacheEpoch);
+        }
         if (requested)
           location.current = {
             page: result.page,
@@ -85,11 +122,10 @@ export function useFileListing(
             inspectedId: inspected && visible.has(inspected) ? inspected : (files[0]?.id ?? null),
           };
         });
-        if (!requested && (change !== 'refresh' || changedPage)) {
+        if (!requested && !cached && (change !== 'refresh' || changedPage)) {
           document.getElementById('content-scroll')?.scrollTo(0, 0);
         }
       } catch (err) {
-        if (spinnerTimer !== undefined) window.clearTimeout(spinnerTimer);
         if (!signal.aborted)
           setState((prev) => ({
             ...prev,
@@ -116,6 +152,7 @@ export function useFileListing(
       return;
     }
     if (!query) {
+      lastContext.current = '';
       if (current.current.filePage || current.current.loadingFiles || current.current.fileTarget) {
         setState((prev) => ({
           ...prev,

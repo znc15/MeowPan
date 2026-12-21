@@ -1,17 +1,14 @@
 import { ShieldX, ArrowLeft } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useApp } from '../../lib/store';
-import Spinner from '../../components/ui/Spinner';
+import { AppBootSkeleton } from '../../components/ui/BootSkeleton';
 import { LanguageButton } from '../../lib/i18n/AppearanceButtons';
 import ThemeButton from '../../components/ui/ThemeButton';
 import { isNonChineseLocale } from '../../lib/appearance';
+import '../../styles/admin-mdui3.css';
 
 export function AdminSkeleton() {
-  return (
-    <main className="adm adm-gate">
-      <Spinner />
-    </main>
-  );
+  return <AppBootSkeleton mode="admin" />;
 }
 export function AdminGate({ children }: { children: ReactNode }) {
   const { state, goNav, set } = useApp();

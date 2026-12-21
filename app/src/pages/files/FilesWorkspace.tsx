@@ -1,4 +1,8 @@
-import Spinner from '../../components/ui/Spinner';
+import {
+  CardGridSkeleton,
+  TableSkeleton,
+  type TableSkeletonColumn,
+} from '../../components/ui/Skeleton';
 import { selectionClass } from '../../lib/select';
 import {
   useRef,
@@ -214,8 +218,37 @@ export default function FilesWorkspace() {
     if (state.selectedIds.size > 0) set('selectedIds', new Set<string>());
   };
 
-  if (state.loadingFiles && state.files.length === 0) {
-    return <Spinner centered />;
+  if ((state.loadingFiles || (!state.filePage && !state.filesError)) && state.files.length === 0) {
+    if (state.viewMode === 'grid') {
+      return <CardGridSkeleton variant="files" />;
+    }
+    const cols = state.listCols;
+    const skeletonColumns: TableSkeletonColumn[] = [
+      { kind: 'check', width: '44px' },
+      { label: sort.name, kind: 'avatar-text' },
+      ...(cols.policy
+        ? [{ label: en ? 'Storage' : '存储节点', kind: 'badge' as const, width: '96px' }]
+        : []),
+      ...(cols.size
+        ? [{ label: sort.size, kind: 'short' as const, width: '84px', align: 'right' as const }]
+        : []),
+      ...(cols.updated
+        ? [
+            {
+              label: sort.updatedAt,
+              kind: 'text' as const,
+              width: '144px',
+              align: 'right' as const,
+            },
+          ]
+        : []),
+      ...(cols.hash ? [{ label: 'SHA-256', kind: 'short' as const, width: '112px' }] : []),
+      ...(cols.meta
+        ? [{ label: en ? 'Properties' : '自定义属性', kind: 'text' as const, width: '13%' }]
+        : []),
+      { label: '', kind: 'actions', width: '116px', align: 'right' },
+    ];
+    return <TableSkeleton variant="workspace" rows={10} columns={skeletonColumns} />;
   }
 
   if (state.filesError && state.files.length === 0) {

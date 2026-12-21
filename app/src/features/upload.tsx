@@ -250,17 +250,30 @@ async function runUpload(id: string, record: UploadRecord) {
               : confirmedBytes + inFlight;
             // The first receipt describes the parts already present before this attempt.
             baseline ??= { bytes: confirmedBytes, at: performance.now() };
-            patchTransfer(id, {
-              upload,
-              confirmedBytes,
-              inFlightBytes: inFlight,
-              progress: totalBytes ? Math.min(99, Math.round((liveBytes / totalBytes) * 100)) : 0,
-              rate: {
-                bytes: Math.max(0, liveBytes - baseline.bytes),
-                startedAt: baseline.at,
-                speedBps,
-              },
-            });
+            const computedProgress = totalBytes
+              ? Math.min(99, Math.round((liveBytes / totalBytes) * 100))
+              : 0;
+            runtime?.set('transfers', (prev) =>
+              prev.map((t) =>
+                t.id === id
+                  ? {
+                      ...t,
+                      upload,
+                      confirmedBytes,
+                      inFlightBytes: inFlight,
+                      progress:
+                        t.status === 'uploading'
+                          ? Math.max(t.progress, computedProgress)
+                          : computedProgress,
+                      rate: {
+                        bytes: Math.max(0, liveBytes - baseline!.bytes),
+                        startedAt: baseline!.at,
+                        speedBps,
+                      },
+                    }
+                  : t,
+              ),
+            );
           },
           onCompleting() {
             transition([id], 'completing', {
@@ -645,12 +658,16 @@ export function useUploadQueue() {
         if (folder.type === 'folder')
           directories.set(folder.parentId + '/' + folder.name, Promise.resolve(folder.id));
       async function createChild(parent: string, name: string) {
+        const folderIdemKey = `fld-${startedAt}-${parent}-${encodeURIComponent(name).slice(0, 64)}`;
         try {
-          const folder = await api.files.createFolder({
-            parent_id: parent,
-            display_name: name,
-            policy_id: policyId,
-          });
+          const folder = await api.files.createFolder(
+            {
+              parent_id: parent,
+              display_name: name,
+              policy_id: policyId,
+            },
+            folderIdemKey,
+          );
           return folder.id;
         } catch (err) {
           if (!(err instanceof ApiError && err.code === 'NAME_CONFLICT') || state.user.id !== owner)

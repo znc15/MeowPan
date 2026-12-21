@@ -27,12 +27,34 @@ function createFeed(owner: string, setState: SetApp) {
   const listeners = new Set<() => void>();
   const history = new Set<HistoryListener>();
   const rows = new Map<string, JobDTO>();
+  const activeFloors = new Map<string, { progress: number; stage: string }>();
   const dismissed = new Map<string, string>();
   let queue: JobDTO[] = [];
   let controller = new AbortController();
   let baseline: { created: string; count: number } | undefined;
   let refreshTimer: number | undefined;
   const published = new Set<string>();
+
+  function smoothActiveJob(job: JobDTO): JobDTO {
+    if (!isActive(job)) {
+      activeFloors.delete(job.id);
+      return job;
+    }
+    const prevFloor = activeFloors.get(job.id);
+    if (!prevFloor) {
+      activeFloors.set(job.id, { progress: job.progress, stage: job.stage });
+      return job;
+    }
+    const progress = Math.max(prevFloor.progress, job.progress);
+    // Keep stage smooth when an active job briefly returns to queued across a server restart.
+    const stage =
+      job.status === 'queued' && prevFloor.stage && prevFloor.stage !== 'queued'
+        ? prevFloor.stage
+        : job.stage || prevFloor.stage;
+    activeFloors.set(job.id, { progress, stage });
+    if (progress === job.progress && stage === job.stage) return job;
+    return { ...job, progress, stage };
+  }
 
   function changed() {
     queue = Array.from(rows.values());
@@ -63,8 +85,10 @@ function createFeed(owner: string, setState: SetApp) {
   function merge(jobs: JobDTO[], addedCount = 0) {
     let added = false;
     let updated = false;
-    for (const [index, job] of jobs.entries()) {
-      if (job.user_id !== owner || !isTransferJob(job)) continue;
+    for (const [index, rawJob] of jobs.entries()) {
+      if (rawJob.user_id !== owner) continue;
+      const job = smoothActiveJob(rawJob);
+      if (!isTransferJob(job)) continue;
       const prev = rows.get(job.id);
       if (prev && !newer(job, prev)) continue;
       const removed = dismissed.get(job.id);
@@ -138,8 +162,11 @@ function createFeed(owner: string, setState: SetApp) {
       if (signal.aborted || items.some((job) => job.user_id !== owner)) return;
       const added = baseline ? Math.max(0, counts.all - baseline.count) : Number(submitted);
       baseline ??= { created: items[0]?.created_at.replace(/Z$/, '') ?? '', count: counts.all };
-      merge(items, added);
-      setState((s) => (s.user.id !== owner ? s : { ...s, backendJobs: items, jobCounts: counts }));
+      const smoothed = items.map(smoothActiveJob);
+      merge(smoothed, added);
+      setState((s) =>
+        s.user.id !== owner ? s : { ...s, backendJobs: smoothed, jobCounts: counts },
+      );
       const missing = missingFrom(items);
       if (missing.size || counts.active > items.filter(isActive).length) await recover(missing);
     } catch {
@@ -148,7 +175,7 @@ function createFeed(owner: string, setState: SetApp) {
   }
 
   function receive(jobs: JobDTO[], snapshot = false, action = false) {
-    const items = jobs.filter((job) => job.user_id === owner);
+    const items = jobs.filter((job) => job.user_id === owner).map(smoothActiveJob);
     merge(items, action ? items.length : 0);
     history.forEach((notify) => notify(items, snapshot));
     if (snapshot) {
@@ -234,19 +261,31 @@ export function useJobFeed(
 
   useEffect(() => {
     if (!stream) return;
-    const es = new EventSource(api.jobs.streamUrl(), { withCredentials: true });
+    const DISCONNECT_GRACE_MS = 15_000;
+    const RECONNECT_DELAYS = [500, 1000, 1500, 2500, 4000, 5000] as const;
+    let disposed = false;
     let connected = false;
-    es.onopen = () => {
-      const reconnect = connected;
-      setState((s) =>
-        !s.jobsDisconnected && !reconnect
-          ? s
-          : { ...s, jobsDisconnected: false, jobsReconnect: s.jobsReconnect + Number(reconnect) },
-      );
-      connected = true;
+    let reconnectAttempt = 0;
+    let es: EventSource | null = null;
+    let graceTimer: number | undefined;
+    let reconnectTimer: number | undefined;
+
+    const clearGrace = () => {
+      if (graceTimer !== undefined) {
+        window.clearTimeout(graceTimer);
+        graceTimer = undefined;
+      }
     };
-    es.onerror = () => setState((s) => ({ ...s, jobsDisconnected: true }));
+    const clearReconnect = () => {
+      if (reconnectTimer !== undefined) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = undefined;
+      }
+    };
+
     const onEvent = (event: MessageEvent<string>) => {
+      clearGrace();
+      reconnectAttempt = 0;
       let data;
       try {
         data = JSON.parse(event.data);
@@ -256,9 +295,63 @@ export function useJobFeed(
       if (event.type === 'snapshot' && Array.isArray(data)) feed.receive(data, true);
       else if (event.type === 'job' && typeof data?.id === 'string') feed.receive([data]);
     };
-    es.addEventListener('snapshot', onEvent);
-    es.addEventListener('job', onEvent);
-    return () => es.close();
+
+    const connect = () => {
+      if (disposed) return;
+      clearReconnect();
+      const current = new EventSource(api.jobs.streamUrl(), { withCredentials: true });
+      es = current;
+      current.onopen = () => {
+        if (disposed || es !== current) return;
+        clearGrace();
+        reconnectAttempt = 0;
+        const reconnect = connected;
+        setState((s) =>
+          !s.jobsDisconnected && !reconnect
+            ? s
+            : { ...s, jobsDisconnected: false, jobsReconnect: s.jobsReconnect + Number(reconnect) },
+        );
+        connected = true;
+        if (reconnect) {
+          void feed.restore();
+        }
+      };
+      current.onerror = () => {
+        if (disposed || es !== current) return;
+        if (graceTimer === undefined) {
+          graceTimer = window.setTimeout(() => {
+            graceTimer = undefined;
+            if (!disposed) {
+              setState((s) => (s.jobsDisconnected ? s : { ...s, jobsDisconnected: true }));
+            }
+          }, DISCONNECT_GRACE_MS);
+        }
+        // HTTP 502/503/504 during server restart transitions EventSource to CLOSED;
+        // reopen silently so brief restarts recover without flashing a disconnect banner.
+        if (current.readyState === EventSource.CLOSED) {
+          current.close();
+          if (es === current) es = null;
+          const delay = RECONNECT_DELAYS[Math.min(reconnectAttempt, RECONNECT_DELAYS.length - 1)];
+          reconnectAttempt++;
+          clearReconnect();
+          reconnectTimer = window.setTimeout(() => {
+            reconnectTimer = undefined;
+            connect();
+          }, delay);
+        }
+      };
+      current.addEventListener('snapshot', onEvent);
+      current.addEventListener('job', onEvent);
+    };
+
+    connect();
+    return () => {
+      disposed = true;
+      clearGrace();
+      clearReconnect();
+      es?.close();
+      es = null;
+    };
   }, [feed, stream, setState]);
 
   return feed;

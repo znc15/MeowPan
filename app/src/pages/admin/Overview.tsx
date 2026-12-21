@@ -21,7 +21,7 @@ import type {
   OverviewProbeHealth,
 } from '../../lib/api';
 import Pagination, { usePagination } from '../../components/ui/Pagination';
-import Spinner from '../../components/ui/Spinner';
+import { OverviewSkeleton } from '../../components/ui/Skeleton';
 import { messages, type Locale } from '../../lib/i18n';
 import { driverName, probeMessage } from '../../lib/i18n/errors';
 import { resourceError } from '../../lib/resources';
@@ -672,15 +672,17 @@ export default function Overview() {
         </>
       );
     }
-    if (!slow) return <Spinner centered label={en ? 'Loading overview' : '加载总览'} />;
     return (
-      <div className="mp-page-spinner">
-        <div className="flex flex-col items-center gap-3">
-          <Spinner label={en ? 'Loading overview' : '加载总览'} className="!min-h-12" />
-          <button type="button" className="adm-secondary" onClick={reload}>
-            {en ? 'Retry' : '重试'}
-          </button>
-        </div>
+      <div className="ov-page">
+        {headerActions}
+        {slow && (
+          <div className="ov-slow-retry">
+            <button type="button" className="adm-secondary" onClick={reload}>
+              {en ? 'Retry' : '重试'}
+            </button>
+          </div>
+        )}
+        <OverviewSkeleton label={en ? 'Loading overview' : '加载总览'} />
       </div>
     );
   }

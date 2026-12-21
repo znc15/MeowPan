@@ -15,7 +15,7 @@ import {
 } from '../features/TaskBulk';
 import { CollectionError } from '../components/ui/Common';
 import Pagination from '../components/ui/Pagination';
-import Spinner from '../components/ui/Spinner';
+import { TableSkeleton, type TableSkeletonColumn } from '../components/ui/Skeleton';
 import { api, type JobDTO, type JobFilter, type JobPage } from '../lib/api';
 import { formatDateTime, messages } from '../lib/i18n';
 import { formatError } from '../lib/i18n/errors';
@@ -217,7 +217,7 @@ const TaskRow = memo(function TaskRow({
     transfer?.progress ??
     (done
       ? 100
-      : status === 'queued' || job.stage === 'running'
+      : (status === 'queued' || job.stage === 'running') && !(job.progress > 0)
         ? 0
         : Math.min(100, Math.max(0, job.progress || 0)));
   const failure = transfer?.failure ?? failureReason(job, en);
@@ -767,7 +767,26 @@ function TaskHistory() {
     if (error) {
       return <CollectionError centered error={error} retry={refresh} />;
     }
-    return <Spinner centered />;
+    const taskSkeletonColumns: TableSkeletonColumn[] = en
+      ? [
+          { kind: 'check', width: '44px' },
+          { label: 'Task', kind: 'avatar-text' },
+          { label: 'Progress', kind: 'progress', width: '180px' },
+          { label: 'Updated', kind: 'text', width: '150px' },
+          { label: 'Actions', kind: 'actions', width: '96px', align: 'right' },
+        ]
+      : [
+          { kind: 'check', width: '44px' },
+          { label: '任务名称', kind: 'avatar-text' },
+          { label: '状态 / 进度', kind: 'progress', width: '180px' },
+          { label: '更新时间', kind: 'text', width: '150px' },
+          { label: '操作', kind: 'actions', width: '96px', align: 'right' },
+        ];
+    return (
+      <div className="mp-tasks">
+        <TableSkeleton variant="workspace" toolbar rows={8} columns={taskSkeletonColumns} />
+      </div>
+    );
   }
 
   return (

@@ -12,7 +12,11 @@ import {
 import type { Locale } from '../../lib/i18n';
 import { useApp } from '../../lib/store';
 import { CopyButton } from '../../components/ui/Common';
-import Spinner from '../../components/ui/Spinner';
+import {
+  CardGridSkeleton,
+  TableSkeleton,
+  type TableSkeletonColumn,
+} from '../../components/ui/Skeleton';
 import { cycleLabels, money, orderLabels, resourceError } from '../../lib/resources';
 import { admin, useKeepPrevious, useQuery, useResource, when } from './data';
 import { Action, Badge, ErrorBar, Modal, Reload, Results, SearchBox, Select, Table } from './ui';
@@ -326,9 +330,17 @@ export function Orders() {
     void refreshUser();
   }
 
-  if (!initialOrders) {
-    if (source.error) return <ErrorBar message={source.error} retry={source.reload} />;
-    return <Spinner centered />;
+  const skeletonColumns: TableSkeletonColumn[] = [
+    { label: head[0], kind: 'dual' },
+    { label: head[1], kind: 'dual', width: '160px' },
+    { label: head[2], kind: 'dual', width: '120px' },
+    { label: head[3], kind: 'badge', width: '110px' },
+    { label: head[4], kind: 'text', width: '150px' },
+    { label: head[5], kind: 'actions', width: '110px', align: 'right' },
+  ];
+
+  if (!initialOrders && source.error) {
+    return <ErrorBar message={source.error} retry={source.reload} />;
   }
 
   return (
@@ -408,6 +420,14 @@ export function Orders() {
       <Results
         filters={filters}
         source={source}
+        fallback={
+          <>
+            <div className="mp-hairline-t mp-hairline-b p-4">
+              <CardGridSkeleton variant="kpi" count={3} />
+            </div>
+            <TableSkeleton bordered={false} rows={10} columns={skeletonColumns} />
+          </>
+        }
         summary={(page) => <OrderSummaryStrip summary={page.summary} locale={locale} />}
       >
         {(page) => (

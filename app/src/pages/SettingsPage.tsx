@@ -30,7 +30,7 @@ import { accountChanged } from '../lib/accountSession';
 import { bytes, when, useAction, useKeepPrevious, useResource } from '../lib/resources';
 import { Notice } from '../components/ui/Common';
 import Pagination from '../components/ui/Pagination';
-import Spinner from '../components/ui/Spinner';
+import { DialogSkeleton, FormSectionSkeleton } from '../components/ui/Skeleton';
 import AuthOverlay from '../overlays/AuthOverlay';
 import { ProfileConfirm, usePagedList } from './ProfileShared';
 import { Security } from './ProfileSecurity';
@@ -453,7 +453,7 @@ function SpaceAnalysisButton() {
       className="mp-text"
       onClick={() =>
         openModal(
-          <Suspense fallback={<Spinner />}>
+          <Suspense fallback={<DialogSkeleton />}>
             <SpaceReport />
           </Suspense>,
         )
@@ -766,7 +766,7 @@ function AccountTab() {
   const accountsSettled = accountsData !== undefined || Boolean(accounts.error);
   const catalogSettled = !billingEnabled || catalogData !== undefined || Boolean(catalog.error);
   if (!statsSettled || !accountsSettled || !catalogSettled) {
-    return <Spinner centered />;
+    return <FormSectionSkeleton variant="workspace" sections={2} fieldsPerSection={4} />;
   }
 
   return (

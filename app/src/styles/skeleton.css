@@ -1,0 +1,379 @@
+/* Cloudreve-style Skeleton Loading System (Radix Gray Alpha + 0.5px hairlines) */
+
+@keyframes mp-skel-sheen {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+.mp-skel {
+  position: relative;
+  display: block;
+  overflow: hidden;
+  flex-shrink: 0;
+  background-color: var(--rx-gray-a3);
+}
+
+.mp-skel::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent 0%, var(--rx-gray-a4) 50%, transparent 100%);
+  animation: mp-skel-sheen 1.6s ease-in-out infinite;
+  pointer-events: none;
+}
+
+.mp-skel-muted {
+  background-color: var(--rx-gray-a2);
+}
+
+.mp-skel-line {
+  height: 11px;
+  border-radius: 9999px;
+}
+
+.mp-skel-circle {
+  border-radius: 9999px;
+}
+
+.mp-skel-box {
+  border-radius: var(--md-radius-inner);
+}
+
+.mp-skel-root {
+  width: 100%;
+  min-width: 0;
+}
+
+/* Crisp Cloudreve-style table skeleton container */
+.mp-skel-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  background: var(--md-surface-sheet);
+  border-radius: var(--md-radius-card);
+}
+
+.mp-skel-table-wrap.mp-skel-bordered {
+  border: 0.5px solid var(--md-outline-variant);
+}
+
+.mp-skel-table-wrap.mp-skel-workspace {
+  background: var(--md-surface-container-low);
+}
+
+.mp-skel-table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: 13px;
+}
+
+.mp-skel-table th {
+  padding: 12px 15px;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--md-on-surface-variant);
+  background: var(--md-surface-container-low);
+  white-space: nowrap;
+  border-bottom: 0.5px solid var(--md-outline-variant);
+}
+
+.mp-skel-table-wrap.mp-skel-workspace .mp-skel-table th {
+  background: transparent;
+}
+
+.mp-skel-table td {
+  padding: 14px 15px;
+  vertical-align: middle;
+}
+
+.mp-skel-table :is(th, td):first-child {
+  padding-left: 20px;
+}
+
+.mp-skel-table :is(th, td):last-child {
+  padding-right: 20px;
+}
+
+.mp-skel-table tbody tr + tr {
+  border-top: 0.5px solid var(--md-outline-variant);
+}
+
+.mp-skel-check-head {
+  display: inline-block;
+  width: 15px;
+  height: 15px;
+  border-radius: 4px;
+  border: 1px solid var(--md-outline-variant);
+  vertical-align: middle;
+}
+
+.mp-skel-cell-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.mp-skel-cell-stack {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+}
+
+.mp-skel-cell-end {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* Toolbar skeleton above standalone table skeletons */
+.mp-skel-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 18px;
+  border-bottom: 0.5px solid var(--md-outline-variant);
+}
+
+.mp-skel-panel {
+  background: var(--md-surface-sheet);
+  border: 0.5px solid var(--md-outline-variant);
+  border-radius: var(--md-radius-card);
+  overflow: hidden;
+  min-width: 0;
+}
+
+.mp-skel-panel-pad {
+  padding: 20px;
+  display: grid;
+  gap: 16px;
+}
+
+/* Storage policy skeleton rows */
+.mp-skel-storage-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(180px, 1.1fr) minmax(120px, 0.72fr) minmax(
+      160px,
+      auto
+    );
+  align-items: center;
+  gap: 20px;
+  padding: 11px 18px;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--md-on-surface-variant);
+  background: var(--md-surface-container-low);
+  border-top: 0.5px solid var(--md-outline-variant);
+  border-bottom: 0.5px solid var(--md-outline-variant);
+}
+
+.mp-skel-storage-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(180px, 1.1fr) minmax(120px, 0.72fr) minmax(
+      160px,
+      auto
+    );
+  align-items: center;
+  gap: 20px;
+  padding: 16px 18px;
+}
+
+.mp-skel-storage-row + .mp-skel-storage-row {
+  border-top: 0.5px solid var(--md-outline-variant);
+}
+
+/* Overview & KPI grids */
+.mp-skel-kpi-grid {
+  display: grid;
+  gap: var(--md-grid-gap, 16px);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.mp-skel-kpi-card {
+  background: var(--md-surface-sheet);
+  border: 0.5px solid var(--md-outline-variant);
+  border-radius: var(--md-radius-card);
+  padding: 18px 20px;
+  display: grid;
+  gap: 14px;
+}
+
+.mp-skel-worklist {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1.5fr;
+  gap: 10px;
+  padding: 12px 16px;
+  background: var(--md-surface-sheet);
+  border: 0.5px solid var(--md-outline-variant);
+  border-radius: var(--md-radius-card);
+}
+
+.mp-skel-two-col {
+  display: grid;
+  gap: var(--md-grid-gap, 16px);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+/* Form sections */
+.mp-skel-form-grid {
+  display: grid;
+  gap: 18px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.mp-skel-field {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* Aria2 skeleton */
+.mp-skel-aria2-metrics {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.mp-skel-aria2-metric {
+  background: var(--md-surface-sheet);
+  border: 0.5px solid var(--md-outline-variant);
+  border-radius: var(--md-radius-inner);
+  padding: 14px 16px;
+  display: grid;
+  gap: 10px;
+}
+
+/* Full-viewport boot / shell skeletons (zero dependency on admin-mdui3.css) */
+.mp-boot-shell {
+  display: flex;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+  background: var(--md-surface);
+  color: var(--md-on-surface);
+}
+
+.mp-boot-sidebar {
+  width: 246px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px 14px;
+  background: var(--md-surface-sheet);
+  border-right: 0.5px solid var(--md-outline-variant);
+}
+
+.mp-boot-sidebar-ws {
+  background: var(--md-surface);
+  border-right: none;
+  width: 256px;
+}
+
+.mp-boot-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 0 16px 16px;
+}
+
+.mp-boot-topbar {
+  height: 64px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 8px;
+}
+
+.mp-boot-sheet {
+  flex: 1;
+  min-height: 0;
+  background: var(--md-surface-sheet);
+  border-radius: var(--md-radius-sheet);
+  padding: 20px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.mp-boot-admin-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.mp-boot-admin-body {
+  flex: 1;
+  overflow: hidden;
+  max-width: 1540px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 16px 30px 32px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* Responsive adjustments */
+@media (max-width: 1024px) {
+  .mp-boot-sidebar {
+    display: none;
+  }
+  .mp-skel-aria2-metrics {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 820px) {
+  .mp-skel-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .mp-skel-two-col,
+  .mp-skel-worklist,
+  .mp-skel-form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .mp-skel-storage-head {
+    display: none;
+  }
+  .mp-skel-storage-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  .mp-boot-admin-body {
+    padding: 12px 14px 24px;
+  }
+}
+
+@media (max-width: 540px) {
+  .mp-skel-aria2-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .mp-boot-main {
+    padding: 0 8px 8px;
+  }
+  .mp-boot-sheet {
+    padding: 14px;
+  }
+}
+
+/* Strictly disable shimmer animation under reduced-motion preference */
+@media (prefers-reduced-motion: reduce) {
+  .mp-skel::after {
+    display: none !important;
+    animation: none !important;
+  }
+}

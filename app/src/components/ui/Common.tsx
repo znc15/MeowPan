@@ -1,4 +1,4 @@
-import Spinner from './Spinner';
+import { ListSkeleton } from './Skeleton';
 import { useState, type ReactNode } from 'react';
 import { Check, Copy, X } from 'lucide-react';
 import { isNonChineseLocale, normalizeLocale } from '../../lib/appearance';
@@ -84,8 +84,8 @@ export function CollectionError({
   const {
     state: { locale },
   } = useApp();
+  const en = isNonChineseLocale(locale);
   const [busy, setBusy] = useState(false);
-  if (busy) return <Spinner centered={centered} />;
   return (
     <div
       className={`flex flex-col items-center justify-center gap-3 ${centered ? 'flex-1 py-12' : 'py-16'}`}
@@ -94,12 +94,14 @@ export function CollectionError({
       <button
         type="button"
         className="mp-button"
+        disabled={busy}
+        aria-busy={busy}
         onClick={() => {
           setBusy(true);
           void Promise.resolve(retry()).finally(() => setBusy(false));
         }}
       >
-        {isNonChineseLocale(locale) ? 'Retry' : '重试'}
+        {busy ? (en ? 'Retrying…' : '重试中…') : en ? 'Retry' : '重试'}
       </button>
     </div>
   );
@@ -168,9 +170,11 @@ export function Expiration({ label = '到期时间（可选）' }: { label?: str
 export function Readout<T>({
   source,
   children,
+  fallback,
 }: {
   source: { data?: T; error?: string; reload: () => void };
   children: (data: T) => ReactNode;
+  fallback?: ReactNode;
 }) {
   if (source.error)
     return (
@@ -183,5 +187,7 @@ export function Readout<T>({
         </button>
       </div>
     );
-  return source.data === undefined ? <Spinner /> : children(source.data);
+  return source.data === undefined
+    ? (fallback ?? <ListSkeleton rows={3} />)
+    : children(source.data);
 }

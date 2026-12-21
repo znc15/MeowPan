@@ -1,6 +1,11 @@
 import { useCallback, useState } from 'react';
 import { Folder, File, LockKeyhole } from 'lucide-react';
-import Spinner from '../../components/ui/Spinner';
+import {
+  FormSectionSkeleton,
+  ListSkeleton,
+  TableSkeleton,
+  type TableSkeletonColumn,
+} from '../../components/ui/Skeleton';
 import type { AdminFile, FileDetail } from '../../lib/api';
 import { messages } from '../../lib/i18n';
 import { useApp } from '../../lib/store';
@@ -75,7 +80,16 @@ export default function Files() {
   if (!initialFiles && source.error) {
     return <ErrorBar message={source.error} retry={source.reload} />;
   }
-  if (!policyList || !initialFiles) return <Spinner centered />;
+  const skeletonColumns: TableSkeletonColumn[] = [
+    { label: head[0], kind: 'avatar-text' },
+    { label: head[1], kind: 'short', width: '92px' },
+    { label: head[2], kind: 'badge', width: '90px' },
+    { label: head[3], kind: 'avatar-text', width: '160px' },
+    { label: head[4], kind: 'short', width: '110px' },
+    { label: head[5], kind: 'text', width: '150px' },
+    { label: head[6], kind: 'actions', width: '100px', align: 'right' },
+  ];
+  const loadingInitial = !policyList || !initialFiles;
   function done() {
     source.reload();
     void refreshFiles();
@@ -91,7 +105,7 @@ export default function Files() {
           name="policy_id"
           label={en ? 'All policies' : '全部策略'}
           filters={filters}
-          items={Object.fromEntries(policyList.map((p) => [p.id, p.label]))}
+          items={Object.fromEntries((policyList ?? []).map((p) => [p.id, p.label]))}
         />
         <Select
           name="kind"
@@ -108,65 +122,75 @@ export default function Files() {
         <Sort filters={filters} items={sort} />
         <Reload reload={source.reload} />
       </div>
-      <Results source={source} filters={filters}>
-        {({ items, page }) => (
-          <Table head={head} page={page}>
-            {items.map((f) => (
-              <tr key={f.id}>
-                <td>
-                  <button className="adm-link" onClick={() => edit(f)}>
-                    {f.kind === 'folder' ? <Folder size={16} /> : <File size={16} />}
-                    {f.display_name}
-                    {f.locked && <LockKeyhole size={14} aria-label={en ? 'Locked' : '已锁定'} />}
-                  </button>
-                  <small>{f.path}</small>
-                </td>
-                <td data-label={head[1]} className="whitespace-nowrap">
-                  {f.kind === 'folder' ? '—' : bytes(f.size_bytes, locale)}
-                </td>
-                <td data-label={head[2]} className="whitespace-nowrap">
-                  {types[f.file_type] || f.file_type || f.kind}
-                </td>
-                <td>
-                  {f.owner_name}
-                  <small>{f.owner_email}</small>
-                </td>
-                <td data-label={head[4]}>{f.policy_name || f.policy_id}</td>
-                <td data-label={head[5]}>{when(f.updated_at, locale)}</td>
-                <td>
-                  <div className="adm-row">
+      {loadingInitial ? (
+        <TableSkeleton variant="admin" bordered={false} rows={10} columns={skeletonColumns} />
+      ) : (
+        <Results
+          source={source}
+          filters={filters}
+          fallback={
+            <TableSkeleton variant="admin" bordered={false} rows={10} columns={skeletonColumns} />
+          }
+        >
+          {({ items, page }) => (
+            <Table head={head} page={page}>
+              {items.map((f) => (
+                <tr key={f.id}>
+                  <td>
                     <button className="adm-link" onClick={() => edit(f)}>
-                      {en ? 'View and edit' : '详情与编辑'}
+                      {f.kind === 'folder' ? <Folder size={16} /> : <File size={16} />}
+                      {f.display_name}
+                      {f.locked && <LockKeyhole size={14} aria-label={en ? 'Locked' : '已锁定'} />}
                     </button>
-                    <Action
-                      label={en ? 'Move to trash' : '移入回收站'}
-                      confirm={
-                        en
-                          ? `Move “${f.path}” to trash? Related share links will be revoked.`
-                          : `将「${f.path}」移入回收站？相关分享将被撤销。`
-                      }
-                      action={() => admin.deleteFile(f.id)}
-                      message={en ? 'Moved to trash' : '已移入回收站'}
-                      done={done}
-                    />
-                    <Action
-                      label={en ? 'Delete permanently' : '彻底删除'}
-                      confirm={
-                        en
-                          ? `Permanently delete “${f.path}” and all its contents? This can’t be undone.`
-                          : `永久删除「${f.path}」及其全部内容？此操作无法撤销。`
-                      }
-                      action={() => admin.deleteFile(f.id, true)}
-                      done={done}
-                      message={en ? 'Permanently deleted' : '已彻底删除'}
-                    />
-                  </div>
-                </td>
-              </tr>
-            ))}
-          </Table>
-        )}
-      </Results>
+                    <small>{f.path}</small>
+                  </td>
+                  <td data-label={head[1]} className="whitespace-nowrap">
+                    {f.kind === 'folder' ? '—' : bytes(f.size_bytes, locale)}
+                  </td>
+                  <td data-label={head[2]} className="whitespace-nowrap">
+                    {types[f.file_type] || f.file_type || f.kind}
+                  </td>
+                  <td>
+                    {f.owner_name}
+                    <small>{f.owner_email}</small>
+                  </td>
+                  <td data-label={head[4]}>{f.policy_name || f.policy_id}</td>
+                  <td data-label={head[5]}>{when(f.updated_at, locale)}</td>
+                  <td>
+                    <div className="adm-row">
+                      <button className="adm-link" onClick={() => edit(f)}>
+                        {en ? 'View and edit' : '详情与编辑'}
+                      </button>
+                      <Action
+                        label={en ? 'Move to trash' : '移入回收站'}
+                        confirm={
+                          en
+                            ? `Move “${f.path}” to trash? Related share links will be revoked.`
+                            : `将「${f.path}」移入回收站？相关分享将被撤销。`
+                        }
+                        action={() => admin.deleteFile(f.id)}
+                        message={en ? 'Moved to trash' : '已移入回收站'}
+                        done={done}
+                      />
+                      <Action
+                        label={en ? 'Delete permanently' : '彻底删除'}
+                        confirm={
+                          en
+                            ? `Permanently delete “${f.path}” and all its contents? This can’t be undone.`
+                            : `永久删除「${f.path}」及其全部内容？此操作无法撤销。`
+                        }
+                        action={() => admin.deleteFile(f.id, true)}
+                        done={done}
+                        message={en ? 'Permanently deleted' : '已彻底删除'}
+                      />
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </Table>
+          )}
+        </Results>
+      )}
       {item && <FileModal id={item.id} close={() => edit(undefined)} done={done} />}
     </div>
   );
@@ -177,7 +201,12 @@ function FileModal({ id, close, done }: { id: string; close: () => void; done: (
   const source = useResource(load);
   return (
     <Modal title={en ? 'File details' : '文件详情'} close={close}>
-      <Resource source={source}>{(f) => <FileForm f={f} close={close} done={done} />}</Resource>
+      <Resource
+        source={source}
+        fallback={<FormSectionSkeleton sections={1} fieldsPerSection={3} />}
+      >
+        {(f) => <FileForm f={f} close={close} done={done} />}
+      </Resource>
     </Modal>
   );
 }
@@ -283,7 +312,7 @@ function FolderPicker({
           {en ? 'Root folder' : '根目录'}
         </button>
       </div>
-      <Results filters={filters} source={dirs}>
+      <Results filters={filters} source={dirs} fallback={<ListSkeleton rows={5} />}>
         {(page) =>
           page.items.map((dir) => (
             <button

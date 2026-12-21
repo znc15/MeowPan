@@ -29,7 +29,7 @@ import { Icon } from '../components/ui/Icon';
 import Pagination from '../components/ui/Pagination';
 import CollectionSearch from '../components/ui/CollectionSearch';
 import Select from '../components/ui/Select';
-import Spinner from '../components/ui/Spinner';
+import { DialogSkeleton, TableSkeleton, type TableSkeletonColumn } from '../components/ui/Skeleton';
 import { api, ApiError, formatApiErrorMessage } from '../lib/api';
 import { formatBytes, getFileMeta } from '../lib/format';
 import { formatError } from '../lib/i18n/errors';
@@ -897,7 +897,7 @@ export default function SharesPage() {
         className="mp-tonal shrink-0"
         onClick={() =>
           openModal(
-            <Suspense fallback={<Spinner />}>
+            <Suspense fallback={<DialogSkeleton />}>
               <LinkCenter />
             </Suspense>,
           )
@@ -918,7 +918,31 @@ export default function SharesPage() {
         </>
       );
     }
-    return <Spinner centered />;
+    const shareSkeletonColumns: TableSkeletonColumn[] = en
+      ? [
+          { kind: 'check', width: '44px' },
+          { label: 'File / Link', kind: 'avatar-text' },
+          { label: 'Views', kind: 'short', width: '88px' },
+          { label: 'Downloads', kind: 'short', width: '96px' },
+          { label: 'Expiry', kind: 'text', width: '150px' },
+          { label: 'Status', kind: 'badge', width: '96px' },
+          { label: 'Actions', kind: 'actions', width: '104px', align: 'right' },
+        ]
+      : [
+          { kind: 'check', width: '44px' },
+          { label: '源文件 / 链接', kind: 'avatar-text' },
+          { label: '浏览', kind: 'short', width: '88px' },
+          { label: '下载', kind: 'short', width: '96px' },
+          { label: '有效期', kind: 'text', width: '150px' },
+          { label: '状态', kind: 'badge', width: '96px' },
+          { label: '操作', kind: 'actions', width: '104px', align: 'right' },
+        ];
+    return (
+      <>
+        {shareHead}
+        <TableSkeleton variant="workspace" toolbar rows={8} columns={shareSkeletonColumns} />
+      </>
+    );
   }
 
   return (

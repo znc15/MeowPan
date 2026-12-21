@@ -42,6 +42,12 @@
   --rx-blue-11: #0d74ce;
   --rx-blue-12: #113264;
 
+  /* Radix Gray Alpha (Light) */
+  --rx-gray-a2: rgba(0, 0, 0, 0.028);
+  --rx-gray-a3: rgba(0, 0, 0, 0.059);
+  --rx-gray-a4: rgba(0, 0, 0, 0.09);
+  --rx-gray-a5: rgba(0, 0, 0, 0.129);
+
   /* Radix Purple (Light) */
   --rx-purple-2: #fbf7fe;
   --rx-purple-3: #f7edfe;
@@ -93,6 +99,12 @@
   --rx-blue-10: #3b9eff;
   --rx-blue-11: #70b8ff;
   --rx-blue-12: #c2e6ff;
+
+  /* Radix Gray Alpha (Dark) */
+  --rx-gray-a2: rgba(255, 255, 255, 0.04);
+  --rx-gray-a3: rgba(255, 255, 255, 0.075);
+  --rx-gray-a4: rgba(255, 255, 255, 0.118);
+  --rx-gray-a5: rgba(255, 255, 255, 0.165);
 
   /* Radix Purple (Dark) */
   --rx-purple-2: #1e1523;

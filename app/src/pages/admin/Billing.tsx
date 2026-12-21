@@ -14,6 +14,7 @@ import { useApp } from '../../lib/store';
 import { Tabs, CopyButton } from '../../components/ui/Common';
 import Pagination from '../../components/ui/Pagination';
 import Picker from '../../components/ui/Select';
+import { TableSkeleton, type TableSkeletonColumn } from '../../components/ui/Skeleton';
 import { money, expiry } from '../../lib/resources';
 import { admin, useResource, useQuery, value, bytes, when } from './data';
 import { Action, Badge, Empty, Modal, PagedTable, Reload, Resource, Table } from './ui';
@@ -123,8 +124,20 @@ function Products({ plans }: { plans: boolean }) {
   ];
   const service = plans ? b.plans : b.packs;
   const Shape = plans ? Crown : HardDrive;
+  const skeletonColumns: TableSkeletonColumn[] = [
+    { label: head[0], kind: 'avatar-text' },
+    { label: head[1], kind: 'short', width: '110px' },
+    { label: head[2], kind: plans ? 'dual' : 'short', width: '180px' },
+    { label: head[3], kind: 'short', width: '140px' },
+    { label: head[4], kind: 'badge', width: '100px' },
+    { label: head[5], kind: 'actions', width: '130px', align: 'right' },
+  ];
   return (
-    <Resource source={source} keepPrevious centered>
+    <Resource
+      source={source}
+      keepPrevious
+      fallback={<TableSkeleton rows={6} columns={skeletonColumns} />}
+    >
       {({ rows, names }) => {
         const plan = item && 'group_id' in item ? item : null,
           pack = item && 'price_cents' in item ? item : null;
@@ -366,8 +379,19 @@ function Reconciliation() {
   const issues = en
     ? ['Orders to reconcile', 'Payment method', 'Transaction ID']
     : ['待核对订单', '渠道', '交易号'];
+  const skeletonColumns: TableSkeletonColumn[] = [
+    { label: head[0], kind: 'text' },
+    { label: head[1], kind: 'short', width: '110px' },
+    { label: head[2], kind: 'short', width: '120px' },
+    { label: head[3], kind: 'short', width: '120px' },
+    { label: head[4], kind: 'short', width: '120px' },
+  ];
   return (
-    <Resource source={source} keepPrevious centered>
+    <Resource
+      source={source}
+      keepPrevious
+      fallback={<TableSkeleton rows={6} toolbar columns={skeletonColumns} />}
+    >
       {(r) => (
         <div className="adm-panel">
           <div className="adm-tools">
@@ -452,6 +476,14 @@ function Codes() {
   const head = en
     ? ['Batch / ID', 'Reward', 'Duration (days)', 'Used / Limit', 'Redeem by', 'Actions']
     : ['批次 / 编号', '兑换内容', '权益天数', '已用 / 上限', '兑换截止时间', '操作'];
+  const skeletonColumns: TableSkeletonColumn[] = [
+    { label: head[0], kind: 'dual', width: '150px' },
+    { label: head[1], kind: 'text' },
+    { label: head[2], kind: 'short', width: '110px' },
+    { label: head[3], kind: 'short', width: '110px' },
+    { label: head[4], kind: 'text', width: '150px' },
+    { label: head[5], kind: 'actions', width: '88px', align: 'right' },
+  ];
   return (
     <>
       {result.length > 0 && (
@@ -482,7 +514,11 @@ function Codes() {
           </footer>
         </Modal>
       )}
-      <Resource source={source} keepPrevious centered>
+      <Resource
+        source={source}
+        keepPrevious
+        fallback={<TableSkeleton rows={8} columns={skeletonColumns} />}
+      >
         {([rows, plans, packs]) => {
           const targets = (type === 'plan' ? plans : packs).filter((p) => p.enabled);
           const names = Object.fromEntries([...plans, ...packs].map((p) => [p.id, p.name]));

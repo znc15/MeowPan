@@ -1,4 +1,5 @@
 /* Unified MeowPan API v1 Client (Section 4.3 Contract) */
+import { invalidateBrowseCache } from './browseCache';
 import type {
   Aria2StatusDTO,
   Aria2TaskDTO,
@@ -125,24 +126,60 @@ interface RequestOptions {
   stream?: boolean;
 }
 
-export async function requestRaw<T>(path: string, opts: RequestOptions = {}): Promise<T> {
-  const method = (opts.method ?? 'GET').toUpperCase();
-  const headers: Record<string, string> = { ...(opts.headers ?? {}) };
-  if (csrfToken && method !== 'GET' && method !== 'HEAD') {
-    headers['X-CSRF-Token'] = csrfToken;
+const SAFE_RETRY_DELAYS = [300, 600, 1200] as const;
+const BOOTSTRAP_RETRY_DELAYS = [250] as const;
+const UPLOAD_RETRY_DELAYS = [500, 1000, 1500, 2500, 4000, 5000] as const;
+const NON_RETRYABLE_STATUSES = new Set([400, 401, 403, 404, 409, 412, 413, 429]);
+const BROWSE_MUTATION_RE =
+  /^\/api\/v1\/(?:files|folders|file-operations|uploads|trash|categories|shares)(?:\/|$|\?)/;
+
+function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException && err.name === 'AbortError';
+}
+
+function isTransientRestartError(err: unknown): boolean {
+  if (isAbortError(err)) return false;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+  if (err instanceof TypeError) return true;
+  if (err instanceof ApiError) {
+    if (NON_RETRYABLE_STATUSES.has(err.status)) return false;
+    return (
+      err.status === 0 ||
+      err.status === 502 ||
+      err.status === 503 ||
+      err.status === 504 ||
+      err.retryable === true
+    );
   }
-  let body: BodyInit | undefined = opts.rawBody;
-  if (opts.body !== undefined && body === undefined) {
-    headers['Content-Type'] = 'application/json';
-    body = JSON.stringify(opts.body);
-  }
-  const resp = await fetch(apiUrl(path), {
-    method,
-    headers,
-    body,
-    credentials: 'include',
-    signal: opts.signal,
+  return false;
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    function onAbort() {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new DOMException('Aborted', 'AbortError'));
+    }
+    signal?.addEventListener('abort', onAbort, { once: true });
   });
+}
+
+function hasIdempotencyKey(headers: Record<string, string>): boolean {
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === 'idempotency-key' && headers[key]) return true;
+  }
+  return false;
+}
+
+async function parseApiResponse<T>(resp: Response, stream?: boolean): Promise<T> {
   const reqId = resp.headers.get('X-Request-Id') ?? '';
   if (resp.status === 204) {
     return undefined as T;
@@ -169,11 +206,160 @@ export async function requestRaw<T>(path: string, opts: RequestOptions = {}): Pr
       reqId,
     );
   }
-  if (opts.stream) return resp as T;
+  if (stream) return resp as T;
   if (!isJSON) {
     return (await resp.text()) as unknown as T;
   }
   return (await resp.json()) as T;
+}
+
+interface InFlightGet {
+  promise: Promise<unknown>;
+  controller: AbortController;
+  waiters: number;
+}
+
+const inFlightGets = new Map<string, InFlightGet>();
+let mutationGen = 0;
+
+function attachCallerSignal<T>(entry: InFlightGet, signal?: AbortSignal): Promise<T> {
+  if (!signal) {
+    return entry.promise.finally(() => {
+      entry.waiters--;
+    }) as Promise<T>;
+  }
+  return new Promise<T>((resolve, reject) => {
+    if (signal.aborted) {
+      entry.waiters--;
+      if (entry.waiters <= 0) entry.controller.abort();
+      reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+      return;
+    }
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      entry.waiters--;
+      if (entry.waiters <= 0) entry.controller.abort();
+      reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    entry.promise.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        entry.waiters--;
+        signal.removeEventListener('abort', onAbort);
+        resolve(value as T);
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        entry.waiters--;
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
+async function executeFetchWithRetry<T>(
+  path: string,
+  method: string,
+  headers: Record<string, string>,
+  body: BodyInit | undefined,
+  stream: boolean | undefined,
+  signal: AbortSignal | undefined,
+  delays: readonly number[],
+): Promise<T> {
+  const url = apiUrl(path);
+  for (let attempt = 0; ; attempt++) {
+    signal?.throwIfAborted();
+    try {
+      const resp = await fetch(url, {
+        method,
+        headers,
+        body,
+        credentials: 'include',
+        signal,
+      });
+      return await parseApiResponse<T>(resp, stream);
+    } catch (err) {
+      if (signal?.aborted || attempt >= delays.length || !isTransientRestartError(err)) {
+        throw err;
+      }
+      await sleep(delays[attempt], signal);
+    }
+  }
+}
+
+export async function requestRaw<T>(path: string, opts: RequestOptions = {}): Promise<T> {
+  const method = (opts.method ?? 'GET').toUpperCase();
+  const headers: Record<string, string> = { ...(opts.headers ?? {}) };
+  if (csrfToken && method !== 'GET' && method !== 'HEAD') {
+    headers['X-CSRF-Token'] = csrfToken;
+  }
+  let body: BodyInit | undefined = opts.rawBody;
+  if (opts.body !== undefined && body === undefined) {
+    headers['Content-Type'] = 'application/json';
+    body = JSON.stringify(opts.body);
+  }
+
+  const isRead = method === 'GET' || method === 'HEAD';
+  const isBootstrap = path === '/api/v1/bootstrap';
+  const retryDelays: readonly number[] =
+    opts.stream || (!isRead && !hasIdempotencyKey(headers))
+      ? []
+      : isBootstrap
+        ? BOOTSTRAP_RETRY_DELAYS
+        : SAFE_RETRY_DELAYS;
+
+  const canDedup =
+    method === 'GET' &&
+    !opts.stream &&
+    (!opts.headers || Object.keys(opts.headers).length === 0) &&
+    !path.startsWith('/api/v1/admin/audit-logs') &&
+    !isBootstrap;
+
+  if (canDedup) {
+    const key = `${mutationGen}\0${path}`;
+    let entry = inFlightGets.get(key);
+    if (!entry) {
+      const controller = new AbortController();
+      const promise = executeFetchWithRetry<T>(
+        path,
+        method,
+        headers,
+        body,
+        opts.stream,
+        controller.signal,
+        retryDelays,
+      ).finally(() => {
+        if (inFlightGets.get(key) === entry) inFlightGets.delete(key);
+      });
+      entry = { promise, controller, waiters: 0 };
+      inFlightGets.set(key, entry);
+    }
+    entry.waiters++;
+    return attachCallerSignal<T>(entry, opts.signal);
+  }
+
+  const result = await executeFetchWithRetry<T>(
+    path,
+    method,
+    headers,
+    body,
+    opts.stream,
+    opts.signal,
+    retryDelays,
+  );
+  if (!isRead) {
+    mutationGen++;
+    if (BROWSE_MUTATION_RE.test(path)) {
+      invalidateBrowseCache();
+    }
+  }
+  return result;
 }
 
 export async function requestData<T>(path: string, opts: RequestOptions = {}): Promise<T> {
@@ -224,6 +410,10 @@ function xhrSend<T>(
     };
     xhr.onload = () => {
       signal?.removeEventListener('abort', onAbort);
+      if (xhr.status === 0) {
+        reject(new TypeError('Failed to fetch'));
+        return;
+      }
       const reqId = xhr.getResponseHeader('X-Request-Id') ?? '';
       const contentType = xhr.getResponseHeader('Content-Type') ?? '';
       const isJSON = contentType.includes('application/json');
@@ -1188,9 +1378,70 @@ export function loginProviders(providers: OAuthProviderDTO[]) {
 }
 /* ---------- API Endpoint Methods ---------- */
 
+let inflightEarlyBoot: Promise<BootstrapDTO> | null = null;
+
+async function fetchBootstrapFromEarly(promise: Promise<Response>): Promise<BootstrapDTO> {
+  try {
+    const resp = await promise;
+    const env = await parseApiResponse<ApiEnvelope<BootstrapDTO>>(resp, false);
+    if (env.data.csrf_token) setCsrfToken(env.data.csrf_token);
+    return env.data;
+  } catch (err) {
+    if (!isTransientRestartError(err)) throw err;
+    await sleep(BOOTSTRAP_RETRY_DELAYS[0]);
+    const resp = await fetch(apiUrl('/api/v1/bootstrap'), {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      credentials: 'include',
+    });
+    const env = await parseApiResponse<ApiEnvelope<BootstrapDTO>>(resp, false);
+    if (env.data.csrf_token) setCsrfToken(env.data.csrf_token);
+    return env.data;
+  }
+}
+
+async function withUploadRetry<T>(
+  fn: () => Promise<T>,
+  signal?: AbortSignal,
+  onTransientError?: () => void,
+): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    signal?.throwIfAborted();
+    try {
+      return await fn();
+    } catch (err) {
+      if (
+        signal?.aborted ||
+        attempt >= UPLOAD_RETRY_DELAYS.length ||
+        !isTransientRestartError(err)
+      ) {
+        throw err;
+      }
+      onTransientError?.();
+      await sleep(UPLOAD_RETRY_DELAYS[attempt], signal);
+    }
+  }
+}
+
 export const api = {
   workspaceCounts: () => requestData<{ shares: number; trash: number }>('/api/v1/workspace/counts'),
-  async bootstrap(): Promise<BootstrapDTO> {
+  async bootstrap(opts?: { useEarly?: boolean }): Promise<BootstrapDTO> {
+    if (opts?.useEarly) {
+      if (inflightEarlyBoot) return inflightEarlyBoot;
+      if (
+        typeof window !== 'undefined' &&
+        window.__mpBoot &&
+        apiUrl('/api/v1/bootstrap') === '/api/v1/bootstrap'
+      ) {
+        const early = window.__mpBoot;
+        delete window.__mpBoot;
+        const p = fetchBootstrapFromEarly(early.promise).finally(() => {
+          if (inflightEarlyBoot === p) inflightEarlyBoot = null;
+        });
+        inflightEarlyBoot = p;
+        return p;
+      }
+    }
     const data = await requestData<BootstrapDTO>('/api/v1/bootstrap');
     if (data.csrf_token) setCsrfToken(data.csrf_token);
     return data;
@@ -1484,11 +1735,13 @@ export const api = {
         allow_conflict?: boolean;
       },
       idemKey?: string,
+      signal?: AbortSignal,
     ) {
       return requestData<UploadSessionDTO>('/api/v1/uploads', {
         method: 'POST',
         body,
         headers: idemKey ? { 'Idempotency-Key': idemKey } : undefined,
+        signal,
       });
     },
     get(uploadId: string, signal?: AbortSignal) {
@@ -1534,11 +1787,17 @@ export const api = {
         signal,
       });
     },
-    complete(uploadId: string, batchId?: string, resolution?: UploadResolution) {
+    complete(
+      uploadId: string,
+      batchId?: string,
+      resolution?: UploadResolution,
+      signal?: AbortSignal,
+    ) {
       return requestData<NodeDTO>(`/api/v1/uploads/${encodeURIComponent(uploadId)}/complete`, {
         method: 'POST',
         headers: batchId ? { 'X-Upload-Batch': batchId } : undefined,
         body: resolution,
+        signal,
       });
     },
     cancel(uploadId: string) {
@@ -1619,8 +1878,9 @@ export const api = {
       signal?.throwIfAborted();
       let session: UploadSessionDTO | undefined;
       if (opts.uploadId) {
+        const existingId = opts.uploadId;
         try {
-          session = await api.uploads.get(opts.uploadId, signal);
+          session = await withUploadRetry(() => api.uploads.get(existingId, signal), signal);
         } catch (err) {
           if (!(err instanceof ApiError && err.code === 'RESOURCE_NOT_FOUND')) throw err;
         }
@@ -1645,22 +1905,32 @@ export const api = {
           (!opts.uploadId && opts.idemKey) ||
           `up-${globalThis.crypto?.randomUUID?.() ?? Date.now() + '-' + Math.random()}`;
         opts.onCreateAttempt?.(key);
-        session = await api.uploads.create(
-          {
-            parent_id: opts.parentId,
-            display_name: file.name,
-            total_size_bytes: String(file.size),
-            mime_type: file.type || 'application/octet-stream',
-            policy_id: opts.policyId,
-            allow_conflict: opts.resolution ? true : undefined,
-          },
-          key,
+        session = await withUploadRetry(
+          () =>
+            api.uploads.create(
+              {
+                parent_id: opts.parentId,
+                display_name: file.name,
+                total_size_bytes: String(file.size),
+                mime_type: file.type || 'application/octet-stream',
+                policy_id: opts.policyId,
+                allow_conflict: opts.resolution ? true : undefined,
+              },
+              key,
+              signal,
+            ),
+          signal,
         );
         opts.onSessionCreated?.(session.upload_id);
       }
       signal?.throwIfAborted();
       const { upload_id: id } = session;
-      if (session.status === 'completed') return api.uploads.complete(id, opts.batchId);
+      if (session.status === 'completed') {
+        return withUploadRetry(
+          () => api.uploads.complete(id, opts.batchId, undefined, signal),
+          signal,
+        );
+      }
       const chunkSize = Number(session.chunk_size_bytes);
       if (!Number.isSafeInteger(chunkSize) || chunkSize <= 0) throw new Error('上传分片大小无效');
       const totalParts = Math.ceil(file.size / chunkSize);
@@ -1751,6 +2021,7 @@ export const api = {
             return await api.uploads.directPart(id, partNo, blob, signal, onPartProgress);
           } catch (err) {
             signal?.throwIfAborted();
+            if (isTransientRestartError(err)) throw err;
             if (err instanceof ApiError && [401, 403, 429].includes(err.status)) throw err;
             if (navigator.onLine === false) throw err;
             inFlightMap.delete(partNo);
@@ -1771,7 +2042,13 @@ export const api = {
           const start = (partNo - 1) * chunkSize;
           const blob = file.slice(start, start + chunkSize);
           try {
-            const receipt = await send(partNo, blob);
+            const receipt = await withUploadRetry(
+              () => send(partNo, blob),
+              signal,
+              () => {
+                inFlightMap.delete(partNo);
+              },
+            );
             if (Number(receipt.size_bytes) !== blob.size) throw new Error('分片写入不完整');
             inFlightMap.delete(partNo);
             received.add(partNo);
@@ -1794,7 +2071,10 @@ export const api = {
       signal?.throwIfAborted();
       for (const result of results) if (result.status === 'rejected') throw result.reason;
       opts.onCompleting?.();
-      return api.uploads.complete(id, opts.batchId, opts.resolution);
+      return withUploadRetry(
+        () => api.uploads.complete(id, opts.batchId, opts.resolution, signal),
+        signal,
+      );
     },
   },
 

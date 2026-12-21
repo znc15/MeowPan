@@ -1,4 +1,4 @@
-import Spinner from '../components/ui/Spinner';
+import { TableSkeleton, type TableSkeletonColumn } from '../components/ui/Skeleton';
 import { CollectionError } from '../components/ui/Common';
 import FolderPicker from '../components/files/FolderPicker';
 import { useState } from 'react';
@@ -419,7 +419,34 @@ export default function TrashPage() {
     if (trashList.error) {
       return <CollectionError centered error={trashList.error} retry={trashList.refresh} />;
     }
-    return <Spinner centered />;
+    const trashSkeletonColumns: TableSkeletonColumn[] = en
+      ? [
+          { kind: 'check', width: '44px' },
+          { label: 'Deleted item', kind: 'avatar-text' },
+          { label: 'Size', kind: 'short', width: '100px' },
+          { label: 'Deleted / Expires', kind: 'text', width: '180px' },
+          { label: 'Actions', kind: 'actions', width: '112px', align: 'right' },
+        ]
+      : [
+          { kind: 'check', width: '44px' },
+          { label: '已删除项目', kind: 'avatar-text' },
+          { label: '大小', kind: 'short', width: '100px' },
+          { label: '删除 / 到期时间', kind: 'text', width: '180px' },
+          { label: '操作', kind: 'actions', width: '112px', align: 'right' },
+        ];
+    return (
+      <div className="mp-trash-page">
+        <div className="mb-3 flex">
+          <CollectionSearch
+            label={en ? 'Search trash' : '搜索回收站'}
+            value={state.trashSearch}
+            disabled
+            onChange={(value) => patch({ trashSearch: value, selectedIds: new Set() })}
+          />
+        </div>
+        <TableSkeleton variant="workspace" rows={8} columns={trashSkeletonColumns} />
+      </div>
+    );
   }
 
   return (

@@ -23,7 +23,7 @@ import {
 } from '../../lib/api';
 import { useApp } from '../../lib/store';
 import { probeMessage } from '../../lib/i18n/errors';
-import Spinner from '../../components/ui/Spinner';
+import { CardGridSkeleton, FormSectionSkeleton } from '../../components/ui/Skeleton';
 import Select from '../../components/ui/Select';
 import { CopyValue } from '../../components/ui/Common';
 import { storageCallback, draftKey, type StorageReturn } from '../../lib/storageCallback';
@@ -87,7 +87,7 @@ export default function Storages() {
     void refreshBootstrap();
   };
   return (
-    <Resource source={source} keepPrevious centered>
+    <Resource source={source} keepPrevious fallback={<CardGridSkeleton variant="storages" />}>
       {([list, drivers, groups]) => (
         <>
           <StorageList
@@ -100,7 +100,7 @@ export default function Storages() {
             DriverMark={DriverMark}
           />
           {batches ? (
-            <Suspense fallback={<Spinner centered />}>
+            <Suspense fallback={<FormSectionSkeleton sections={2} fieldsPerSection={3} />}>
               <PolicyBatches
                 policies={batches}
                 close={() => {

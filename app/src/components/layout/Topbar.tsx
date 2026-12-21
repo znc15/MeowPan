@@ -1,18 +1,25 @@
 import ThemeButton from '../ui/ThemeButton';
 import Notifications from '../../features/Notifications';
-import { SavedSearches } from '../../features/SavedSearches';
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Icon } from '../ui/Icon';
 import { apiUrl } from '../../lib/api';
 import { SUPPORTED_LOCALES, pickLocale } from '../../lib/appearance';
 import { useApp, type AppState } from '../../lib/store';
 import { getAdvancedFilters } from '../../lib/select';
-import FileFilterPanel from './FileFilterPanel';
-import { MobileCreatePanel } from '../../features/FileCreateDialogs';
+import { MobileCreatePanel } from '../../features/LazyWorkspaceDialogs';
 import { usePolicyHint } from '../../features/policyApi';
 import { messages } from '../../lib/i18n';
 import { driverName } from '../../lib/i18n/errors';
+import { prefetchProps } from '../../lib/prefetch';
+import { workspaceLoaders } from '../../lib/routeLoaders';
+import { ListSkeleton } from '../ui/Skeleton';
 import './Topbar.css';
+
+const loadFilterPanel = () => import('./FileFilterPanel');
+const loadSavedSearches = () =>
+  import('../../features/SavedSearches').then((m) => ({ default: m.SavedSearches }));
+const FileFilterPanel = lazy(loadFilterPanel);
+const SavedSearches = lazy(loadSavedSearches);
 
 type PopoverKey = 'search-filter' | 'policy' | 'palette' | 'locale' | 'account';
 
@@ -167,6 +174,7 @@ export default function Topbar() {
             aria-haspopup="dialog"
             aria-keyshortcuts="Control+k Meta+k"
             title={commandLabel + ' (Ctrl / ⌘ K)'}
+            {...prefetchProps('workspace:command', workspaceLoaders.command)}
             onClick={(e) => {
               e.stopPropagation();
               set('activePopover', 'command');
@@ -227,6 +235,9 @@ export default function Topbar() {
                   aria-label={filterLabel}
                   aria-controls="search-filter-menu"
                   aria-expanded={filterOpen}
+                  {...prefetchProps('workspace:filters', () =>
+                    Promise.all([loadFilterPanel(), loadSavedSearches()]),
+                  )}
                   onKeyDown={(e) => {
                     if (e.key !== 'ArrowDown') return;
                     e.preventDefault();
@@ -263,18 +274,20 @@ export default function Topbar() {
                   className="md-dropdown-menu open mp-scroll fixed inset-x-3 top-14 z-50 max-h-[calc(100dvh-72px)] overflow-y-auto overscroll-contain rounded-[16px] px-4 pb-4 sm:absolute sm:left-0 sm:right-auto sm:top-12 sm:w-96"
                   onClick={(e) => e.stopPropagation()}
                 >
-                  <FileFilterPanel
-                    active={filters.length > 0}
-                    onReset={resetFilters}
-                    onClose={() => {
-                      set('activePopover', null);
-                      filterButton.current?.focus();
-                    }}
-                  >
-                    {state.nav === 'files' && (
-                      <SavedSearches onClose={() => set('activePopover', null)} />
-                    )}
-                  </FileFilterPanel>
+                  <Suspense fallback={<ListSkeleton rows={4} />}>
+                    <FileFilterPanel
+                      active={filters.length > 0}
+                      onReset={resetFilters}
+                      onClose={() => {
+                        set('activePopover', null);
+                        filterButton.current?.focus();
+                      }}
+                    >
+                      {state.nav === 'files' && (
+                        <SavedSearches onClose={() => set('activePopover', null)} />
+                      )}
+                    </FileFilterPanel>
+                  </Suspense>
                 </div>
               )}
             </>
@@ -558,6 +571,7 @@ export default function Topbar() {
           aria-expanded={state.transferForceVisible && !state.transferMinimized}
           aria-label={bar.transfers}
           title={bar.transfers}
+          {...prefetchProps('workspace:transferWidget', workspaceLoaders.transferWidget)}
           onClick={() => {
             if (state.transferForceVisible && !state.transferMinimized) {
               set('transferForceVisible', false);
@@ -584,6 +598,7 @@ export default function Topbar() {
           className="md-btn-organic-sq md-container-high md-text md-ripple md-ctrl hidden h-10 w-10 items-center justify-center md:flex"
           aria-label={bar.details}
           title={bar.details}
+          {...prefetchProps('workspace:inspector', workspaceLoaders.inspector)}
           onClick={() => set('inspectorOpen', !state.inspectorOpen)}
         >
           <Icon name="panel-right" className="h-4 w-4" />
@@ -706,6 +721,7 @@ export default function Topbar() {
                 data-nav="settings"
                 type="button"
                 className="md-btn-text md-ripple flex w-full items-center gap-2.5 rounded-[10px] px-3 py-2 text-[13px] font-medium"
+                {...prefetchProps('workspace:settings', workspaceLoaders.settings)}
                 onClick={() => {
                   patch({ settingsTab: 'account', profileTab: 'overview' });
                   goNav('settings');
@@ -720,6 +736,7 @@ export default function Topbar() {
                   data-nav="admin"
                   type="button"
                   className="md-btn-text md-ripple flex w-full items-center gap-2.5 rounded-[10px] px-3 py-2 text-[13px] font-medium"
+                  {...prefetchProps('workspace:admin', workspaceLoaders.admin)}
                   onClick={() => goNav('admin')}
                 >
                   <Icon name="shield" className="h-4 w-4" />

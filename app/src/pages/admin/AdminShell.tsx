@@ -24,25 +24,36 @@ import {
 } from './adminTheme';
 import { messages } from '../../lib/i18n';
 import { LanguageButton } from '../../lib/i18n/AppearanceButtons';
-import Spinner from '../../components/ui/Spinner';
+import { PageSkeleton, type PageSkeletonVariant } from '../../components/ui/Skeleton';
+import { prefetchProps } from '../../lib/prefetch';
+import { adminSectionLoaders } from '../../lib/routeLoaders';
 import AdminSearch from './AdminSearch';
+import '../../styles/admin-mdui3.css';
 import './motion.css';
 
 const pages = {
-  overview: lazy(() => import('./Overview')),
-  users: lazy(() => import('./Users')),
-  groups: lazy(() => import('./Groups')),
-  storages: lazy(() => import('./Storages')),
-  files: lazy(() => import('./Files')),
-  shares: lazy(() => import('./Shares')),
-  reports: lazy(() => import('./Reports')),
-  announcements: lazy(() => import('./Announcements')),
-  trash: lazy(() => import('./Trash')),
-  settings: lazy(() => import('./Settings')),
-  billing: lazy(() => import('./Billing')),
-  tasks: lazy(() => import('./Tasks')),
-  logs: lazy(() => import('./Logs')),
+  overview: lazy(adminSectionLoaders.overview),
+  users: lazy(adminSectionLoaders.users),
+  groups: lazy(adminSectionLoaders.groups),
+  storages: lazy(adminSectionLoaders.storages),
+  files: lazy(adminSectionLoaders.files),
+  shares: lazy(adminSectionLoaders.shares),
+  reports: lazy(adminSectionLoaders.reports),
+  announcements: lazy(adminSectionLoaders.announcements),
+  trash: lazy(adminSectionLoaders.trash),
+  settings: lazy(adminSectionLoaders.settings),
+  billing: lazy(adminSectionLoaders.billing),
+  tasks: lazy(adminSectionLoaders.tasks),
+  logs: lazy(adminSectionLoaders.logs),
 } satisfies Record<Section, React.ComponentType>;
+
+function sectionSkeletonVariant(section: Section): PageSkeletonVariant {
+  if (section === 'overview') return 'overview';
+  if (section === 'storages') return 'storages';
+  if (section === 'settings') return 'settings';
+  if (section === 'shares') return 'admin-shares';
+  return 'table';
+}
 
 function Navigation({
   current,
@@ -113,6 +124,7 @@ function Navigation({
                         aria-label={name}
                         title={rail ? name : undefined}
                         aria-current={key === current ? 'page' : undefined}
+                        {...prefetchProps('admin:' + key, adminSectionLoaders[key])}
                         onClick={(e) => {
                           if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
                           e.preventDefault();
@@ -282,7 +294,14 @@ export default function AdminShell() {
               <Icon size={24} aria-hidden="true" />
               <h1>{name}</h1>
             </div>
-            <Suspense fallback={<Spinner centered label={en ? 'Loading' : '加载中'} />}>
+            <Suspense
+              fallback={
+                <PageSkeleton
+                  variant={sectionSkeletonVariant(section)}
+                  label={en ? 'Loading' : '加载中'}
+                />
+              }
+            >
               <Page />
             </Suspense>
           </div>

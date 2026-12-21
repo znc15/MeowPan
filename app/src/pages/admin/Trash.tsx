@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import Spinner from '../../components/ui/Spinner';
+import { TableSkeleton, type TableSkeletonColumn } from '../../components/ui/Skeleton';
 import type { PurgeResult } from '../../lib/api';
 import { useApp } from '../../lib/store';
 import { admin, bytes, useKeepPrevious, useQuery, useResource, when } from './data';
@@ -22,9 +22,16 @@ export default function Trash() {
   const source = useResource(admin.listTrash, filters.params);
   const initialTrash = useKeepPrevious(source.data);
   const [result, setResult] = useState<PurgeResult>();
-  if (!initialTrash) {
-    if (source.error) return <ErrorBar message={source.error} retry={source.reload} />;
-    return <Spinner centered />;
+  const skeletonColumns: TableSkeletonColumn[] = [
+    { label: head[0], kind: 'dual' },
+    { label: head[1], kind: 'dual', width: '160px' },
+    { label: head[2], kind: 'short', width: '110px' },
+    { label: head[3], kind: 'text', width: '150px' },
+    { label: head[4], kind: 'text', width: '150px' },
+    { label: head[5], kind: 'actions', width: '120px', align: 'right' },
+  ];
+  if (!initialTrash && source.error) {
+    return <ErrorBar message={source.error} retry={source.reload} />;
   }
   const done = () => {
     source.reload();
@@ -35,17 +42,23 @@ export default function Trash() {
   return (
     <>
       <div className="adm-actions">
-        <Action
-          label={en ? 'Purge expired items and orphaned objects' : '清理过期项与孤儿对象'}
-          confirm={
-            en
-              ? 'Permanently delete expired items and orphaned objects for all users? This can’t be undone.'
-              : '永久清理所有用户的过期项目和孤儿对象？此操作覆盖全部回收站，无法撤销。'
-          }
-          action={async () => setResult(await admin.purgeExpired())}
-          message={en ? 'Cleanup complete' : '已执行清理'}
-          done={done}
-        />
+        {initialTrash ? (
+          <Action
+            label={en ? 'Purge expired items and orphaned objects' : '清理过期项与孤儿对象'}
+            confirm={
+              en
+                ? 'Permanently delete expired items and orphaned objects for all users? This can’t be undone.'
+                : '永久清理所有用户的过期项目和孤儿对象？此操作覆盖全部回收站，无法撤销。'
+            }
+            action={async () => setResult(await admin.purgeExpired())}
+            message={en ? 'Cleanup complete' : '已执行清理'}
+            done={done}
+          />
+        ) : (
+          <button type="button" className="adm-link" disabled>
+            {en ? 'Purge expired items and orphaned objects' : '清理过期项与孤儿对象'}
+          </button>
+        )}
       </div>
       {result && (
         <p
@@ -72,6 +85,7 @@ export default function Trash() {
         <Results
           source={source}
           filters={filters}
+          fallback={<TableSkeleton bordered={false} rows={10} columns={skeletonColumns} />}
           summary={(p) => (
             <div className="adm-tools">
               <span>

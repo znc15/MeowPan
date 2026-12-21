@@ -1,6 +1,6 @@
 import Picker from '../../components/ui/Select';
 import Pagination, { usePagination } from '../../components/ui/Pagination';
-import Spinner from '../../components/ui/Spinner';
+import { ListSkeleton, TableSkeleton } from '../../components/ui/Skeleton';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { AlertCircle, ArrowRight, Inbox, RefreshCw, Search, X } from 'lucide-react';
 import { useApp } from '../../lib/store';
@@ -26,12 +26,13 @@ export function Resource<T>({
   source,
   children,
   keepPrevious = false,
-  centered = false,
+  fallback,
 }: {
   source: { data?: T; error?: string; reload: () => void };
   children: (data: T) => ReactNode;
   keepPrevious?: boolean;
   centered?: boolean;
+  fallback?: ReactNode;
 }) {
   // Retain the last successful payload so filters, sorting and paging never blank the table.
   const [cache, setCache] = useState<{ data?: T }>({});
@@ -41,7 +42,7 @@ export function Resource<T>({
   if (source.error) return <ErrorBar message={source.error} retry={source.reload} />;
   const refreshing = source.data === undefined;
   const data = keepPrevious ? (source.data ?? cache.data) : source.data;
-  if (data === undefined) return <Spinner centered={centered} />;
+  if (data === undefined) return fallback ?? <TableSkeleton variant="admin" bordered={false} />;
   if (!keepPrevious) return children(data);
   return (
     <div
@@ -214,20 +215,22 @@ export function Results<T extends AdminPage<unknown>>({
   filters,
   children,
   summary,
+  fallback,
 }: {
   source: { data?: T; error?: string; reload: () => void };
   filters: Filters;
   children: (data: T) => ReactNode;
   summary?: (data: T) => ReactNode;
+  fallback?: ReactNode;
 }) {
   const last = Math.max(1, source.data?.total_pages ?? 1);
   const pastEnd = (source.data?.page ?? 1) > last;
   useEffect(() => {
     if (pastEnd) filters.change('page', String(last));
   }, [filters, last, pastEnd]);
-  if (pastEnd) return <Spinner />;
+  if (pastEnd) return fallback ?? <TableSkeleton variant="admin" bordered={false} />;
   return (
-    <Resource source={source} keepPrevious>
+    <Resource source={source} keepPrevious fallback={fallback}>
       {(page) => (
         <>
           {summary?.(page)}
@@ -513,7 +516,7 @@ export function OwnerPicker({
           {en ? (self ? 'Me' : 'All owners') : self ? '本人' : '全部所有者'}
         </button>
       </div>
-      <Results source={users} filters={filters}>
+      <Results source={users} filters={filters} fallback={<ListSkeleton rows={5} />}>
         {(page) =>
           page.items.map((u) => (
             <button

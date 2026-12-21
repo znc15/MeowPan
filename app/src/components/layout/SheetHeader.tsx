@@ -13,7 +13,7 @@ import {
 } from '../../lib/select';
 import { isFileSearch } from '../../lib/browse';
 import { useFolderDrop } from '../files/BrowseItems';
-import OfflineTaskDialog from '../../features/OfflineTaskDialog';
+import { OfflineTaskDialog } from '../../features/LazyWorkspaceDialogs';
 
 type UnifiedSettingsTab =
   | 'account'

@@ -1,7 +1,11 @@
 import { Fragment, useRef, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import Pagination from '../../components/ui/Pagination';
-import Spinner from '../../components/ui/Spinner';
+import {
+  CardGridSkeleton,
+  TableSkeleton,
+  type TableSkeletonColumn,
+} from '../../components/ui/Skeleton';
 import {
   ApiError,
   apiUrl,
@@ -62,8 +66,26 @@ export default function Logs() {
   const initialLogs = useKeepPrevious(source.data);
   const metricsSettled = initialMetrics !== undefined || Boolean(metrics.error);
   const logsSettled = initialLogs !== undefined || Boolean(source.error);
-  if (!archived && (!metricsSettled || !logsSettled)) return <Spinner centered />;
-  if (!archived && !initialMetrics && !initialLogs) {
+  const eventSkeletonColumns: TableSkeletonColumn[] = en
+    ? [
+        { label: 'Time', kind: 'text', width: '150px' },
+        { label: 'Level', kind: 'badge', width: '90px' },
+        { label: 'Service / Backend', kind: 'dual', width: '150px' },
+        { label: 'Action', kind: 'dual' },
+        { label: 'Duration', kind: 'short', width: '88px' },
+        { label: 'Request ID', kind: 'text', width: '130px' },
+        { label: 'Details', kind: 'actions', width: '72px', align: 'right' },
+      ]
+    : [
+        { label: '时间', kind: 'text', width: '150px' },
+        { label: '级别', kind: 'badge', width: '90px' },
+        { label: '服务 / 后端', kind: 'dual', width: '150px' },
+        { label: '操作', kind: 'dual' },
+        { label: '耗时', kind: 'short', width: '88px' },
+        { label: 'Request ID', kind: 'text', width: '130px' },
+        { label: '详情', kind: 'actions', width: '72px', align: 'right' },
+      ];
+  if (!archived && metricsSettled && logsSettled && !initialMetrics && !initialLogs) {
     return (
       <ErrorBar
         message={source.error || metrics.error}
@@ -74,6 +96,7 @@ export default function Logs() {
       />
     );
   }
+  const initialAuditLoading = !archived && (!metricsSettled || !logsSettled);
   return (
     <>
       <div className="adm-actions audit-actions">
@@ -139,9 +162,17 @@ export default function Logs() {
       )}
       {archived && <ArchiveList key={archiveVersion} filters={archiveFilters} />}
       <div className={archived ? 'hidden' : 'contents'}>
-        <Resource source={metrics} keepPrevious>
-          {(m) => <Metrics metrics={m} />}
-        </Resource>
+        {initialAuditLoading ? (
+          <CardGridSkeleton variant="kpi" count={3} />
+        ) : (
+          <Resource
+            source={metrics}
+            keepPrevious
+            fallback={<CardGridSkeleton variant="kpi" count={3} />}
+          >
+            {(m) => <Metrics metrics={m} />}
+          </Resource>
+        )}
         <div className="adm-panel audit-events">
           <div className="adm-tools" key={resetKey}>
             <Select
@@ -179,16 +210,24 @@ export default function Logs() {
               {en ? 'Reset' : '重置'}
             </button>
           </div>
-          <Resource source={source} keepPrevious>
-            {(first) => (
-              <Events
-                key={first.request_id}
-                first={first}
-                params={filters.params}
-                reload={source.reload}
-              />
-            )}
-          </Resource>
+          {initialAuditLoading ? (
+            <TableSkeleton bordered={false} rows={10} columns={eventSkeletonColumns} />
+          ) : (
+            <Resource
+              source={source}
+              keepPrevious
+              fallback={<TableSkeleton bordered={false} rows={10} columns={eventSkeletonColumns} />}
+            >
+              {(first) => (
+                <Events
+                  key={first.request_id}
+                  first={first}
+                  params={filters.params}
+                  reload={source.reload}
+                />
+              )}
+            </Resource>
+          )}
         </div>
       </div>
     </>
@@ -208,13 +247,36 @@ function ArchiveList({ filters }: { filters: Filters }) {
   const en = isNonChineseLocale(locale);
   const source = useResource(list, filters.params);
   const initialArchives = useKeepPrevious(source.data);
+  const archiveSkeletonColumns: TableSkeletonColumn[] = en
+    ? [
+        { label: 'Archived', kind: 'text', width: '170px' },
+        { label: 'Before (UTC)', kind: 'short', width: '130px' },
+        { label: 'Events', kind: 'short', width: '100px' },
+        { label: 'Archived by', kind: 'text', width: '140px' },
+        { label: 'Actions', kind: 'actions', width: '130px', align: 'right' },
+      ]
+    : [
+        { label: '归档时间', kind: 'text', width: '170px' },
+        { label: '截止日期（UTC，不含）', kind: 'short', width: '150px' },
+        { label: '日志条数', kind: 'short', width: '100px' },
+        { label: '归档人', kind: 'text', width: '140px' },
+        { label: '操作', kind: 'actions', width: '130px', align: 'right' },
+      ];
   if (!initialArchives) {
     if (source.error) return <ErrorBar message={source.error} retry={source.reload} />;
-    return <Spinner centered />;
+    return (
+      <div className="adm-panel audit-archives">
+        <TableSkeleton bordered={false} rows={8} columns={archiveSkeletonColumns} />
+      </div>
+    );
   }
   return (
     <div className="adm-panel audit-archives">
-      <Results source={source} filters={filters}>
+      <Results
+        source={source}
+        filters={filters}
+        fallback={<TableSkeleton bordered={false} rows={8} columns={archiveSkeletonColumns} />}
+      >
         {({ items, page }) => (
           <Table
             page={page}

@@ -1,16 +1,20 @@
 import { browserDownload } from '../../features/fileDownload';
 import { ClassifyDialog } from '../../features/Categories';
+import { ArchiveDialog, BatchRenameDialog } from '../../features/LazyWorkspaceDialogs';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../../lib/api';
 import { formatError } from '../../lib/i18n/errors';
 import { useApp } from '../../lib/store';
 import { Icon } from '../ui/Icon';
-import { BatchRenameDialog } from './BatchRenameDialog';
 import { MoveDialog, RenameDialog, ShareDialog } from './FileDialogs';
 import { useFileActions, useOperationFeedback } from './fileUtils';
-import { ArchiveDialog, isZip } from '../../features/FileApps';
+import type { FileItem } from '../../lib/types';
 import './selection-bar.css';
 import { isNonChineseLocale } from '../../lib/appearance';
+
+function isZip(file: FileItem) {
+  return file.type !== 'folder' && /\.zip$/i.test(file.name);
+}
 
 export default function SelectionBar() {
   const { state, set, toast, openModal, refreshFiles } = useApp();

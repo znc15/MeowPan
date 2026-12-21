@@ -1,9 +1,8 @@
 import { Component, lazy, Suspense, useEffect, type ReactNode } from 'react';
-import Spinner from './components/ui/Spinner';
+import { AppBootSkeleton, WorkspaceShellSkeleton } from './components/ui/BootSkeleton';
 import { AppProvider, useApp } from './lib/store';
 import { installShotHook } from './lib/shot';
 import { normalizeLocale, pickLocale } from './lib/appearance';
-import { AdminGate, AdminSkeleton } from './pages/admin/AdminGate';
 import { useUploadQueue } from './features/upload';
 import { watchDownloads } from './features/fileDownload';
 import { abortArchives } from './features/download';
@@ -19,6 +18,9 @@ const DownloadOverlay = lazy(() => import('./overlays/DownloadOverlay'));
 const ApiDocsOverlay = lazy(() => import('./overlays/ApiDocsOverlay'));
 const ShareOverlay = lazy(() => import('./overlays/ShareOverlay'));
 const ReportStatus = lazy(() => import('./pages/ReportStatus'));
+const AdminGate = lazy(() =>
+  import('./pages/admin/AdminGate').then((m) => ({ default: m.AdminGate })),
+);
 const AdminShell = lazy(() => import('./pages/admin/AdminShell'));
 
 function Shell() {
@@ -49,35 +51,39 @@ function Shell() {
   }, [patch]);
 
   if (state.bootstrapFailed && !state.guestShareToken) return <LoadFailure connection />;
-  if (!state.authReady && !state.guestShareToken) return <AdminSkeleton />;
+  if (!state.authReady && !state.guestShareToken) {
+    return <AppBootSkeleton mode={state.nav === 'admin' ? 'admin' : 'workspace'} />;
+  }
   if (resetToken)
     return (
-      <Suspense fallback={<AdminSkeleton />}>
+      <Suspense fallback={<AppBootSkeleton mode="workspace" />}>
         <AuthOverlay resetToken={resetToken} />
       </Suspense>
     );
   if (state.nav === 'admin')
     return (
-      <AdminGate>
-        <Suspense fallback={<AdminSkeleton />}>
+      <Suspense fallback={<AppBootSkeleton mode="admin" />}>
+        <AdminGate>
           <AdminShell />
-        </Suspense>
-      </AdminGate>
+        </AdminGate>
+      </Suspense>
     );
   return (
     <div id="app" className="md-shell flex h-screen w-screen overflow-hidden">
       {state.authenticated && state.overlay !== 'share' && state.overlay !== 'auth' && (
-        <Suspense fallback={<Spinner centered className="w-full" />}>
+        <Suspense fallback={<WorkspaceShellSkeleton />}>
           <Workspace startUploads={startUploads} />
         </Suspense>
       )}
-      <Suspense fallback={<Spinner centered className="md-shell fixed inset-0 z-50" />}>
-        {state.overlay === 'home' ? <HomeOverlay /> : null}
-        {state.overlay === 'share' ? <ShareOverlay /> : null}
-        {state.overlay === 'auth' ? <AuthOverlay /> : null}
-        {state.overlay === 'download' ? <DownloadOverlay /> : null}
-        {state.overlay === 'docs' ? <ApiDocsOverlay /> : null}
-      </Suspense>
+      {state.overlay ? (
+        <Suspense fallback={<AppBootSkeleton mode="workspace" />}>
+          {state.overlay === 'home' ? <HomeOverlay /> : null}
+          {state.overlay === 'share' ? <ShareOverlay /> : null}
+          {state.overlay === 'auth' ? <AuthOverlay /> : null}
+          {state.overlay === 'download' ? <DownloadOverlay /> : null}
+          {state.overlay === 'docs' ? <ApiDocsOverlay /> : null}
+        </Suspense>
+      ) : null}
     </div>
   );
 }
@@ -170,7 +176,7 @@ function Routes() {
   const report = /^\/reports\/(report-[a-f0-9-]+)\/?$/.exec(location.pathname);
   if (report)
     return (
-      <Suspense fallback={<AdminSkeleton />}>
+      <Suspense fallback={<AppBootSkeleton mode="workspace" />}>
         <ReportStatus id={report[1]} />
       </Suspense>
     );

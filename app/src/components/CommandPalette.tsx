@@ -14,7 +14,7 @@ import { browseFiles, folderPath } from '../lib/browse';
 import { messages } from '../lib/i18n';
 import { formatError } from '../lib/i18n/errors';
 import type { NavKey } from '../lib/types';
-import { NewFolderDialog, NewMarkdownDialog } from '../features/FileCreateDialogs';
+import { NewFolderDialog, NewMarkdownDialog } from '../features/LazyWorkspaceDialogs';
 import { triggerFilePicker } from '../features/upload';
 
 type QuickActionId = 'upload' | 'new-folder' | 'new-markdown' | 'toggle-theme';
@@ -30,22 +30,7 @@ const itemKey = (item: PaletteItem) => item.kind + '-' + item.id;
 const shortcut = (e: KeyboardEvent) => (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k';
 
 export default function CommandPalette() {
-  const { state, set, closeMenu } = useApp();
-
-  useEffect(() => {
-    if (state.overlay) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (!shortcut(e) || e.isComposing || e.defaultPrevented) return;
-      if (document.querySelector('#modal-root:not(.hidden), dialog[open]')) return;
-      e.preventDefault();
-      if (e.repeat) return;
-      closeMenu();
-      set('activePopover', 'command');
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [state.overlay, set, closeMenu]);
-
+  const { state } = useApp();
   return state.activePopover === 'command' ? <SearchDialog key={state.user.id} /> : null;
 }
 

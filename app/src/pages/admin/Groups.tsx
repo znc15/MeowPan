@@ -3,6 +3,7 @@ import { Plus } from 'lucide-react';
 import type { AdminGroup, AdminPolicy } from '../../lib/api';
 import type { GroupOptions } from '../../lib/types';
 import Select from '../../components/ui/Select';
+import { TableSkeleton } from '../../components/ui/Skeleton';
 import { useApp } from '../../lib/store';
 import { admin, bytes, changed, useResource, value } from './data';
 import { Area, Check, Field, Editor, Input, PagedFields, Size } from './forms';
@@ -247,8 +248,27 @@ export default function Groups() {
     source.reload();
     void refreshBootstrap();
   };
+  const skeleton = (
+    <div className="adm-panel adm-groups">
+      <TableSkeleton
+        variant="admin"
+        bordered={false}
+        rows={6}
+        columns={[
+          { label: en ? 'Group' : '用户组', kind: 'avatar-text' },
+          { label: members, kind: 'short', width: '80px' },
+          { label: policy, kind: 'dual', width: '150px' },
+          { label: quota + ' / ' + fileLimit, kind: 'dual', width: '150px' },
+          { label: speed, kind: 'short', width: '90px' },
+          { label: trash, kind: 'short', width: '80px' },
+          { label: grants, kind: 'badge', width: '130px' },
+          { label: en ? 'Actions' : '操作', kind: 'actions', width: '96px', align: 'right' },
+        ]}
+      />
+    </div>
+  );
   return (
-    <Resource source={source} keepPrevious centered>
+    <Resource source={source} keepPrevious fallback={skeleton}>
       {([groups, policies, settings]) => (
         <>
           <div className="adm-actions">

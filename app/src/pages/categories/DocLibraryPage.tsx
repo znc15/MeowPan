@@ -1,5 +1,5 @@
 import { useFileActions } from '../../components/files/fileUtils';
-import Spinner from '../../components/ui/Spinner';
+import { CardGridSkeleton } from '../../components/ui/Skeleton';
 import { selectionClass } from '../../lib/select';
 import type { CSSProperties, MouseEvent as ReactMouseEvent } from 'react';
 import { Icon } from '../../components/ui/Icon';
@@ -32,7 +32,9 @@ export default function DocLibraryPage() {
     openFileMenu(file, rect.right, rect.bottom + 4);
   };
 
-  if (state.loadingFiles && state.files.length === 0) return <Spinner centered />;
+  if ((state.loadingFiles || (!state.filePage && !state.filesError)) && state.files.length === 0) {
+    return <CardGridSkeleton variant="docs" />;
+  }
 
   if (state.filesError && state.files.length === 0) {
     return (

@@ -6,7 +6,7 @@ import {
   resumeDownloads,
   retryDownloads,
 } from '../../features/fileDownload';
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useMemo, useState, useSyncExternalStore } from 'react';
 import {
   ChevronLeft,
   Download,
@@ -34,7 +34,6 @@ import TransferGroupCard from './TransferGroupCard';
 import { groupTransfers, type TransferGroup } from './transferGroups';
 import type { Transfer } from '../../lib/types';
 import {
-  cancelOrphanUploads,
   cancelUpload,
   dismissTransfer,
   dismissUploads,
@@ -42,7 +41,6 @@ import {
   resumeUploads,
   retryUpload,
   retryUploads,
-  watchUploadConnection,
 } from '../../features/upload';
 import './transfer-widget.css';
 import './transfer-pagination.css';
@@ -414,8 +412,6 @@ export default function TransferWidget() {
   }
   const normalizedQuery = query.trim().toLowerCase();
   const scoped = filter !== 'all' || normalizedQuery.length > 0;
-  const prevIdsRef = useRef<Set<string>>(new Set());
-  useEffect(watchUploadConnection, []);
   const dismiss = (t: Transfer) =>
     t.archiveIds
       ? cancelArchive(t.id, set, true)
@@ -480,16 +476,6 @@ export default function TransferWidget() {
     5,
     `${mode}|${activeGroupId ?? ''}|${filter}|${normalizedQuery}|${source[0]?.id ?? ''}`,
   );
-
-  useEffect(() => {
-    const prev = prevIdsRef.current;
-    const ids = new Set(state.transfers.map((t) => t.id));
-    const hasNew = [...ids].some((id) => !prev.has(id));
-    prevIdsRef.current = ids;
-    if (hasNew) set('transferForceVisible', true);
-    if (prev.size && !ids.size && !hasJobs) set('transferForceVisible', false);
-    cancelOrphanUploads(ids);
-  }, [state.transfers, set, hasJobs]);
 
   if (!state.transferForceVisible) return null;
 

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import Spinner from '../../components/ui/Spinner';
+import { TableSkeleton, type TableSkeletonColumn } from '../../components/ui/Skeleton';
 import { query, requestData, type AdminPage, type AdminQuery } from '../../lib/api';
 import { formatDateTime } from '../../lib/i18n';
 import { reportLabels, type Appeal, type OwnerReport, type reasons } from '../../lib/reports';
@@ -52,13 +52,26 @@ export default function Reports() {
   const source = useResource(load, filters.params);
   const initialReports = useKeepPrevious(source.data);
   const [current, select] = useState<Report>();
-  if (!initialReports) {
-    if (source.error) return <ErrorBar message={source.error} retry={source.reload} />;
-    return <Spinner centered />;
+  if (!initialReports && source.error) {
+    return <ErrorBar message={source.error} retry={source.reload} />;
   }
   const showAppealTime = filters.params.status.startsWith('appeal:');
   const timeLabel = showAppealTime ? (en ? 'Appealed' : '申诉时间') : en ? 'Reported' : '举报时间';
   const filtered = Boolean(filters.params.status || filters.params.target || filters.params.q);
+  const head = [
+    timeLabel,
+    ...(en
+      ? ['Target', 'Content / Owner', 'Reason', 'Status', 'Action']
+      : ['举报对象', '分享内容 / 分享者', '原因', '状态', '操作']),
+  ];
+  const skeletonColumns: TableSkeletonColumn[] = [
+    { label: head[0], kind: 'text', width: '150px' },
+    { label: head[1], kind: 'short', width: '100px' },
+    { label: head[2], kind: 'avatar-text' },
+    { label: head[3], kind: 'short', width: '110px' },
+    { label: head[4], kind: 'badge', width: '110px' },
+    { label: head[5], kind: 'actions', width: '86px', align: 'right' },
+  ];
   return (
     <div className="adm-panel adm-reports">
       <div className="adm-tools">
@@ -100,75 +113,77 @@ export default function Reports() {
         )}
         <Reload reload={source.reload} />
       </div>
-      <Results filters={filters} source={source}>
-        {({ items, page }) => (
-          <Table
-            page={page}
-            head={[
-              timeLabel,
-              ...(en
-                ? ['Target', 'Content / Owner', 'Reason', 'Status', 'Action']
-                : ['举报对象', '分享内容 / 分享者', '原因', '状态', '操作']),
-            ]}
-          >
-            {items.map((item) => (
-              <tr key={item.id}>
-                <td data-label={timeLabel}>
-                  {formatDateTime(
-                    locale,
-                    showAppealTime ? item.appeal?.created_at : item.created_at,
-                  )}
-                </td>
-                <td>{targets[item.target]}</td>
-                <td>
-                  <strong>{item.file_name || removed}</strong>
-                  <small>
-                    {[collectionLabel(item, en), item.owner_name || item.owner_id]
-                      .filter(Boolean)
-                      .join(' / ')}
-                  </small>
-                </td>
-                <td>{reasons[item.reason]}</td>
-                <td>
-                  <div className="flex flex-wrap gap-1">
-                    <Badge tone={item.status === 'pending' ? 'warn' : 'info'}>
-                      {statuses[item.status]}
-                    </Badge>
-                    {item.appeal && (
-                      <Badge
-                        tone={
-                          item.appeal.status === 'pending'
-                            ? 'warn'
-                            : item.appeal.status === 'accepted'
-                              ? 'success'
-                              : 'error'
-                        }
-                      >
-                        {appeals[item.appeal.status]}
-                      </Badge>
+      {!initialReports ? (
+        <TableSkeleton variant="admin" bordered={false} rows={10} columns={skeletonColumns} />
+      ) : (
+        <Results
+          filters={filters}
+          source={source}
+          fallback={
+            <TableSkeleton variant="admin" bordered={false} rows={10} columns={skeletonColumns} />
+          }
+        >
+          {({ items, page }) => (
+            <Table page={page} head={head}>
+              {items.map((item) => (
+                <tr key={item.id}>
+                  <td data-label={timeLabel}>
+                    {formatDateTime(
+                      locale,
+                      showAppealTime ? item.appeal?.created_at : item.created_at,
                     )}
-                  </div>
-                </td>
-                <td>
-                  <button className="adm-link" onClick={() => select(item)}>
-                    {item.appeal?.status === 'pending'
-                      ? en
-                        ? 'Review appeal'
-                        : '处理申诉'
-                      : item.status === 'pending'
+                  </td>
+                  <td>{targets[item.target]}</td>
+                  <td>
+                    <strong>{item.file_name || removed}</strong>
+                    <small>
+                      {[collectionLabel(item, en), item.owner_name || item.owner_id]
+                        .filter(Boolean)
+                        .join(' / ')}
+                    </small>
+                  </td>
+                  <td>{reasons[item.reason]}</td>
+                  <td>
+                    <div className="flex flex-wrap gap-1">
+                      <Badge tone={item.status === 'pending' ? 'warn' : 'info'}>
+                        {statuses[item.status]}
+                      </Badge>
+                      {item.appeal && (
+                        <Badge
+                          tone={
+                            item.appeal.status === 'pending'
+                              ? 'warn'
+                              : item.appeal.status === 'accepted'
+                                ? 'success'
+                                : 'error'
+                          }
+                        >
+                          {appeals[item.appeal.status]}
+                        </Badge>
+                      )}
+                    </div>
+                  </td>
+                  <td>
+                    <button className="adm-link" onClick={() => select(item)}>
+                      {item.appeal?.status === 'pending'
                         ? en
-                          ? 'Review'
-                          : '处理'
-                        : en
-                          ? 'View'
-                          : '查看'}
-                  </button>
-                </td>
-              </tr>
-            ))}
-          </Table>
-        )}
-      </Results>
+                          ? 'Review appeal'
+                          : '处理申诉'
+                        : item.status === 'pending'
+                          ? en
+                            ? 'Review'
+                            : '处理'
+                          : en
+                            ? 'View'
+                            : '查看'}
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </Table>
+          )}
+        </Results>
+      )}
       {current && <Review item={current} close={() => select(undefined)} reload={source.reload} />}
     </div>
   );

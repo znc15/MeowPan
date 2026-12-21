@@ -1,5 +1,9 @@
 import { lazy, Suspense, useCallback, useState } from 'react';
-import Spinner from '../../components/ui/Spinner';
+import {
+  FormSectionSkeleton,
+  TableSkeleton,
+  type TableSkeletonColumn,
+} from '../../components/ui/Skeleton';
 import { money } from '../../lib/resources';
 import type { AdminShare } from '../../lib/api';
 import type { Locale } from '../../lib/i18n';
@@ -64,10 +68,20 @@ export default function Shares() {
   const initialShares = useKeepPrevious(source.data);
   const [id, edit] = useState('');
   const [access, configure] = useState<ManagedShare | null>(null);
-  if (!initialShares) {
-    if (source.error) return <ErrorBar message={source.error} retry={source.reload} />;
-    return <Spinner centered />;
+  if (!initialShares && source.error) {
+    return <ErrorBar message={source.error} retry={source.reload} />;
   }
+  const head = en
+    ? ['Shared content', 'Owner', 'Views / Downloads', 'Expires', 'Status', 'Actions']
+    : ['分享目标', '分享者', '访问 / 下载', '有效期', '状态', '操作'];
+  const skeletonColumns: TableSkeletonColumn[] = [
+    { label: head[0], kind: 'avatar-text' },
+    { label: head[1], kind: 'avatar-text', width: '175px' },
+    { label: head[2], kind: 'short', width: '115px' },
+    { label: head[3], kind: 'text', width: '150px' },
+    { label: head[4], kind: 'badge', width: '92px' },
+    { label: head[5], kind: 'actions', width: '96px', align: 'right' },
+  ];
   const done = () => {
     source.reload();
     void refreshShares();
@@ -95,100 +109,107 @@ export default function Shares() {
         />
         <Reload reload={source.reload} />
       </div>
-      <Results source={source} filters={filters}>
-        {({ items, page }) => (
-          <Table
-            page={page}
-            head={
-              en
-                ? ['Shared content', 'Owner', 'Views / Downloads', 'Expires', 'Status', 'Actions']
-                : ['分享目标', '分享者', '访问 / 下载', '有效期', '状态', '操作']
-            }
-          >
-            {items.map((s) => (
-              <tr key={s.id} data-admin-request={s.upload_only ? s.id : undefined}>
-                <td>
-                  <strong>{s.node_name}</strong>
-                  <small>{summary(s as ManagedShare, locale)}</small>
-                </td>
-                <td>
-                  {s.owner_name}
-                  <small>{s.owner_email}</small>
-                </td>
-                <td>
-                  <span className="share-stat-label">
-                    {en ? 'Views / Downloads' : '访问 / 下载'}{' '}
-                  </span>
-                  {s.views} / {s.downloads}
-                </td>
-                <td>
-                  <span className="share-stat-label">{en ? 'Expires' : '有效期'} </span>
-                  {s.expires_at ? when(s.expires_at, locale) : en ? 'Never' : '永久'}
-                </td>
-                <td>
-                  <Badge
-                    tone={
-                      s.status === 'active' ? 'success' : s.status === 'expired' ? 'warn' : 'error'
-                    }
-                  >
-                    {status[s.status]}
-                  </Badge>
-                </td>
-                <td>
-                  <div className="adm-row">
-                    <button className="adm-link" onClick={() => edit(s.id)}>
-                      {en ? 'Edit details' : '详情与编辑'}
-                    </button>
-                    {s.status === 'active' &&
-                      !s.upload_only &&
-                      !s.is_collection &&
-                      !(s as ManagedShare).derived && (
-                        <button className="adm-link" onClick={() => configure(s as ManagedShare)}>
-                          {pricing}
-                        </button>
+      {!initialShares ? (
+        <TableSkeleton variant="admin" bordered={false} rows={10} columns={skeletonColumns} />
+      ) : (
+        <Results
+          source={source}
+          filters={filters}
+          fallback={
+            <TableSkeleton variant="admin" bordered={false} rows={10} columns={skeletonColumns} />
+          }
+        >
+          {({ items, page }) => (
+            <Table page={page} head={head}>
+              {items.map((s) => (
+                <tr key={s.id} data-admin-request={s.upload_only ? s.id : undefined}>
+                  <td>
+                    <strong>{s.node_name}</strong>
+                    <small>{summary(s as ManagedShare, locale)}</small>
+                  </td>
+                  <td>
+                    {s.owner_name}
+                    <small>{s.owner_email}</small>
+                  </td>
+                  <td>
+                    <span className="share-stat-label">
+                      {en ? 'Views / Downloads' : '访问 / 下载'}{' '}
+                    </span>
+                    {s.views} / {s.downloads}
+                  </td>
+                  <td>
+                    <span className="share-stat-label">{en ? 'Expires' : '有效期'} </span>
+                    {s.expires_at ? when(s.expires_at, locale) : en ? 'Never' : '永久'}
+                  </td>
+                  <td>
+                    <Badge
+                      tone={
+                        s.status === 'active'
+                          ? 'success'
+                          : s.status === 'expired'
+                            ? 'warn'
+                            : 'error'
+                      }
+                    >
+                      {status[s.status]}
+                    </Badge>
+                  </td>
+                  <td>
+                    <div className="adm-row">
+                      <button className="adm-link" onClick={() => edit(s.id)}>
+                        {en ? 'Edit details' : '详情与编辑'}
+                      </button>
+                      {s.status === 'active' &&
+                        !s.upload_only &&
+                        !s.is_collection &&
+                        !(s as ManagedShare).derived && (
+                          <button className="adm-link" onClick={() => configure(s as ManagedShare)}>
+                            {pricing}
+                          </button>
+                        )}
+                      {s.status === 'revoked' && !(s.is_collection && s.item_count === 0) && (
+                        <Action
+                          label={en ? 'Restore link' : '恢复分享'}
+                          action={() => admin.updateShare(s.id, { revoked: false })}
+                          message={en ? 'Link restored' : '已恢复授权'}
+                          done={done}
+                        />
                       )}
-                    {s.status === 'revoked' && !(s.is_collection && s.item_count === 0) && (
+                      {s.status !== 'revoked' && (
+                        <Action
+                          label={en ? 'Revoke link' : '撤销分享'}
+                          confirm={
+                            en
+                              ? `Revoke the link to “${s.node_name}”?`
+                              : `撤销「${s.node_name}」的分享链接？`
+                          }
+                          action={() => admin.updateShare(s.id, { revoked: true })}
+                          message={en ? 'Link revoked' : '已撤销分享'}
+                          done={done}
+                        />
+                      )}
                       <Action
-                        label={en ? 'Restore link' : '恢复分享'}
-                        action={() => admin.updateShare(s.id, { revoked: false })}
-                        message={en ? 'Link restored' : '已恢复授权'}
-                        done={done}
-                      />
-                    )}
-                    {s.status !== 'revoked' && (
-                      <Action
-                        label={en ? 'Revoke link' : '撤销分享'}
+                        label={en ? 'Delete permanently' : '彻底删除'}
                         confirm={
                           en
-                            ? `Revoke the link to “${s.node_name}”?`
-                            : `撤销「${s.node_name}」的分享链接？`
+                            ? `Permanently delete the link and history for “${s.node_name}”?`
+                            : `永久删除「${s.node_name}」的分享链接和记录？`
                         }
-                        action={() => admin.updateShare(s.id, { revoked: true })}
-                        message={en ? 'Link revoked' : '已撤销分享'}
+                        action={() => admin.deleteShare(s.id)}
+                        message={en ? 'Link deleted' : '已删除分享'}
                         done={done}
                       />
-                    )}
-                    <Action
-                      label={en ? 'Delete permanently' : '彻底删除'}
-                      confirm={
-                        en
-                          ? `Permanently delete the link and history for “${s.node_name}”?`
-                          : `永久删除「${s.node_name}」的分享链接和记录？`
-                      }
-                      action={() => admin.deleteShare(s.id)}
-                      message={en ? 'Link deleted' : '已删除分享'}
-                      done={done}
-                    />
-                  </div>
-                </td>
-              </tr>
-            ))}
-          </Table>
-        )}
-      </Results>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </Table>
+          )}
+        </Results>
+      )}
       {access && (
         <Modal title={pricing} close={() => configure(null)}>
-          <Suspense fallback={<Spinner />}>
+          <Suspense fallback={<FormSectionSkeleton sections={1} fieldsPerSection={3} />}>
             <ShareAccess
               id={access.id}
               root={{ id: access.node_id, display_name: access.node_name, kind: access.node_kind }}
@@ -218,7 +239,10 @@ function ShareEditor({ id, close, done }: { id: string; close: () => void; done:
   const source = useResource(load);
   return (
     <Modal title={en ? 'Share details' : '分享详情'} close={close}>
-      <Resource source={source}>
+      <Resource
+        source={source}
+        fallback={<FormSectionSkeleton sections={1} fieldsPerSection={3} />}
+      >
         {(s) => (
           <>
             <dl className="adm-detail">

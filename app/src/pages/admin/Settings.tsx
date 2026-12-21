@@ -3,7 +3,7 @@ import { ImagePlus, RotateCcw, Upload } from 'lucide-react';
 import { useApp } from '../../lib/store';
 import type { OAuthLogin, SiteSettings } from '../../lib/api';
 import { Tabs, CopyValue } from '../../components/ui/Common';
-import Spinner from '../../components/ui/Spinner';
+import { FormSectionSkeleton } from '../../components/ui/Skeleton';
 import { admin, changed, useKeepPrevious, useResource, value } from './data';
 import { Area, Check, Choice, Editor, Input, Size } from './forms';
 import { Badge, ErrorBar, Resource } from './ui';
@@ -31,16 +31,17 @@ export default function Settings() {
     upload: en ? 'Uploads & offline downloads' : '上传与离线下载',
     modules: en ? 'Modules' : '扩展模块',
   };
-  if (!initialSettings) {
-    if (source.error) return <ErrorBar message={source.error} retry={source.reload} />;
-    return <Spinner centered />;
+  if (!initialSettings && source.error) {
+    return <ErrorBar message={source.error} retry={source.reload} />;
   }
   return (
     <>
       <div className="[&_.mp-tabs]:flex-wrap">
         <Tabs items={tabs} current={tab} onChange={choose} />
       </div>
-      {tab === 'registration' ? (
+      {!initialSettings ? (
+        <FormSectionSkeleton sections={2} fieldsPerSection={4} />
+      ) : tab === 'registration' ? (
         <RegistrationSettings source={source} />
       ) : (
         <SettingsEditor source={source} tab={tab} />
@@ -167,7 +168,11 @@ function SettingsEditor({
   const { state, refreshBootstrap, toast } = useApp();
   const en = isEnglish(state.locale);
   return (
-    <Resource source={source} keepPrevious centered>
+    <Resource
+      source={source}
+      keepPrevious
+      fallback={<FormSectionSkeleton sections={2} fieldsPerSection={4} />}
+    >
       {(s) => (
         <div className="adm-panel adm-box">
           <Editor
@@ -482,7 +487,7 @@ function RegistrationSettings({ source }: { source: SettingsSource }) {
   const domainSettled = domainData !== undefined || Boolean(domainPolicy.error);
 
   if (!settingsSettled || !optionsSettled || !providersSettled || !domainSettled) {
-    return <Spinner centered />;
+    return <FormSectionSkeleton sections={2} fieldsPerSection={4} />;
   }
 
   if (!settingsData && !optionsData && !providersData && !domainData) {

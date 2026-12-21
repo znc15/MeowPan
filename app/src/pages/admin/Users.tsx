@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState, type ChangeEvent } from 'react';
 import { Copy, Eye, FolderOpen, ShieldOff, UserPlus, Users2 } from 'lucide-react';
 import Picker from '../../components/ui/Select';
-import Spinner from '../../components/ui/Spinner';
+import { TableSkeleton, type TableSkeletonColumn } from '../../components/ui/Skeleton';
 import type { AdminUser, QuotaPreview } from '../../lib/api';
 import { useApp } from '../../lib/store';
 import { admin, bytes, when, useKeepPrevious, useQuery, useResource, value, changed } from './data';
@@ -39,20 +39,6 @@ export default function Users() {
   const { state, refreshUser, logout } = useApp();
   const [dialog, show] = useState<Dialog>();
   const [ids, setIds] = useState(() => new Set<string>());
-  if (!groupList && groups.error)
-    return (
-      <ErrorBar
-        message={groups.error}
-        retry={() => {
-          groups.reload();
-          if (source.error) source.reload();
-        }}
-      />
-    );
-  if (!initialUsers && source.error)
-    return <ErrorBar message={source.error} retry={source.reload} />;
-  if (!groupList || !initialUsers) return <Spinner centered />;
-
   const { locale } = state;
   const en = isEnglish(locale);
   const roles = en
@@ -66,6 +52,28 @@ export default function Users() {
   const selectPage = en ? 'Select this page' : '选择当前页';
   const createUser = en ? 'Create user' : '创建用户';
   const resetPassword = en ? 'Reset password' : '重置密码';
+  const skeletonColumns: TableSkeletonColumn[] = [
+    { kind: 'check', width: '44px' },
+    { label: en ? 'User' : '用户', kind: 'avatar-text' },
+    { label: en ? 'Role / group' : '角色 / 用户组', kind: 'dual', width: '150px' },
+    { label: en ? 'Status' : '状态', kind: 'badge', width: '96px' },
+    { label: en ? 'Used / quota' : '已用 / 配额', kind: 'progress', width: '170px' },
+    { label: registered + ' / ' + lastLogin, kind: 'dual', width: '175px' },
+    { label: en ? 'Actions' : '操作', kind: 'actions', width: '110px', align: 'right' },
+  ];
+  if (!groupList && groups.error)
+    return (
+      <ErrorBar
+        message={groups.error}
+        retry={() => {
+          groups.reload();
+          if (source.error) source.reload();
+        }}
+      />
+    );
+  if (!initialUsers && source.error)
+    return <ErrorBar message={source.error} retry={source.reload} />;
+
   const select = (users: AdminUser[], checked: boolean) => {
     const next = new Set(ids);
     for (const { id } of users) {
@@ -81,12 +89,17 @@ export default function Users() {
     source.reload();
     void refreshUser();
   };
-  const options = Object.fromEntries(groupList.map((g) => [g.id, g.name]));
+  const options = Object.fromEntries((groupList ?? []).map((g) => [g.id, g.name]));
   const selected = [...ids];
+  const loadingInitial = !groupList || !initialUsers;
   return (
     <>
       <div className="adm-actions">
-        <button className="adm-primary" onClick={() => show({ mode: 'create' })}>
+        <button
+          className="adm-primary"
+          disabled={loadingInitial}
+          onClick={() => show({ mode: 'create' })}
+        >
           <UserPlus size={17} />
           {createUser}
         </button>
@@ -123,130 +136,154 @@ export default function Users() {
           />
           <Reload reload={source.reload} />
         </div>
-        {ids.size > 0 && (
-          <Batch ids={selected} groups={options} self={state.user.id} clear={clear} done={done} />
-        )}
-        <Results filters={filters} source={source}>
-          {({ items, page }) => (
-            <Table
-              page={page}
-              head={[
-                <label key="select" className="adm-user-select">
-                  <input
-                    type="checkbox"
-                    aria-label={selectPage}
-                    checked={items.every((u) => ids.has(u.id))}
-                    ref={(el) => {
-                      if (el) el.indeterminate = !el.checked && items.some((u) => ids.has(u.id));
-                    }}
-                    onChange={(e) => select(items, e.target.checked)}
-                  />
-                  <span aria-hidden="true">{selectPage}</span>
-                </label>,
-                en ? 'User' : '用户',
-                en ? 'Role / group' : '角色 / 用户组',
-                en ? 'Status' : '状态',
-                en ? 'Used / quota' : '已用 / 配额',
-                registered + ' / ' + lastLogin,
-                en ? 'Actions' : '操作',
-              ]}
+        {loadingInitial ? (
+          <TableSkeleton variant="admin" bordered={false} rows={10} columns={skeletonColumns} />
+        ) : (
+          <>
+            {ids.size > 0 && (
+              <Batch
+                ids={selected}
+                groups={options}
+                self={state.user.id}
+                clear={clear}
+                done={done}
+              />
+            )}
+            <Results
+              filters={filters}
+              source={source}
+              fallback={
+                <TableSkeleton
+                  variant="admin"
+                  bordered={false}
+                  rows={10}
+                  columns={skeletonColumns}
+                />
+              }
             >
-              {items.map((u) => {
-                const active = u.status === 'active';
-                return (
-                  <tr key={u.id} data-selected={ids.has(u.id) || undefined}>
-                    <td>
+              {({ items, page }) => (
+                <Table
+                  page={page}
+                  head={[
+                    <label key="select" className="adm-user-select">
                       <input
                         type="checkbox"
-                        aria-label={(en ? 'Select ' : '选择 ') + u.name}
-                        checked={ids.has(u.id)}
-                        onChange={(e) => select([u], e.target.checked)}
+                        aria-label={selectPage}
+                        checked={items.every((u) => ids.has(u.id))}
+                        ref={(el) => {
+                          if (el)
+                            el.indeterminate = !el.checked && items.some((u) => ids.has(u.id));
+                        }}
+                        onChange={(e) => select(items, e.target.checked)}
                       />
-                    </td>
-                    <td className="adm-account-wide">
-                      <button
-                        type="button"
-                        className="adm-user-open"
-                        onClick={() => show({ mode: 'detail', user: u })}
-                      >
-                        {u.name}
-                      </button>
-                      <small className="adm-user-email" title={u.email}>
-                        {u.email}
-                      </small>
-                    </td>
-                    <td className="adm-user-role">
-                      {roles[u.role]}
-                      <small>{u.group_name || u.group_id}</small>
-                    </td>
-                    <td className="adm-user-status">
-                      <Badge tone={active ? 'success' : 'warn'}>{statuses[u.status]}</Badge>
-                    </td>
-                    <td className="adm-account-wide">
-                      <Meter used={u.quota_used_bytes} total={u.quota_limit_bytes} />
-                      {Number(u.quota_reserved_bytes) > 0 && (
-                        <small>
-                          {en ? 'Reserved: ' : '已预留 '}
-                          {bytes(u.quota_reserved_bytes, locale)}
-                        </small>
-                      )}
-                    </td>
-                    <td className="adm-account-wide adm-user-dates">
-                      <span data-label={registered}>{when(u.created_at, locale)}</span>
-                      <small data-label={lastLogin}>{when(u.last_login_at, locale)}</small>
-                    </td>
-                    <td className="adm-account-wide">
-                      <div className="adm-row adm-user-actions">
-                        <button
-                          className="adm-link"
-                          onClick={() => show({ mode: 'detail', user: u })}
-                        >
-                          {en ? 'Manage' : '管理'}
-                        </button>
-                        <Action
-                          label={active ? (en ? 'Disable' : '禁用') : en ? 'Enable' : '启用'}
-                          disabled={state.user.id === u.id}
-                          confirm={
-                            active
-                              ? en
-                                ? `Disable ${u.email} and end all their sessions?`
-                                : `禁用 ${u.email} 并结束其所有会话？`
-                              : undefined
-                          }
-                          action={() =>
-                            admin.updateUser(u.id, { status: active ? 'disabled' : 'active' })
-                          }
-                          message={
-                            active
-                              ? en
-                                ? 'User disabled'
-                                : '用户已禁用'
-                              : en
-                                ? 'User enabled'
-                                : '用户已启用'
-                          }
-                          done={done}
-                        />
-                        <Action
-                          label={en ? 'Delete user' : '删除用户'}
-                          disabled={state.user.id === u.id}
-                          confirm={
-                            en
-                              ? `Permanently delete the account, files and shares for ${u.email}? This cannot be undone.`
-                              : `永久删除 ${u.email} 的账户、文件和分享？此操作无法撤销。`
-                          }
-                          action={() => admin.deleteUser(u.id)}
-                          message={en ? 'User deleted' : '已删除用户'}
-                          done={done}
-                        />
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </Table>
-          )}
-        </Results>
+                      <span aria-hidden="true">{selectPage}</span>
+                    </label>,
+                    en ? 'User' : '用户',
+                    en ? 'Role / group' : '角色 / 用户组',
+                    en ? 'Status' : '状态',
+                    en ? 'Used / quota' : '已用 / 配额',
+                    registered + ' / ' + lastLogin,
+                    en ? 'Actions' : '操作',
+                  ]}
+                >
+                  {items.map((u) => {
+                    const active = u.status === 'active';
+                    return (
+                      <tr key={u.id} data-selected={ids.has(u.id) || undefined}>
+                        <td>
+                          <input
+                            type="checkbox"
+                            aria-label={(en ? 'Select ' : '选择 ') + u.name}
+                            checked={ids.has(u.id)}
+                            onChange={(e) => select([u], e.target.checked)}
+                          />
+                        </td>
+                        <td className="adm-account-wide">
+                          <button
+                            type="button"
+                            className="adm-user-open"
+                            onClick={() => show({ mode: 'detail', user: u })}
+                          >
+                            {u.name}
+                          </button>
+                          <small className="adm-user-email" title={u.email}>
+                            {u.email}
+                          </small>
+                        </td>
+                        <td className="adm-user-role">
+                          {roles[u.role]}
+                          <small>{u.group_name || u.group_id}</small>
+                        </td>
+                        <td className="adm-user-status">
+                          <Badge tone={active ? 'success' : 'warn'}>{statuses[u.status]}</Badge>
+                        </td>
+                        <td className="adm-account-wide">
+                          <Meter used={u.quota_used_bytes} total={u.quota_limit_bytes} />
+                          {Number(u.quota_reserved_bytes) > 0 && (
+                            <small>
+                              {en ? 'Reserved: ' : '已预留 '}
+                              {bytes(u.quota_reserved_bytes, locale)}
+                            </small>
+                          )}
+                        </td>
+                        <td className="adm-account-wide adm-user-dates">
+                          <span data-label={registered}>{when(u.created_at, locale)}</span>
+                          <small data-label={lastLogin}>{when(u.last_login_at, locale)}</small>
+                        </td>
+                        <td className="adm-account-wide">
+                          <div className="adm-row adm-user-actions">
+                            <button
+                              className="adm-link"
+                              onClick={() => show({ mode: 'detail', user: u })}
+                            >
+                              {en ? 'Manage' : '管理'}
+                            </button>
+                            <Action
+                              label={active ? (en ? 'Disable' : '禁用') : en ? 'Enable' : '启用'}
+                              disabled={state.user.id === u.id}
+                              confirm={
+                                active
+                                  ? en
+                                    ? `Disable ${u.email} and end all their sessions?`
+                                    : `禁用 ${u.email} 并结束其所有会话？`
+                                  : undefined
+                              }
+                              action={() =>
+                                admin.updateUser(u.id, { status: active ? 'disabled' : 'active' })
+                              }
+                              message={
+                                active
+                                  ? en
+                                    ? 'User disabled'
+                                    : '用户已禁用'
+                                  : en
+                                    ? 'User enabled'
+                                    : '用户已启用'
+                              }
+                              done={done}
+                            />
+                            <Action
+                              label={en ? 'Delete user' : '删除用户'}
+                              disabled={state.user.id === u.id}
+                              confirm={
+                                en
+                                  ? `Permanently delete the account, files and shares for ${u.email}? This cannot be undone.`
+                                  : `永久删除 ${u.email} 的账户、文件和分享？此操作无法撤销。`
+                              }
+                              action={() => admin.deleteUser(u.id)}
+                              message={en ? 'User deleted' : '已删除用户'}
+                              done={done}
+                            />
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </Table>
+              )}
+            </Results>
+          </>
+        )}
       </div>
 
       {dialog?.mode === 'create' && (

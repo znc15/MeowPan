@@ -1,31 +1,70 @@
-import { lazy, Suspense, useEffect, useRef, useState, type DragEvent } from 'react';
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type DragEvent,
+} from 'react';
 import { readDrop } from './features/dropEntries';
-import type { UploadSource } from './features/upload';
+import { cancelOrphanUploads, watchUploadConnection, type UploadSource } from './features/upload';
 import { useApp } from './lib/store';
+import { workspaceLoaders } from './lib/routeLoaders';
 import Pagination from './components/ui/Pagination';
 import Spinner from './components/ui/Spinner';
+import { InspectorSkeleton, PageSkeleton } from './components/ui/Skeleton';
 import Sidebar from './components/layout/Sidebar';
 import Topbar from './components/layout/Topbar';
 import MobileNav from './components/layout/MobileNav';
 import SheetHeader from './components/layout/SheetHeader';
-import TransferWidget from './components/layout/TransferWidget';
-import SelectionBar from './components/files/SelectionBar';
 import FilesWorkspace from './pages/files/FilesWorkspace';
-import CommandPalette from './components/CommandPalette';
-import { NewFolderDialog } from './features/FileCreateDialogs';
+import { NewFolderDialog } from './features/LazyWorkspaceDialogs';
 import { Icon } from './components/ui/Icon';
 import { isNonChineseLocale } from './lib/appearance';
+import type { NavKey } from './lib/types';
 
-const InspectorPanel = lazy(() => import('./components/files/InspectorPanel'));
-const ImagesPage = lazy(() => import('./pages/categories/ImagesPage'));
-const DocLibraryPage = lazy(() => import('./pages/categories/DocLibraryPage'));
-const MediaPage = lazy(() => import('./pages/categories/MediaPage'));
-const SharesPage = lazy(() => import('./pages/SharesPage'));
-const TasksPage = lazy(() => import('./pages/TasksPage'));
-const BillingPage = lazy(() => import('./pages/BillingPage'));
-const TrashPage = lazy(() => import('./pages/TrashPage'));
-const SettingsPage = lazy(() => import('./pages/SettingsPage'));
-const ProfilePage = lazy(() => import('./pages/ProfilePage'));
+const InspectorPanel = lazy(workspaceLoaders.inspector);
+const ImagesPage = lazy(workspaceLoaders.images);
+const DocLibraryPage = lazy(workspaceLoaders.docs);
+const MediaPage = lazy(workspaceLoaders.media);
+const SharesPage = lazy(workspaceLoaders.shares);
+const TasksPage = lazy(workspaceLoaders.tasks);
+const BillingPage = lazy(workspaceLoaders.billing);
+const TrashPage = lazy(workspaceLoaders.trash);
+const SettingsPage = lazy(workspaceLoaders.settings);
+const ProfilePage = lazy(workspaceLoaders.profile);
+const CommandPalette = lazy(workspaceLoaders.command);
+const TransferWidget = lazy(workspaceLoaders.transferWidget);
+const SelectionBar = lazy(() => import('./components/files/SelectionBar'));
+
+const isCommandShortcut = (e: KeyboardEvent) =>
+  (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k';
+
+function pageSkeletonVariant(nav: NavKey, viewMode: 'grid' | 'list') {
+  switch (nav) {
+    case 'images':
+      return 'images' as const;
+    case 'docs':
+      return 'docs' as const;
+    case 'media':
+      return 'media' as const;
+    case 'billing':
+      return 'billing' as const;
+    case 'settings':
+    case 'profile':
+      return 'settings' as const;
+    case 'shares':
+      return 'shares' as const;
+    case 'tasks':
+      return 'tasks' as const;
+    case 'trash':
+      return 'trash' as const;
+    default:
+      return viewMode === 'list' ? ('files-list' as const) : ('files' as const);
+  }
+}
+
 function PageBody() {
   const { state } = useApp();
   switch (state.nav) {
@@ -54,12 +93,38 @@ function PageBody() {
   }
 }
 
+function TransferHost() {
+  const { state, set, jobFeed } = useApp();
+  const jobs = useSyncExternalStore(jobFeed.subscribe, jobFeed.queue);
+  const hasJobs = jobs.length > 0;
+  const prevIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(watchUploadConnection, []);
+
+  useEffect(() => {
+    const prev = prevIdsRef.current;
+    const ids = new Set(state.transfers.map((t) => t.id));
+    const hasNew = [...ids].some((id) => !prev.has(id));
+    prevIdsRef.current = ids;
+    if (hasNew) set('transferForceVisible', true);
+    if (prev.size && !ids.size && !hasJobs) set('transferForceVisible', false);
+    cancelOrphanUploads(ids);
+  }, [state.transfers, set, hasJobs]);
+
+  if (!state.transferForceVisible) return null;
+  return (
+    <Suspense fallback={null}>
+      <TransferWidget />
+    </Suspense>
+  );
+}
+
 export default function Workspace({
   startUploads,
 }: {
   startUploads: (files: UploadSource[]) => void;
 }) {
-  const { state, set, openModal, turnFilePage, toast } = useApp();
+  const { state, set, openModal, closeMenu, turnFilePage, toast } = useApp();
   const {
     filePage,
     workspacePrefs: { page_size: pageSize },
@@ -120,6 +185,14 @@ export default function Workspace({
   useEffect(() => {
     if (state.overlay) return;
     const onKeyDown = (event: KeyboardEvent) => {
+      if (isCommandShortcut(event) && !event.isComposing && !event.defaultPrevented) {
+        if (document.querySelector('#modal-root:not(.hidden), dialog[open]')) return;
+        event.preventDefault();
+        if (event.repeat) return;
+        closeMenu();
+        set('activePopover', 'command');
+        return;
+      }
       if (reader.current) {
         if (event.key === 'Escape') stopScan();
         return;
@@ -144,7 +217,7 @@ export default function Workspace({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [state.overlay, state.nav, state.viewMode, state.inspectorOpen, set, openModal]);
+  }, [state.overlay, state.nav, state.viewMode, state.inspectorOpen, set, openModal, closeMenu]);
 
   return (
     <>
@@ -190,7 +263,11 @@ export default function Workspace({
               )}
               <div id="main-content" className="flex min-h-full flex-col">
                 <div className="flex flex-1 flex-col">
-                  <Suspense fallback={<Spinner centered />}>
+                  <Suspense
+                    fallback={
+                      <PageSkeleton variant={pageSkeletonVariant(state.nav, state.viewMode)} />
+                    }
+                  >
                     <PageBody />
                   </Suspense>
                 </div>
@@ -258,7 +335,11 @@ export default function Workspace({
               </div>
             )}
 
-            {selectable ? <SelectionBar /> : null}
+            {selectable && state.selectedIds.size > 0 ? (
+              <Suspense fallback={null}>
+                <SelectionBar />
+              </Suspense>
+            ) : null}
           </main>
 
           {inspectorSupported ? (
@@ -274,7 +355,7 @@ export default function Workspace({
                 id="inspector-content"
                 className="flex w-[clamp(344px,24vw,420px)] shrink-0 flex-1 flex-col p-5"
               >
-                <Suspense fallback={<Spinner className="flex-1" />}>
+                <Suspense fallback={<InspectorSkeleton />}>
                   {showInspector && <InspectorPanel />}
                 </Suspense>
               </div>
@@ -284,8 +365,12 @@ export default function Workspace({
       </div>
 
       <MobileNav />
-      <TransferWidget />
-      <CommandPalette />
+      <TransferHost />
+      {state.activePopover === 'command' ? (
+        <Suspense fallback={null}>
+          <CommandPalette />
+        </Suspense>
+      ) : null}
     </>
   );
 }

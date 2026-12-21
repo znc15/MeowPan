@@ -32,7 +32,7 @@ import {
 import { useApp } from '../lib/store';
 import { CollectionError, Notice, Popup, Tabs } from '../components/ui/Common';
 import Pagination, { usePagination } from '../components/ui/Pagination';
-import Spinner from '../components/ui/Spinner';
+import { CardGridSkeleton } from '../components/ui/Skeleton';
 import { Membership } from '../features/Membership';
 import CheckoutDialog from '../features/CheckoutDialog';
 import { isNonChineseLocale } from '../lib/appearance';
@@ -122,7 +122,7 @@ export default function BillingPage() {
   const pointsSettled = pointsData !== undefined || Boolean(points.error);
   const ordersSettled = ordersData !== undefined || Boolean(orders.error);
   if (!catalogSettled || !pointsSettled || !ordersSettled) {
-    return <Spinner centered />;
+    return <CardGridSkeleton variant="billing" />;
   }
   if (!catalogData && !pointsData && !ordersData) {
     return (
