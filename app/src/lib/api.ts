@@ -482,7 +482,16 @@ export interface OAuthProviderDTO {
   available?: boolean;
   protocol?: string;
   rainbow_type?: string;
+  rainbow_types?: string[];
   enabled: boolean;
+}
+
+export type OAuthStartPurpose = 'login' | 'bind' | 'drive' | 'add';
+
+export interface OAuthStartBody {
+  purpose?: OAuthStartPurpose;
+  return_to?: string;
+  channel?: string;
 }
 
 export interface UserDTO {
@@ -1171,9 +1180,11 @@ export interface OAuthLogin extends AdminProvider {
   basic_auth?: boolean;
   base_url?: string;
   rainbow_type?: string;
+  rainbow_types?: string[];
   miaomc_headers?: MIAOMCHeaders;
   require_email?: boolean;
   trust_email?: boolean;
+  configured?: boolean;
   custom?: boolean;
   mapping?: LoginMapping;
 }
@@ -2276,7 +2287,26 @@ export const api = {
     listProviders() {
       return requestData<OAuthProviderDTO[]>('/api/v1/oauth/providers');
     },
-    start(provider: string, body: { purpose: 'login' | 'bind' | 'drive'; return_to?: string }) {
+    start(
+      provider: string,
+      purposeOrBody?: OAuthStartPurpose | OAuthStartBody,
+      returnTo?: string,
+      channel?: string,
+    ) {
+      let body: OAuthStartBody;
+      if (typeof purposeOrBody === 'object' && purposeOrBody !== null) {
+        body = {
+          ...(purposeOrBody.purpose ? { purpose: purposeOrBody.purpose } : {}),
+          ...(purposeOrBody.return_to ? { return_to: purposeOrBody.return_to } : {}),
+          ...(purposeOrBody.channel?.trim() ? { channel: purposeOrBody.channel.trim() } : {}),
+        };
+      } else {
+        body = {
+          ...(purposeOrBody ? { purpose: purposeOrBody } : {}),
+          ...(returnTo ? { return_to: returnTo } : {}),
+          ...(channel?.trim() ? { channel: channel.trim() } : {}),
+        };
+      }
       return requestData<{ authorize_url: string; state_expires_at: string }>(
         `/api/v1/oauth/${encodeURIComponent(provider)}/start`,
         { method: 'POST', body },

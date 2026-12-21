@@ -5,6 +5,7 @@ export type ProviderIconInfo = {
   provider_key: string;
   protocol?: string;
   rainbow_type?: string;
+  rainbow_types?: string[];
 };
 
 const RAINBOW_CHANNELS: Record<string, { zh: string; en: string }> = {
@@ -12,19 +13,56 @@ const RAINBOW_CHANNELS: Record<string, { zh: string; en: string }> = {
   wx: { zh: '微信', en: 'WeChat' },
   wechat: { zh: '微信', en: 'WeChat' },
   alipay: { zh: '支付宝', en: 'Alipay' },
-  baidu: { zh: '百度', en: 'Baidu' },
-  microsoft: { zh: '微软', en: 'Microsoft' },
   sina: { zh: '微博', en: 'Weibo' },
   weibo: { zh: '微博', en: 'Weibo' },
+  baidu: { zh: '百度', en: 'Baidu' },
+  microsoft: { zh: '微软', en: 'Microsoft' },
+  dingtalk: { zh: '钉钉', en: 'DingTalk' },
+  google: { zh: 'Google', en: 'Google' },
+  github: { zh: 'GitHub', en: 'GitHub' },
 };
 
 export const RAINBOW_CHANNEL_PRESETS = [
   { value: 'qq', zh: 'QQ', en: 'QQ' },
   { value: 'wx', zh: '微信', en: 'WeChat' },
   { value: 'alipay', zh: '支付宝', en: 'Alipay' },
+  { value: 'sina', zh: '微博', en: 'Weibo' },
   { value: 'baidu', zh: '百度', en: 'Baidu' },
   { value: 'microsoft', zh: '微软', en: 'Microsoft' },
+  { value: 'dingtalk', zh: '钉钉', en: 'DingTalk' },
+  { value: 'google', zh: 'Google', en: 'Google' },
+  { value: 'github', zh: 'GitHub', en: 'GitHub' },
 ] as const;
+
+export function isRainbowProvider(p: { provider_key: string; protocol?: string }): boolean {
+  const key = p.provider_key.toLowerCase();
+  const proto = (p.protocol || '').toLowerCase();
+  return proto === 'rainbow' || key === 'rainbow' || key.startsWith('rainbow-');
+}
+
+export function rainbowChannelsOf(p: {
+  rainbow_types?: string[];
+  rainbow_type?: string;
+}): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (raw?: string) => {
+    const normalized = (raw || '').trim().toLowerCase();
+    if (!normalized || seen.has(normalized)) return;
+    seen.add(normalized);
+    out.push(normalized);
+  };
+  if (Array.isArray(p.rainbow_types)) {
+    for (const ch of p.rainbow_types) add(ch);
+  }
+  if (out.length === 0 && p.rainbow_type) {
+    add(p.rainbow_type);
+  }
+  if (out.length === 0) {
+    out.push('qq');
+  }
+  return out;
+}
 
 export function rainbowChannelLabel(channel: string | undefined, en: boolean): string {
   const key = (channel || '').trim().toLowerCase();
@@ -44,11 +82,22 @@ export function resolveProviderVisualKind(p: ProviderIconInfo): string {
   if (key === 'qq') return 'qq';
   if (proto === 'miaomc' || key === 'miaomc' || key.startsWith('miaomc-')) return 'miaomc';
   if (proto === 'rainbow' || key === 'rainbow' || key.startsWith('rainbow-')) {
-    if (rtype === 'qq' || key === 'rainbow-qq') return 'qq';
-    if (rtype === 'wx' || rtype === 'wechat' || key === 'rainbow-wx') return 'wx';
-    if (rtype === 'alipay' || key === 'rainbow-alipay') return 'alipay';
-    if (rtype === 'baidu' || key === 'rainbow-baidu') return 'baidu';
-    if (rtype === 'microsoft' || key === 'rainbow-microsoft') return 'microsoft';
+    if (Array.isArray(p.rainbow_types) && p.rainbow_types.length > 1) return 'rainbow';
+    const ch = (p.rainbow_types?.[0] || rtype || '').trim().toLowerCase();
+    if (ch === 'qq' || (!ch && key === 'rainbow-qq')) return 'qq';
+    if (ch === 'wx' || ch === 'wechat' || (!ch && key === 'rainbow-wx')) return 'wx';
+    if (ch === 'alipay' || (!ch && key === 'rainbow-alipay')) return 'alipay';
+    if (
+      ch === 'sina' ||
+      ch === 'weibo' ||
+      (!ch && (key === 'rainbow-sina' || key === 'rainbow-weibo'))
+    )
+      return 'sina';
+    if (ch === 'baidu' || (!ch && key === 'rainbow-baidu')) return 'baidu';
+    if (ch === 'microsoft' || (!ch && key === 'rainbow-microsoft')) return 'microsoft';
+    if (ch === 'dingtalk' || (!ch && key === 'rainbow-dingtalk')) return 'dingtalk';
+    if (ch === 'google' || (!ch && key === 'rainbow-google')) return 'google';
+    if (ch === 'github' || (!ch && key === 'rainbow-github')) return 'github';
     return 'rainbow';
   }
   if (key === 'logto' || key.startsWith('logto-')) return 'logto';
@@ -57,7 +106,7 @@ export function resolveProviderVisualKind(p: ProviderIconInfo): string {
 }
 
 export function providerProtocolLabel(
-  p: Pick<OAuthProviderDTO, 'provider_key' | 'protocol' | 'rainbow_type'>,
+  p: Pick<OAuthProviderDTO, 'provider_key' | 'protocol' | 'rainbow_type' | 'rainbow_types'>,
   en: boolean,
 ): string {
   const key = p.provider_key.toLowerCase();
@@ -66,8 +115,11 @@ export function providerProtocolLabel(
     return 'MIAOMC Passport';
   }
   if (proto === 'rainbow' || key === 'rainbow' || key.startsWith('rainbow-')) {
-    const channel = rainbowChannelLabel(p.rainbow_type, en);
     const base = en ? 'Rainbow' : '彩虹聚合';
+    if (Array.isArray(p.rainbow_types) && p.rainbow_types.length > 1) {
+      return base;
+    }
+    const channel = rainbowChannelLabel(p.rainbow_types?.[0] || p.rainbow_type, en);
     return channel ? `${base} / ${channel}` : base;
   }
   if (key === 'qq') return en ? 'QQ Connect / OAuth2' : 'QQ 互联 / OAuth2';
@@ -207,6 +259,47 @@ export function OAuthProviderMark({
             strokeLinecap="round"
             strokeLinejoin="round"
             fill="none"
+          />
+        </svg>
+      );
+    case 'sina':
+      return (
+        <svg
+          width={size}
+          height={size}
+          viewBox="0 0 24 24"
+          className={className}
+          aria-hidden="true"
+        >
+          <path
+            fill="var(--rx-red-10)"
+            d="M10.4 19.8c-4.3 0-7.7-2.2-7.7-5.2 0-2 1.6-4.5 4.2-6.4 2.4-1.7 4.7-2.2 5.4-1.3.4.5.2 1.4-.3 2.4 1.6-.6 3.2-.5 3.8.4.4.6.2 1.6-.4 2.5 1.9.7 3.1 2 3.1 3.4 0 2.5-3.6 4.2-8.1 4.2Z"
+          />
+          <ellipse cx="9.8" cy="15.3" rx="3.5" ry="2.4" fill="#fff" />
+          <circle cx="9.3" cy="15.4" r="1.35" fill="var(--rx-red-12)" />
+          <circle cx="8.9" cy="14.9" r="0.45" fill="#fff" />
+          <path
+            d="M15.6 6.2a4.6 4.6 0 0 1 4.2 4.2M15.9 9a2.1 2.1 0 0 1 1.9 1.9"
+            stroke="var(--rx-amber-9)"
+            strokeWidth="1.6"
+            strokeLinecap="round"
+            fill="none"
+          />
+        </svg>
+      );
+    case 'dingtalk':
+      return (
+        <svg
+          width={size}
+          height={size}
+          viewBox="0 0 24 24"
+          className={className}
+          aria-hidden="true"
+        >
+          <circle cx="12" cy="12" r="9.5" fill="var(--rx-blue-10)" />
+          <path
+            fill="#fff"
+            d="M7.3 7.6c2.6.9 6.3 2 9.4 2.4.5.1.7.7.4 1.1-.8 1.2-2.2 2.4-3.7 3.1l1.9.1c.4 0 .6.5.3.8l-4.5 4.3c-.3.3-.9 0-.8-.5l.8-2.8-1.9-.2c-.4 0-.7-.4-.6-.8l.4-1.6c-1.5-.9-2.4-2.4-2.5-4.3 0-.8.3-1.4.8-1.6Z"
           />
         </svg>
       );

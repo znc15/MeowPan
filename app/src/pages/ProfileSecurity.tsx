@@ -1,11 +1,18 @@
 import { useMemo, useRef, useState } from 'react';
 import { Clock, Monitor, ShieldCheck, Smartphone } from 'lucide-react';
-import { api, type SessionDTO } from '../lib/api';
+import { api, type IdentityDTO, type OAuthProviderDTO, type SessionDTO } from '../lib/api';
 import { useApp } from '../lib/store';
 import { enabledLogins } from '../lib/accountSession';
 import { useAction, useResource, when } from '../lib/resources';
 import { CopyValue, Notice, Popup, Tabs } from '../components/ui/Common';
-import { OAuthProviderMark, providerProtocolLabel } from '../components/ui/OAuthProviderMark';
+import {
+  OAuthProviderMark,
+  isRainbowProvider,
+  providerProtocolLabel,
+  rainbowChannelLabel,
+  rainbowChannelsOf,
+  type ProviderIconInfo,
+} from '../components/ui/OAuthProviderMark';
 import Pagination from '../components/ui/Pagination';
 import {
   ProfileConfirm,
@@ -40,6 +47,55 @@ function deviceInfo(raw: string, en: boolean) {
       ? 'Other client'
       : '其他客户端';
   return { label, mobile: /Mobile|Android|iPhone|iPad/.test(ua) };
+}
+
+function buildOAuthEntries(providers: OAuthProviderDTO[], identities: IdentityDTO[], en: boolean) {
+  return providers.flatMap((provider) => {
+    if (isRainbowProvider(provider)) {
+      const channels = rainbowChannelsOf(provider);
+      return channels.map((ch) => {
+        const suffix = '/' + ch;
+        const identity =
+          identities.find(
+            (item) =>
+              item.provider_key === provider.provider_key &&
+              item.issuer.toLowerCase().endsWith(suffix),
+          ) ??
+          (channels.length === 1
+            ? identities.find((item) => item.provider_key === provider.provider_key)
+            : undefined);
+        const label = rainbowChannelLabel(ch, en);
+        const iconProvider: ProviderIconInfo = {
+          provider_key: provider.provider_key,
+          protocol: 'rainbow',
+          rainbow_type: ch,
+        };
+        return {
+          key: `${provider.provider_key}:${ch}`,
+          provider,
+          channel: ch,
+          label,
+          subtitle:
+            provider.display_name && provider.display_name !== label
+              ? provider.display_name
+              : providerProtocolLabel(iconProvider, en),
+          iconProvider,
+          identity,
+        };
+      });
+    }
+    return [
+      {
+        key: provider.provider_key,
+        provider,
+        channel: undefined as string | undefined,
+        label: provider.display_name,
+        subtitle: providerProtocolLabel(provider, en),
+        iconProvider: provider as ProviderIconInfo,
+        identity: identities.find((item) => item.provider_key === provider.provider_key),
+      },
+    ];
+  });
 }
 
 export function Security() {
@@ -135,7 +191,6 @@ export function Security() {
   const pwd = useAction();
   const sessions = useAction();
   const bind = useAction();
-  const providers = enabledLogins(state.oauthProviders);
   const sessionSource = useResource(api.auth.listSessions);
   const [lastSessions, setLastSessions] = useState<SessionDTO[]>([]);
   if (sessionSource.data && sessionSource.data !== lastSessions)
@@ -167,6 +222,7 @@ export function Security() {
   const title = useRef<HTMLHeadingElement>(null);
   const paged = usePagedList(rows, 8, search + '|' + status, title);
   const others = baseSessions.filter((session) => !session.current).length;
+  const oauthEntries = buildOAuthEntries(enabledLogins(state.oauthProviders), state.identities, en);
   const clearFilters = () => {
     setSearch('');
     setStatus('all');
@@ -243,28 +299,31 @@ export function Security() {
               </button>
             </div>
           </section>
-          {providers.length > 0 && (
+          {oauthEntries.length > 0 && (
             <section className="mp-panel">
               <h2>{c.oauthTitle}</h2>
-              {providers.map((provider) => {
-                const identity = state.identities.find(
-                  (item) => item.provider_key === provider.provider_key,
-                );
+              {oauthEntries.map((entry) => {
+                const { identity } = entry;
                 return (
-                  <div className="mp-split mp-line" key={provider.provider_key}>
+                  <div
+                    className="mp-split mp-line"
+                    key={entry.key}
+                    data-oauth-bind-row={entry.provider.provider_key}
+                    data-oauth-bind-channel={entry.channel}
+                  >
                     <div className="flex min-w-0 items-center gap-3">
                       <span
                         className="md-container mp-hairline flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px]"
                         aria-hidden="true"
                       >
-                        <OAuthProviderMark provider={provider} size={18} />
+                        <OAuthProviderMark provider={entry.iconProvider} size={18} />
                       </span>
                       <div className="min-w-0">
-                        <h3 className="break-words">{provider.display_name}</h3>
+                        <h3 className="break-words">{entry.label}</h3>
                         <small className="break-all">
                           {identity
                             ? identity.email || identity.display_name || c.linked
-                            : providerProtocolLabel(provider, en)}
+                            : entry.subtitle}
                         </small>
                       </div>
                     </div>
@@ -276,7 +335,7 @@ export function Security() {
                           openModal(
                             <ProfileConfirm
                               title={c.unlinkTitle}
-                              detail={c.unlinkDetail(provider.display_name)}
+                              detail={c.unlinkDetail(entry.label)}
                               confirmLabel={c.unlink}
                               doneMessage={c.unlinked}
                               action={async () => {
@@ -296,10 +355,12 @@ export function Security() {
                         disabled={bind.busy}
                         onClick={() =>
                           void bind.run(async () => {
-                            const res = await api.oauth.start(provider.provider_key, {
-                              purpose: 'bind',
-                              return_to: '/profile#security',
-                            });
+                            const res = await api.oauth.start(
+                              entry.provider.provider_key,
+                              'bind',
+                              '/profile#security',
+                              entry.channel,
+                            );
                             location.assign(res.authorize_url);
                           }, '')
                         }

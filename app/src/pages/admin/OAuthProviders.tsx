@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Check, Eye, EyeOff, Plus, RefreshCw, Trash2, X } from 'lucide-react';
+import { Check, Eye, EyeOff, Inbox, Plus, RefreshCw, Trash2, X } from 'lucide-react';
 import { ApiError, type AdminGroup, type MIAOMCHeaders, type OAuthLogin } from '../../lib/api';
 import { useApp } from '../../lib/store';
 import { CopyValue } from '../../components/ui/Common';
@@ -7,9 +7,12 @@ import Select from '../../components/ui/Select';
 import { TableSkeleton, type TableSkeletonColumn } from '../../components/ui/Skeleton';
 import {
   OAuthBrandAvatar,
+  OAuthProviderMark,
   RAINBOW_CHANNEL_PRESETS,
+  isRainbowProvider,
   providerProtocolLabel,
   rainbowChannelLabel,
+  rainbowChannelsOf,
 } from '../../components/ui/OAuthProviderMark';
 import { isEnglish } from './adminTheme';
 import { admin, useKeepPrevious, useResource } from './data';
@@ -18,10 +21,12 @@ import { Badge, ConfirmDialog, Empty, ErrorBar, Table } from './ui';
 import './oauthProviders.css';
 
 type FilterTab = 'all' | 'enabled' | 'custom';
-type WizardPlatform = 'miaomc' | 'rainbow' | 'custom' | 'oidc' | 'logto' | 'qq';
-type EditFamily = WizardPlatform | 'google' | 'entra' | 'github';
+type WizardPlatform =
+  'miaomc' | 'rainbow' | 'custom' | 'github' | 'google' | 'entra' | 'oidc' | 'logto' | 'qq';
+type EditFamily = WizardPlatform;
 
 const BUILTIN_KEYS = new Set(['google', 'entra', 'github']);
+const SINGLETON_KEYS = new Set(['google', 'entra', 'github', 'qq']);
 const INSTANCE_KEY_RE = /^(oidc|logto|oauth2|custom|miaomc|rainbow)(-[a-z0-9][a-z0-9_-]{0,47})?$/;
 const RAINBOW_TYPE_RE = /^[a-z0-9_-]{1,32}$/;
 const HEADER_NAME_RE = /^[A-Za-z0-9-]{1,64}$/;
@@ -29,6 +34,19 @@ const DEFAULT_MIAOMC_BASE_URL = 'https://passport.miaomc.cn/api/v1';
 const DEFAULT_RAINBOW_BASE_URL = 'https://u.xiaobaixuan.com';
 
 const loadOAuthPage = () => Promise.all([admin.listLogins(), admin.listGroups()]);
+
+function isProviderConfigured(item: OAuthLogin): boolean {
+  if (typeof item.configured === 'boolean') return item.configured;
+  if (BUILTIN_KEYS.has(item.provider_key.toLowerCase())) {
+    return Boolean(
+      item.credentials_ready ||
+      item.client_id?.trim() ||
+      item.secret_configured ||
+      item.connected_count > 0,
+    );
+  }
+  return true;
+}
 
 function validHttpsUrl(raw: string, allowQuery = false): boolean {
   const s = raw.trim();
@@ -74,17 +92,20 @@ function nextUniqueKey(prefix: string, existing: OAuthLogin[], forceIndex = fals
   return `${prefix}-${Date.now().toString(36).slice(-4)}`;
 }
 
-function defaultPlatformName(kind: WizardPlatform, en: boolean, rainbowType = 'qq'): string {
+function defaultPlatformName(kind: WizardPlatform, en: boolean): string {
   switch (kind) {
     case 'miaomc':
       return 'MIAOMC Passport';
-    case 'rainbow': {
-      const ch = rainbowChannelLabel(rainbowType, en);
-      if (en) return ch ? `${ch} (Rainbow)` : 'Rainbow Login';
-      return ch ? `${ch} 登录` : '彩虹聚合登录';
-    }
+    case 'rainbow':
+      return en ? 'Rainbow Login' : '彩虹聚合登录';
     case 'custom':
       return en ? 'Custom OAuth2' : '自定义 OAuth2';
+    case 'github':
+      return 'GitHub';
+    case 'google':
+      return 'Google';
+    case 'entra':
+      return 'Microsoft Entra ID';
     case 'oidc':
       return 'OpenID Connect';
     case 'logto':
@@ -135,8 +156,8 @@ interface WizardDraft {
   tenant_id: string;
   issuer: string;
   base_url: string;
-  rainbow_preset: string;
-  rainbow_custom_type: string;
+  rainbow_types: string[];
+  rainbow_custom_input: string;
   miaomc_headers: Required<MIAOMCHeaders>;
   auth_url: string;
   token_url: string;
@@ -159,21 +180,19 @@ interface WizardDraft {
 const PRESET_RAINBOW_SET = new Set<string>(RAINBOW_CHANNEL_PRESETS.map((c) => c.value));
 
 function createNewDraft(kind: WizardPlatform, existing: OAuthLogin[], en: boolean): WizardDraft {
-  const defaultRainbow = 'qq';
-  const key =
-    kind === 'qq'
-      ? 'qq'
-      : kind === 'rainbow'
-        ? nextUniqueKey(`rainbow-${defaultRainbow}`, existing)
-        : kind === 'custom'
-          ? nextUniqueKey('custom', existing, true)
-          : nextUniqueKey(kind, existing);
+  const key = SINGLETON_KEYS.has(kind)
+    ? kind
+    : kind === 'rainbow'
+      ? nextUniqueKey('rainbow', existing)
+      : kind === 'custom'
+        ? nextUniqueKey('custom', existing, true)
+        : nextUniqueKey(kind, existing);
 
   return {
     family: kind,
     provider_key: key,
     keyTouched: false,
-    display_name: defaultPlatformName(kind, en, defaultRainbow),
+    display_name: defaultPlatformName(kind, en),
     nameTouched: false,
     enabled: true,
     client_id: '',
@@ -186,8 +205,8 @@ function createNewDraft(kind: WizardPlatform, existing: OAuthLogin[], en: boolea
         : kind === 'rainbow'
           ? DEFAULT_RAINBOW_BASE_URL
           : '',
-    rainbow_preset: defaultRainbow,
-    rainbow_custom_type: '',
+    rainbow_types: ['qq', 'wx'],
+    rainbow_custom_input: '',
     miaomc_headers: {
       app_id: '',
       nonce: '',
@@ -216,8 +235,6 @@ function createNewDraft(kind: WizardPlatform, existing: OAuthLogin[], en: boolea
 
 function createEditDraft(p: OAuthLogin): WizardDraft {
   const family = detectFamily(p);
-  const rtype = (p.rainbow_type || 'qq').toLowerCase();
-  const isPreset = PRESET_RAINBOW_SET.has(rtype);
   const m = p.mapping;
   const h = p.miaomc_headers;
 
@@ -239,8 +256,8 @@ function createEditDraft(p: OAuthLogin): WizardDraft {
         : family === 'rainbow'
           ? DEFAULT_RAINBOW_BASE_URL
           : ''),
-    rainbow_preset: isPreset ? rtype : '__custom__',
-    rainbow_custom_type: isPreset ? '' : rtype,
+    rainbow_types: family === 'rainbow' ? rainbowChannelsOf(p) : ['qq', 'wx'],
+    rainbow_custom_input: '',
     miaomc_headers: {
       app_id: h?.app_id || '',
       nonce: h?.nonce || '',
@@ -289,6 +306,7 @@ const STEP2_FIELDS = new Set([
   'display_name',
   'base_url',
   'rainbow_type',
+  'rainbow_types',
   'auth_url',
   'token_url',
   'userinfo_url',
@@ -303,6 +321,7 @@ const STEP2_FIELDS = new Set([
 function OAuthWizardModal({
   initial,
   existing,
+  allProviders,
   groups,
   en,
   onClose,
@@ -310,6 +329,7 @@ function OAuthWizardModal({
 }: {
   initial?: OAuthLogin;
   existing: OAuthLogin[];
+  allProviders: OAuthLogin[];
   groups: AdminGroup[];
   en: boolean;
   onClose: () => void;
@@ -319,7 +339,14 @@ function OAuthWizardModal({
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   const editing = !!initial;
-  const qqExists = existing.some((p) => p.provider_key === 'qq');
+  const configuredKeys = useMemo(
+    () => new Set(existing.map((p) => p.provider_key.toLowerCase())),
+    [existing],
+  );
+  const githubExists = configuredKeys.has('github');
+  const googleExists = configuredKeys.has('google');
+  const entraExists = configuredKeys.has('entra');
+  const qqExists = configuredKeys.has('qq');
 
   const [step, setStep] = useState<1 | 2 | 3>(editing ? 2 : 1);
   const [draft, setDraft] = useState<WizardDraft>(() =>
@@ -348,16 +375,13 @@ function OAuthWizardModal({
     };
   }, []);
 
-  const rainbowType =
-    draft.rainbow_preset === '__custom__'
-      ? draft.rainbow_custom_type.trim().toLowerCase()
-      : draft.rainbow_preset;
-
-  const callbackUrl = useMemo(() => {
+  const callbackUrl = (() => {
     if (editing && initial?.redirect_uri) return initial.redirect_uri;
-    const key = draft.provider_key.trim() || '<provider_key>';
-    return `${window.location.origin}/oauth/${key}/login/callback`;
-  }, [editing, initial?.redirect_uri, draft.provider_key]);
+    const key = draft.provider_key.trim().toLowerCase();
+    const matched = allProviders.find((item) => item.provider_key.toLowerCase() === key);
+    if (matched?.redirect_uri) return matched.redirect_uri;
+    return `${window.location.origin}/oauth/${key || '<provider_key>'}/login/callback`;
+  })();
 
   function clearFieldError(name: string) {
     setFieldErrors((prev) => {
@@ -374,28 +398,57 @@ function OAuthWizardModal({
   }
 
   function selectPlatform(kind: WizardPlatform) {
-    if (kind === 'qq' && qqExists) return;
+    if (SINGLETON_KEYS.has(kind) && configuredKeys.has(kind)) return;
     setDraft(createNewDraft(kind, existing, en));
     setFieldErrors({});
     setFormError('');
     setShowSecret(false);
   }
 
-  function handleRainbowPresetChange(nextPreset: string) {
+  function toggleRainbowChannel(channel: string) {
+    const code = channel.trim().toLowerCase();
     setDraft((prev) => {
-      const next: WizardDraft = { ...prev, rainbow_preset: nextPreset };
-      if (!editing && nextPreset !== '__custom__') {
-        if (!prev.keyTouched) {
-          next.provider_key = nextUniqueKey(`rainbow-${nextPreset}`, existing);
-        }
-        if (!prev.nameTouched) {
-          next.display_name = defaultPlatformName('rainbow', en, nextPreset);
-        }
-      }
-      return next;
+      const exists = prev.rainbow_types.includes(code);
+      const nextTypes = exists
+        ? prev.rainbow_types.filter((c) => c !== code)
+        : [...prev.rainbow_types, code];
+      return { ...prev, rainbow_types: nextTypes };
     });
+    clearFieldError('rainbow_types');
     clearFieldError('rainbow_type');
-    clearFieldError('provider_key');
+  }
+
+  function addCustomRainbowChannel() {
+    const code = draft.rainbow_custom_input.trim().toLowerCase();
+    if (!code) return;
+    if (!RAINBOW_TYPE_RE.test(code)) {
+      setFieldErrors((prev) => ({
+        ...prev,
+        rainbow_custom: en
+          ? 'Channel code must be 1-32 lowercase letters, digits, "-" or "_".'
+          : '渠道标识仅支持 1-32 位小写字母、数字、下划线或连字符',
+      }));
+      return;
+    }
+    setDraft((prev) => ({
+      ...prev,
+      rainbow_types: prev.rainbow_types.includes(code)
+        ? prev.rainbow_types
+        : [...prev.rainbow_types, code],
+      rainbow_custom_input: '',
+    }));
+    clearFieldError('rainbow_custom');
+    clearFieldError('rainbow_types');
+    clearFieldError('rainbow_type');
+  }
+
+  function removeRainbowChannel(channel: string) {
+    setDraft((prev) => ({
+      ...prev,
+      rainbow_types: prev.rainbow_types.filter((c) => c !== channel),
+    }));
+    clearFieldError('rainbow_types');
+    clearFieldError('rainbow_type');
   }
 
   function validateStep2(): boolean {
@@ -406,6 +459,10 @@ function OAuthWizardModal({
     if (!editing) {
       if (!key) {
         errs.provider_key = en ? 'Enter a provider key.' : '请填写实例标识';
+      } else if (BUILTIN_KEYS.has(fam)) {
+        if (configuredKeys.has(fam)) {
+          errs.provider_key = en ? 'This provider is already added.' : '该登录平台已添加';
+        }
       } else if (fam === 'qq' && key !== 'qq') {
         errs.provider_key = en ? 'QQ Connect must use key "qq".' : 'QQ 互联实例标识固定为 qq';
       } else if (fam !== 'qq' && !INSTANCE_KEY_RE.test(key)) {
@@ -438,7 +495,7 @@ function OAuthWizardModal({
         errs.provider_key = en
           ? 'Custom OAuth2 key must start with "custom" or "oauth2".'
           : '自定义 OAuth2 标识须以 custom 或 oauth2 开头';
-      } else if (existing.some((item) => item.provider_key.toLowerCase() === key)) {
+      } else if (configuredKeys.has(key)) {
         errs.provider_key = en ? 'This provider key is already in use.' : '该实例标识已被使用';
       }
     }
@@ -470,10 +527,13 @@ function OAuthWizardModal({
           ? 'Enter a valid HTTPS Rainbow API base URL.'
           : '请填写有效的 HTTPS 彩虹聚合接口域名';
       }
-      if (!rainbowType || !RAINBOW_TYPE_RE.test(rainbowType)) {
-        errs.rainbow_type = en
-          ? 'Enter a valid channel identifier (letters, digits, "-" or "_").'
-          : '请填写有效的登录渠道标识（仅限小写字母、数字、下划线或连字符）';
+      const validChannels = draft.rainbow_types.filter((ch) => RAINBOW_TYPE_RE.test(ch));
+      if (validChannels.length === 0) {
+        errs.rainbow_types = en ? 'Select at least one login channel.' : '请至少选择一个登录渠道';
+      } else if (validChannels.length !== draft.rainbow_types.length) {
+        errs.rainbow_types = en
+          ? 'Channel codes may only contain lowercase letters, digits, "-" or "_".'
+          : '渠道标识仅支持小写字母、数字、下划线或连字符';
       }
     }
 
@@ -625,11 +685,15 @@ function OAuthWizardModal({
     }
 
     if (fam === 'rainbow') {
+      const selectedChannels = draft.rainbow_types
+        .map((ch) => ch.trim().toLowerCase())
+        .filter((ch, idx, arr) => RAINBOW_TYPE_RE.test(ch) && arr.indexOf(ch) === idx);
       return {
         ...base,
         protocol: 'rainbow',
         base_url: draft.base_url.trim(),
-        rainbow_type: rainbowType,
+        rainbow_type: selectedChannels[0] || 'qq',
+        rainbow_types: selectedChannels,
         require_email: draft.require_email,
       };
     }
@@ -730,15 +794,15 @@ function OAuthWizardModal({
     {
       kind: 'miaomc',
       title: 'MIAOMC Passport',
-      subtitle: en ? 'Ticket signing / Introspect' : '票据签名校验 / 免邮箱可选',
+      subtitle: en ? 'Ticket signing / Optional email' : '票据签名校验 / 免邮箱可选',
       preview: { provider_key: 'miaomc', protocol: 'miaomc' },
     },
     {
       kind: 'rainbow',
       title: en ? 'Rainbow Aggregated' : '彩虹聚合登录',
       subtitle: en
-        ? 'QQ / WeChat / Alipay / Baidu / Microsoft'
-        : 'QQ / 微信 / 支付宝 / 百度 / 微软',
+        ? 'Multi-select QQ / WeChat / Alipay channels'
+        : '支持同时多选 QQ / 微信 / 支付宝等渠道',
       preview: { provider_key: 'rainbow', protocol: 'rainbow' },
     },
     {
@@ -746,6 +810,30 @@ function OAuthWizardModal({
       title: en ? 'Custom OAuth2' : '自定义 OAuth2',
       subtitle: en ? 'Standard endpoints / PKCE' : '标准端点配置 / 支持 PKCE',
       preview: { provider_key: 'custom', protocol: 'oauth2' },
+    },
+    {
+      kind: 'github',
+      title: 'GitHub',
+      subtitle: en ? 'GitHub OAuth2 sign-in' : 'GitHub OAuth2 登录',
+      disabled: githubExists,
+      badge: githubExists ? (en ? 'Added' : '已添加') : undefined,
+      preview: { provider_key: 'github', protocol: 'oauth2' },
+    },
+    {
+      kind: 'google',
+      title: 'Google',
+      subtitle: en ? 'Google OIDC sign-in' : 'Google OIDC 登录',
+      disabled: googleExists,
+      badge: googleExists ? (en ? 'Added' : '已添加') : undefined,
+      preview: { provider_key: 'google', protocol: 'oidc' },
+    },
+    {
+      kind: 'entra',
+      title: 'Microsoft Entra ID',
+      subtitle: en ? 'Microsoft Entra ID OIDC' : '微软企业与个人账号 OIDC',
+      disabled: entraExists,
+      badge: entraExists ? (en ? 'Added' : '已添加') : undefined,
+      preview: { provider_key: 'entra', protocol: 'oidc' },
     },
     {
       kind: 'oidc',
@@ -775,14 +863,10 @@ function OAuthWizardModal({
     { num: 3 as const, label: en ? 'Mapping & enable' : '映射与启用' },
   ];
 
-  const rainbowOptions = useMemo(() => {
-    const map: Record<string, string> = {};
-    for (const preset of RAINBOW_CHANNEL_PRESETS) {
-      map[preset.value] = en ? preset.en : preset.zh;
-    }
-    map.__custom__ = en ? 'Custom channel' : '自定义渠道';
-    return map;
-  }, [en]);
+  const customRainbowChannels = useMemo(
+    () => draft.rainbow_types.filter((ch) => !PRESET_RAINBOW_SET.has(ch)),
+    [draft.rainbow_types],
+  );
 
   const fam = draft.family;
   const isBuiltin = BUILTIN_KEYS.has(fam);
@@ -897,7 +981,7 @@ function OAuthWizardModal({
                     value={draft.provider_key}
                     readOnly={editing || fam === 'qq'}
                     aria-invalid={!!fieldErrors.provider_key}
-                    placeholder={fam === 'rainbow' ? 'rainbow-qq' : `${fam}-1`}
+                    placeholder={fam === 'rainbow' ? 'rainbow' : `${fam}-1`}
                     onChange={(e) => {
                       patchDraft({
                         provider_key: e.target.value.toLowerCase(),
@@ -968,7 +1052,7 @@ function OAuthWizardModal({
 
               {fam === 'rainbow' && (
                 <>
-                  <div className={'adm-field' + (fieldErrors.base_url ? ' invalid' : '')}>
+                  <div className={'adm-field wide' + (fieldErrors.base_url ? ' invalid' : '')}>
                     <label htmlFor="oauth-base-url">
                       {(en ? 'API base URL' : '接口域名') + ' *'}
                     </label>
@@ -991,34 +1075,118 @@ function OAuthWizardModal({
                     )}
                   </div>
 
-                  <div className={'adm-field' + (fieldErrors.rainbow_type ? ' invalid' : '')}>
-                    <label htmlFor="oauth-rainbow-type">
-                      {(en ? 'Login channel' : '登录渠道') + ' *'}
-                    </label>
-                    <Select
-                      id="oauth-rainbow-type"
-                      label={en ? 'Login channel' : '登录渠道'}
-                      value={draft.rainbow_preset}
-                      options={rainbowOptions}
-                      onChange={handleRainbowPresetChange}
-                    />
-                    {draft.rainbow_preset === '__custom__' && (
+                  <div
+                    className={
+                      'adm-field wide' +
+                      (fieldErrors.rainbow_types ||
+                      fieldErrors.rainbow_type ||
+                      fieldErrors.rainbow_custom
+                        ? ' invalid'
+                        : '')
+                    }
+                  >
+                    <div className="oauth-channel-head">
+                      <span>{(en ? 'Login channels' : '登录渠道') + ' *'}</span>
+                      <span className="oauth-channel-count">
+                        {en
+                          ? `${draft.rainbow_types.length} selected`
+                          : `已选 ${draft.rainbow_types.length} 项`}
+                      </span>
+                    </div>
+                    <div
+                      className="oauth-rainbow-grid"
+                      role="group"
+                      aria-label={en ? 'Rainbow login channels' : '选择彩虹聚合登录渠道'}
+                    >
+                      {RAINBOW_CHANNEL_PRESETS.map((preset) => {
+                        const checked = draft.rainbow_types.includes(preset.value);
+                        return (
+                          <button
+                            key={preset.value}
+                            type="button"
+                            role="checkbox"
+                            aria-checked={checked}
+                            data-rainbow-channel={preset.value}
+                            className="oauth-rainbow-card"
+                            onClick={() => toggleRainbowChannel(preset.value)}
+                          >
+                            <OAuthProviderMark
+                              provider={{
+                                provider_key: 'rainbow',
+                                protocol: 'rainbow',
+                                rainbow_type: preset.value,
+                              }}
+                              size={18}
+                            />
+                            <span className="truncate">{en ? preset.en : preset.zh}</span>
+                            <span className="oauth-rainbow-check" aria-hidden="true">
+                              {checked && <Check size={11} strokeWidth={2.8} />}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {customRainbowChannels.length > 0 && (
+                      <div className="oauth-custom-chips">
+                        {customRainbowChannels.map((ch) => (
+                          <span
+                            key={ch}
+                            className="oauth-custom-chip"
+                            data-rainbow-custom-chip={ch}
+                          >
+                            <span>{ch}</span>
+                            <button
+                              type="button"
+                              className="oauth-custom-chip-remove"
+                              aria-label={en ? `Remove ${ch}` : `移除 ${ch}`}
+                              onClick={() => removeRainbowChannel(ch)}
+                            >
+                              <X size={12} />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="oauth-custom-add">
                       <input
-                        id="oauth-rainbow-custom-type"
-                        name="rainbow_type"
-                        value={draft.rainbow_custom_type}
-                        placeholder={en ? 'e.g. sina' : '例如 sina'}
+                        id="oauth-rainbow-custom-input"
+                        name="rainbow_custom_input"
+                        value={draft.rainbow_custom_input}
+                        placeholder={
+                          en ? 'Custom channel code, e.g. douyin' : '自定义渠道标识，如 douyin'
+                        }
                         aria-label={en ? 'Custom channel identifier' : '自定义渠道标识'}
-                        aria-invalid={!!fieldErrors.rainbow_type}
+                        aria-invalid={!!fieldErrors.rainbow_custom}
                         onChange={(e) => {
-                          patchDraft({ rainbow_custom_type: e.target.value.toLowerCase() });
-                          clearFieldError('rainbow_type');
+                          patchDraft({ rainbow_custom_input: e.target.value.toLowerCase() });
+                          clearFieldError('rainbow_custom');
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            addCustomRainbowChannel();
+                          }
                         }}
                       />
-                    )}
-                    {fieldErrors.rainbow_type && (
+                      <button
+                        type="button"
+                        className="adm-secondary"
+                        data-rainbow-add-custom
+                        onClick={addCustomRainbowChannel}
+                      >
+                        {en ? 'Add' : '添加'}
+                      </button>
+                    </div>
+
+                    {(fieldErrors.rainbow_custom ||
+                      fieldErrors.rainbow_types ||
+                      fieldErrors.rainbow_type) && (
                       <span className="adm-invalid" role="alert">
-                        {fieldErrors.rainbow_type}
+                        {fieldErrors.rainbow_custom ||
+                          fieldErrors.rainbow_types ||
+                          fieldErrors.rainbow_type}
                       </span>
                     )}
                   </div>
@@ -1530,12 +1698,29 @@ function OAuthWizardModal({
 
             <dl className="oauth-summary-card">
               <dt>{en ? 'Platform' : '登录平台'}</dt>
-              <dd>
-                {familyLabel(fam, en)}
-                {fam === 'rainbow' && rainbowType
-                  ? ` / ${rainbowChannelLabel(rainbowType, en)}`
-                  : ''}
-              </dd>
+              <dd>{familyLabel(fam, en)}</dd>
+              {fam === 'rainbow' && (
+                <>
+                  <dt>{en ? 'Channels' : '启用渠道'}</dt>
+                  <dd>
+                    <div className="oauth-channel-badges">
+                      {draft.rainbow_types.map((ch) => (
+                        <span key={ch} className="oauth-channel-badge">
+                          <OAuthProviderMark
+                            provider={{
+                              provider_key: 'rainbow',
+                              protocol: 'rainbow',
+                              rainbow_type: ch,
+                            }}
+                            size={13}
+                          />
+                          <span>{rainbowChannelLabel(ch, en)}</span>
+                        </span>
+                      ))}
+                    </div>
+                  </dd>
+                </>
+              )}
               <dt>{en ? 'Provider key' : '实例标识'}</dt>
               <dd className="oauth-summary-mono">{draft.provider_key.trim()}</dd>
               <dt>{en ? 'Callback URL' : '回调地址'}</dt>
@@ -1661,12 +1846,13 @@ export default function OAuthProviders() {
   }
 
   const [providers, groups] = cached;
+  const configuredProviders = providers.filter(isProviderConfigured);
   const counts = {
-    all: providers.length,
-    enabled: providers.filter((p) => p.enabled).length,
-    custom: providers.filter((p) => p.custom === true).length,
+    all: configuredProviders.length,
+    enabled: configuredProviders.filter((p) => p.enabled).length,
+    custom: configuredProviders.filter((p) => p.custom === true).length,
   };
-  const filtered = providers.filter((p) => {
+  const filtered = configuredProviders.filter((p) => {
     if (filter === 'enabled') return p.enabled;
     if (filter === 'custom') return p.custom === true;
     return true;
@@ -1748,18 +1934,24 @@ export default function OAuthProviders() {
           </div>
         </div>
 
-        {filtered.length === 0 ? (
-          <Empty
-            label={
-              filter === 'all'
-                ? en
-                  ? 'No login providers configured'
-                  : '暂无第三方登录平台'
-                : en
-                  ? 'No matching providers'
-                  : '没有匹配的登录平台'
-            }
-          />
+        {configuredProviders.length === 0 ? (
+          <div className="adm-center adm-empty oauth-empty" data-oauth-empty>
+            <div className="adm-art">
+              <Inbox size={32} />
+            </div>
+            <span>{en ? 'No login providers configured' : '暂未配置第三方登录'}</span>
+            <button
+              type="button"
+              className="adm-primary"
+              data-oauth-empty-add
+              onClick={() => setWizard({ open: true })}
+            >
+              <Plus size={16} />
+              <span>{en ? 'Add provider' : '新增登录平台'}</span>
+            </button>
+          </div>
+        ) : filtered.length === 0 ? (
+          <Empty label={en ? 'No matching providers' : '没有匹配的登录平台'} />
         ) : (
           <Table
             head={
@@ -1770,6 +1962,7 @@ export default function OAuthProviders() {
           >
             {filtered.map((item) => {
               const busyRow = togglingKey === item.provider_key;
+              const isRainbow = isRainbowProvider(item);
               return (
                 <tr key={item.provider_key} data-oauth-row={item.provider_key}>
                   <td>
@@ -1782,7 +1975,32 @@ export default function OAuthProviders() {
                     </div>
                   </td>
                   <td>
-                    <span className="oauth-protocol-pill">{providerProtocolLabel(item, en)}</span>
+                    {isRainbow ? (
+                      <div className="oauth-protocol-cell">
+                        <span className="oauth-protocol-pill">{en ? 'Rainbow' : '彩虹聚合'}</span>
+                        <div className="oauth-channel-badges">
+                          {rainbowChannelsOf(item).map((ch) => (
+                            <span
+                              key={ch}
+                              className="oauth-channel-badge"
+                              data-oauth-channel-badge={ch}
+                            >
+                              <OAuthProviderMark
+                                provider={{
+                                  provider_key: 'rainbow',
+                                  protocol: 'rainbow',
+                                  rainbow_type: ch,
+                                }}
+                                size={13}
+                              />
+                              <span>{rainbowChannelLabel(ch, en)}</span>
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    ) : (
+                      <span className="oauth-protocol-pill">{providerProtocolLabel(item, en)}</span>
+                    )}
                   </td>
                   <td className="tabular-nums">
                     {item.connected_count == null ? '—' : item.connected_count}
@@ -1816,17 +2034,15 @@ export default function OAuthProviders() {
                       >
                         {en ? 'Configure' : '配置'}
                       </button>
-                      {item.custom === true && (
-                        <button
-                          type="button"
-                          className="adm-link danger"
-                          data-oauth-delete={item.provider_key}
-                          onClick={() => setRemoveTarget(item)}
-                        >
-                          <Trash2 size={13} />
-                          <span>{en ? 'Delete' : '删除'}</span>
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        className="adm-link danger"
+                        data-oauth-delete={item.provider_key}
+                        onClick={() => setRemoveTarget(item)}
+                      >
+                        <Trash2 size={13} />
+                        <span>{en ? 'Delete' : '删除'}</span>
+                      </button>
                     </div>
                   </td>
                 </tr>
@@ -1839,7 +2055,8 @@ export default function OAuthProviders() {
       {wizard && (
         <OAuthWizardModal
           initial={wizard.initial}
-          existing={providers}
+          existing={configuredProviders}
+          allProviders={providers}
           groups={groups}
           en={en}
           onClose={() => setWizard(null)}

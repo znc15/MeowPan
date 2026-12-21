@@ -89,6 +89,61 @@
   color: var(--rx-green-11);
 }
 
+/* Compact single-row adaptive third-party login buttons */
+.auth-oauth-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.auth-oauth-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 72px;
+  max-width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 0.5px solid var(--md-outline-variant);
+  background: var(--md-surface-container-low);
+  color: var(--md-on-surface);
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 1;
+  white-space: nowrap;
+  transition:
+    background-color 220ms ease-out,
+    border-color 220ms ease-out,
+    color 220ms ease-out;
+}
+
+.auth-oauth-btn:hover:not(:disabled) {
+  background: var(--md-surface-container);
+  border-color: color-mix(in srgb, var(--md-primary) 45%, var(--md-outline-variant));
+}
+
+.auth-oauth-btn:focus-visible {
+  outline: 2px solid var(--md-primary);
+  outline-offset: 1px;
+}
+
+.auth-oauth-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.auth-oauth-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 @media (max-width: 380px) {
   #auth-page-overlay .auth-recovery-actions {
     gap: 6px;
@@ -98,10 +153,19 @@
     gap: 3px;
     padding: 5px 2px;
   }
+  .auth-oauth-row {
+    gap: 6px;
+  }
+  .auth-oauth-btn {
+    min-width: 68px;
+    padding: 0 8px;
+    font-size: 12px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .auth-wizard-step {
+  .auth-wizard-step,
+  .auth-oauth-btn {
     transition: none;
   }
 }

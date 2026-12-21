@@ -590,7 +590,7 @@
   accent-color: var(--md-primary);
   cursor: pointer;
 }
-.adm :is(td, th) input[type='checkbox'] {
+.adm :is(td, th) input[type='checkbox']:not(.md-switch) {
   width: 16px;
   height: 16px;
   vertical-align: middle;

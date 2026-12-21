@@ -2,7 +2,13 @@ import ThemeButton from '../components/ui/ThemeButton';
 import { LanguageButton } from '../lib/i18n/AppearanceButtons';
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import { Icon } from '../components/ui/Icon';
-import { OAuthProviderMark } from '../components/ui/OAuthProviderMark';
+import {
+  OAuthProviderMark,
+  isRainbowProvider,
+  rainbowChannelLabel,
+  rainbowChannelsOf,
+  type ProviderIconInfo,
+} from '../components/ui/OAuthProviderMark';
 import { ApiError, api, requestData, type UserDTO } from '../lib/api';
 import { isNonChineseLocale, pickLocale } from '../lib/appearance';
 import { useApp, loginRedirect } from '../lib/store';
@@ -13,6 +19,21 @@ import './auth-recovery.css';
 
 type FieldErrors = Record<string, string>;
 type RegStep = 1 | 2 | 3 | 'done';
+type OAuthLoginChoice = {
+  id: string;
+  providerKey: string;
+  channel?: string;
+  shortLabel: string;
+  iconProvider: ProviderIconInfo;
+};
+
+function compactOAuthLabel(raw: string): string {
+  const trimmed = raw.trim();
+  const cleaned = trimmed
+    .replace(/\s*(?:快捷登录|一键登录|聚合登录|登录|Sign[\s-]*in|Log[\s-]*in|Login)$/i, '')
+    .trim();
+  return cleaned || trimmed;
+}
 
 const RECOVERY_INTENT_KEY = 'meowpan_auth_recovery_intent';
 
@@ -213,6 +234,29 @@ export default function AuthOverlay({
   };
 
   const loginProviders = enabledLogins(state.oauthProviders);
+  const loginChoices = loginProviders.flatMap<OAuthLoginChoice>((provider) => {
+    if (isRainbowProvider(provider)) {
+      return rainbowChannelsOf(provider).map((ch) => ({
+        id: `${provider.provider_key}:${ch}`,
+        providerKey: provider.provider_key,
+        channel: ch,
+        shortLabel: compactOAuthLabel(rainbowChannelLabel(ch, en)),
+        iconProvider: {
+          provider_key: provider.provider_key,
+          protocol: 'rainbow',
+          rainbow_type: ch,
+        },
+      }));
+    }
+    return [
+      {
+        id: provider.provider_key,
+        providerKey: provider.provider_key,
+        shortLabel: compactOAuthLabel(provider.display_name),
+        iconProvider: provider,
+      },
+    ];
+  });
   const showForgot = isLogin && !adding && !needsSetup && !mfa && !resetActive && recovery === null;
 
   const switchMode = (mode: 'login' | 'register') => {
@@ -449,21 +493,15 @@ export default function AuthOverlay({
     }
   };
 
-  const handleOAuth = async (providerKey: string) => {
+  const handleOAuth = async (choice: OAuthLoginChoice) => {
     if (oauthLoading || submitting) return;
-    setOauthLoading(providerKey);
+    setOauthLoading(choice.id);
     setFormError(null);
     setFieldErrors({});
     try {
-      const res = adding
-        ? await requestData<{ authorize_url: string }>(
-            '/api/v1/oauth/' + encodeURIComponent(providerKey) + '/start',
-            { method: 'POST', body: { purpose: 'add', return_to: '/settings?account_added=1' } },
-          )
-        : await api.oauth.start(providerKey, {
-            purpose: 'login',
-            return_to: loginRedirect(),
-          });
+      const purpose = adding ? 'add' : 'login';
+      const returnTo = adding ? '/settings?account_added=1' : loginRedirect();
+      const res = await api.oauth.start(choice.providerKey, purpose, returnTo, choice.channel);
       window.location.assign(res.authorize_url);
     } catch (err) {
       setFormError(authErrorText(err, copy));
@@ -955,7 +993,7 @@ export default function AuthOverlay({
                         </button>
                       </form>
 
-                      {!mfa && loginProviders.length > 0 ? (
+                      {!mfa && loginChoices.length > 0 ? (
                         <div className="mt-5">
                           <div className="flex items-center gap-3 text-[12px] md-text-variant">
                             <span
@@ -968,35 +1006,36 @@ export default function AuthOverlay({
                               style={{ backgroundColor: 'var(--md-outline-variant)' }}
                             />
                           </div>
-                          <div className="mt-4 space-y-2.5">
-                            {loginProviders.map((provider) => {
-                              const busy = oauthLoading === provider.provider_key;
+                          <div className="auth-oauth-row" data-oauth-login-row>
+                            {loginChoices.map((choice) => {
+                              const busy = oauthLoading === choice.id;
+                              const fullLabel = copy.oauth.signInWith(choice.shortLabel);
                               return (
                                 <button
-                                  key={provider.provider_key}
+                                  key={choice.id}
                                   type="button"
+                                  data-oauth-provider={choice.providerKey}
+                                  data-oauth-channel={choice.channel}
                                   disabled={oauthLoading !== null || submitting}
                                   aria-busy={busy}
-                                  onClick={() => void handleOAuth(provider.provider_key)}
-                                  className="md-btn-tonal md-ripple flex h-11 w-full items-center justify-center gap-2 rounded-[12px] px-3 text-[15px] font-semibold disabled:cursor-not-allowed disabled:opacity-60"
+                                  aria-label={busy ? copy.oauth.redirecting : fullLabel}
+                                  title={fullLabel}
+                                  onClick={() => void handleOAuth(choice)}
+                                  className="auth-oauth-btn md-ripple"
                                 >
                                   {busy ? (
                                     <span
-                                      className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent motion-reduce:animate-none"
+                                      className="h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-current border-t-transparent motion-reduce:animate-none"
                                       aria-hidden="true"
                                     />
                                   ) : (
                                     <OAuthProviderMark
-                                      provider={provider}
-                                      size={18}
+                                      provider={choice.iconProvider}
+                                      size={16}
                                       className="shrink-0"
                                     />
                                   )}
-                                  <span className="min-w-0 truncate">
-                                    {busy
-                                      ? copy.oauth.redirecting
-                                      : copy.oauth.signInWith(provider.display_name)}
-                                  </span>
+                                  <span className="auth-oauth-label">{choice.shortLabel}</span>
                                 </button>
                               );
                             })}

@@ -34,6 +34,7 @@ const fieldHints: Record<string, string> = {
   token_url: 'Enter a valid HTTPS token URL.',
   userinfo_url: 'Enter a valid HTTPS userinfo URL.',
   rainbow_type: 'Enter a valid login channel identifier.',
+  rainbow_types: 'Select at least one valid login channel.',
   miaomc_headers: 'Custom header names may only contain letters, digits and hyphens.',
   client_id: 'Enter the client ID.',
   client_secret: 'Enter the client secret.',
