@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/meowpan/server/internal/db"
 	"github.com/meowpan/server/internal/domain"
@@ -43,6 +44,28 @@ func setDefaultPolicy(ctx context.Context, tx *db.Tx, id string) error {
 		return err
 	}
 	return db.PutSetting(ctx, tx, "default_policy_id", id, domain.PrincipalFromContext(ctx).UserID, now)
+}
+
+func validateSafeSiteURL(raw string, allowRelative bool) (string, bool) {
+	text := strings.TrimSpace(raw)
+	if text == "" {
+		return "", true
+	}
+	if utf8.RuneCountInString(text) > 1000 || strings.ContainsAny(text, "\r\n\x00") {
+		return "", false
+	}
+	lower := strings.ToLower(text)
+	if strings.HasPrefix(lower, "javascript:") || strings.HasPrefix(lower, "vbscript:") || strings.HasPrefix(lower, "data:") {
+		return "", false
+	}
+	if allowRelative && strings.HasPrefix(text, "/") && !strings.HasPrefix(text, "//") {
+		return text, true
+	}
+	u, err := url.Parse(text)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
+		return "", false
+	}
+	return text, true
 }
 
 func (s *Service) updateSettings(r *http.Request) (any, error) {
@@ -127,12 +150,85 @@ func (s *Service) updateSettings(r *http.Request) (any, error) {
 					return invalid(k, "分片上限为 1 GiB")
 				}
 				val = domain.FormatBytesString(n)
-			case "billing_enabled", "download_enabled", "aria2_enabled", "registration_enabled", "public_share_enabled", "drive_enabled", "offline_enabled":
+			case "site_url":
+				var text string
+				if json.Unmarshal(v, &text) != nil {
+					return invalid(k, "站点地址格式无效")
+				}
+				text = strings.TrimRight(strings.TrimSpace(text), "/")
+				if text != "" {
+					u, e := url.Parse(text)
+					if utf8.RuneCountInString(text) > 500 || e != nil || u.User != nil || u.Hostname() == "" || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") {
+						return invalid(k, "请填写有效的 HTTP(S) 站点地址")
+					}
+				}
+				val = text
+			case "site_seo_title":
+				var text string
+				if json.Unmarshal(v, &text) != nil {
+					return invalid(k, "请填写文本")
+				}
+				text = strings.TrimSpace(text)
+				if utf8.RuneCountInString(text) > 120 {
+					return invalid(k, "SEO 标题不能超过 120 个字符")
+				}
+				val = text
+			case "site_seo_description":
+				var text string
+				if json.Unmarshal(v, &text) != nil {
+					return invalid(k, "请填写文本")
+				}
+				text = strings.TrimSpace(text)
+				if utf8.RuneCountInString(text) > 500 {
+					return invalid(k, "SEO 描述不能超过 500 个字符")
+				}
+				val = text
+			case "site_seo_keywords":
+				var text string
+				if json.Unmarshal(v, &text) != nil {
+					return invalid(k, "请填写文本")
+				}
+				text = strings.TrimSpace(text)
+				if utf8.RuneCountInString(text) > 300 {
+					return invalid(k, "SEO 关键词不能超过 300 个字符")
+				}
+				val = text
+			case "site_footer_html":
+				var text string
+				if json.Unmarshal(v, &text) != nil {
+					return invalid(k, "请填写文本")
+				}
+				text = strings.TrimSpace(text)
+				if utf8.RuneCountInString(text) > 4000 {
+					return invalid(k, "页脚内容不能超过 4000 个字符")
+				}
+				lower := strings.ToLower(text)
+				if strings.Contains(lower, "<script") || strings.Contains(lower, "javascript:") || svgEventAttrRe.MatchString(text) {
+					return invalid(k, "页脚内容包含不安全的脚本标签或事件属性")
+				}
+				val = text
+			case "site_terms_url", "site_privacy_url", "site_logo_light", "site_logo_dark", "site_favicon", "site_icon_192", "site_icon_512":
+				var text string
+				if json.Unmarshal(v, &text) != nil {
+					return invalid(k, "地址格式无效")
+				}
+				clean, ok := validateSafeSiteURL(text, true)
+				if !ok {
+					return invalid(k, "请填写有效的相对路径或 HTTP(S) 地址")
+				}
+				val = clean
+			case "billing_enabled", "download_enabled", "aria2_enabled", "registration_enabled", "public_share_enabled", "drive_enabled", "offline_enabled", "require_email_verification":
 				var flag bool
 				if json.Unmarshal(v, &flag) != nil {
 					return invalid(k, "请选择开启或关闭")
 				}
 				val = flag
+			case "default_parallel_parts":
+				var n int
+				if json.Unmarshal(v, &n) != nil || n < 1 || n > 32 {
+					return invalid(k, "默认上传并发线程数应为 1 至 32")
+				}
+				val = n
 			case "trash_retention_days":
 				var n int
 				if json.Unmarshal(v, &n) != nil || n < 0 || n > 36500 {

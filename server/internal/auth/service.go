@@ -537,7 +537,7 @@ func (s *Service) GetUserByID(ctx context.Context, userID string) (*domain.User,
 		preferencesJS string
 	)
 	err := s.database.QueryRow(ctx, `
-		SELECT u.id, u.email, u.name, u.bio, u.avatar_text, u.avatar_bg, u.group_id,
+		SELECT u.id, u.email, u.name, u.bio, u.avatar_text, u.avatar_bg, u.avatar_url, u.group_id,
 		       g.name, u.role, u.status, u.two_fa_enabled,
 		       u.quota_limit_bytes, u.quota_used_bytes, u.quota_reserved_bytes,
 		       u.preferences_json, u.last_ip, u.created_at, u.updated_at
@@ -545,7 +545,7 @@ func (s *Service) GetUserByID(ctx context.Context, userID string) (*domain.User,
 		LEFT JOIN groups g ON g.id = u.group_id
 		WHERE u.id = ?
 	`, userID).Scan(
-		&u.ID, &u.Email, &u.Name, &u.Bio, &u.AvatarText, &u.AvatarBg, &u.GroupID,
+		&u.ID, &u.Email, &u.Name, &u.Bio, &u.AvatarText, &u.AvatarBg, &u.AvatarURL, &u.GroupID,
 		&groupName, &u.Role, &u.Status, &twoFA,
 		&limit, &used, &reserved,
 		&preferencesJS, &u.LastIP, &u.CreatedAt, &u.UpdatedAt,

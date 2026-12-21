@@ -1720,6 +1720,31 @@ paths:
         '409':
           $ref: '#/components/responses/ErrorResponse'
   /admin/users/{id}:
+    get:
+      operationId: adminGetUser
+      tags: [Admin]
+      summary: 获取用户详情与统计信息
+      security:
+        - sessionCookie: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { type: object }
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/ErrorResponse'
     patch:
       operationId: adminUpdateUser
       tags: [Admin]
@@ -5357,7 +5382,8 @@ paths:
     get:
       operationId: getStoredThumbnail
       tags: [Files]
-      summary: 按对象生成并缓存最长边 320 像素的图片缩略图
+      summary: 按对象生成并缓存图片缩略图、音频内嵌封面或视频自动抽帧封面
+      description: 支持图片按存储策略最长边与质量生成 JPEG 缩略图、音频提取内嵌封面（ID3v2/FLAC/MP4/OGG）以及视频自动抽帧生成封面（本地存储直读、远程与云盘存储经本地 Range 代理按需读取，未安装 ffmpeg 时回退 MP4/MOV 内嵌封面），并按对象缓存且返回强 ETag 支持 304 协商缓存。
       security:
         - sessionCookie: []
         - bearerAuth: []
@@ -5371,6 +5397,12 @@ paths:
               schema:
                 type: string
                 format: binary
+            image/webp:
+              schema:
+                type: string
+                format: binary
+        '304':
+          description: 缩略图未变化
         '400':
           $ref: '#/components/responses/ErrorResponse'
         '401':
@@ -8345,6 +8377,329 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
         default:
           $ref: '#/components/responses/ErrorResponse'
+  /public/site-assets/{slot}:
+    get:
+      operationId: getPublicSiteAsset
+      tags: [Bootstrap]
+      summary: 读取已上传的站点图标或 Logo 资源
+      parameters:
+        - { in: path, name: slot, required: true, schema: { type: string } }
+      responses:
+        '200': { description: 站点图标资源 }
+        '304': { description: 未变更 }
+        '404': { $ref: '#/components/responses/ErrorResponse' }
+  /avatars/{user_id}:
+    get:
+      operationId: getUserAvatar
+      tags: [Auth]
+      summary: 读取用户上传头像
+      parameters:
+        - { in: path, name: user_id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: 头像图像 }
+        '304': { description: 未变更 }
+        '404': { $ref: '#/components/responses/ErrorResponse' }
+  /auth/me/avatar:
+    post:
+      operationId: uploadMyAvatar
+      tags: [Auth]
+      summary: 上传当前用户头像
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      responses:
+        '200': { description: 更新后的用户信息 }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+    delete:
+      operationId: deleteMyAvatar
+      tags: [Auth]
+      summary: 移除当前用户上传头像
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      responses:
+        '200': { description: 更新后的用户信息 }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+  /auth/registration-code/verify:
+    post:
+      operationId: verifyRegistrationCode
+      tags: [Auth]
+      summary: 校验注册邮箱验证码
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, code]
+              properties:
+                email: { type: string, format: email }
+                code: { type: string }
+      responses:
+        '200': { description: 验证码有效 }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '429': { $ref: '#/components/responses/ErrorResponse' }
+  /admin/settings/assets/{slot}:
+    post:
+      operationId: adminUploadSiteAsset
+      tags: [Admin]
+      summary: 上传站点图标或 Logo
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - { in: path, name: slot, required: true, schema: { type: string } }
+      responses:
+        '200': { description: 上传成功 }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+    delete:
+      operationId: adminDeleteSiteAsset
+      tags: [Admin]
+      summary: 删除已上传的站点图标或 Logo
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - { in: path, name: slot, required: true, schema: { type: string } }
+      responses:
+        '204': { description: 已删除 }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+  /admin/users/batch:
+    post:
+      operationId: adminBatchUsers
+      tags: [Admin]
+      summary: 批量管理用户（启停/删改组/校准空间）
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      responses:
+        '200': { description: 批量执行结果 }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+  /admin/users/{id}/calibrate-quota:
+    post:
+      operationId: adminCalibrateUserQuota
+      tags: [Admin]
+      summary: 校准用户已用存储空间
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: 校准结果 }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+        '404': { $ref: '#/components/responses/ErrorResponse' }
+  /admin/users/{id}/revoke-sessions:
+    post:
+      operationId: adminRevokeUserSessions
+      tags: [Admin]
+      summary: 强制撤销指定用户的全部会话
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: 撤销结果 }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+        '404': { $ref: '#/components/responses/ErrorResponse' }
+  /admin/users/{id}/disable-mfa:
+    post:
+      operationId: adminDisableUserMFA
+      tags: [Admin]
+      summary: 管理员关闭用户二步验证
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: 已关闭二步验证 }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+        '404': { $ref: '#/components/responses/ErrorResponse' }
+  /admin/users/{id}/avatar:
+    post:
+      operationId: adminUploadUserAvatar
+      tags: [Admin]
+      summary: 管理员上传指定用户头像
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: 更新后的用户信息 }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+    delete:
+      operationId: adminDeleteUserAvatar
+      tags: [Admin]
+      summary: 管理员移除指定用户头像
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: 更新后的用户信息 }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+  /admin/aria2/{node_id}/status:
+    get:
+      operationId: adminAria2Status
+      tags: [Admin]
+      summary: 获取 Aria2 节点状态、版本与全局速度统计
+      security:
+        - sessionCookie: []
+      parameters:
+        - { in: path, name: node_id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Aria2 状态与内置守护进程信息 }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+  /admin/aria2/{node_id}/tasks:
+    get:
+      operationId: adminAria2ListTasks
+      tags: [Admin]
+      summary: 查询 Aria2 实时任务队列（活跃/等待/已停止）
+      security:
+        - sessionCookie: []
+      parameters:
+        - { in: path, name: node_id, required: true, schema: { type: string } }
+        - {
+            in: query,
+            name: state,
+            schema: { type: string, enum: [all, active, waiting, stopped] },
+          }
+      responses:
+        '200': { description: 任务队列 }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+    post:
+      operationId: adminAria2AddTask
+      tags: [Admin]
+      summary: 向 Aria2 提交新的 URI / Magnet / Torrent 任务
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - { in: path, name: node_id, required: true, schema: { type: string } }
+      responses:
+        '201': { description: 已创建任务 }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+  /admin/aria2/{node_id}/tasks/{gid}/{action}:
+    post:
+      operationId: adminAria2TaskAction
+      tags: [Admin]
+      summary: 控制指定 Aria2 任务（pause/unpause/remove）
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - { in: path, name: node_id, required: true, schema: { type: string } }
+        - { in: path, name: gid, required: true, schema: { type: string } }
+        - {
+            in: path,
+            name: action,
+            required: true,
+            schema: { type: string, enum: [pause, unpause, remove] },
+          }
+      responses:
+        '200': { description: 操作成功 }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+  /admin/aria2/{node_id}/purge:
+    post:
+      operationId: adminAria2Purge
+      tags: [Admin]
+      summary: 清理 Aria2 已完成/失败任务记录
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - { in: path, name: node_id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: 清理完成 }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+  /admin/aria2/{node_id}/options:
+    get:
+      operationId: adminAria2GetOptions
+      tags: [Admin]
+      summary: 获取 Aria2 全局运行参数
+      security:
+        - sessionCookie: []
+      parameters:
+        - { in: path, name: node_id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: 全局参数 }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+    patch:
+      operationId: adminAria2UpdateOptions
+      tags: [Admin]
+      summary: 动态修改 Aria2 全局参数
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - { in: path, name: node_id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: 更新后的全局参数 }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+  /admin/aria2/managed/start:
+    post:
+      operationId: adminAria2ManagedStart
+      tags: [Admin]
+      summary: 启动内置托管 Aria2 进程
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      responses:
+        '200': { description: 托管状态 }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+  /admin/aria2/managed/stop:
+    post:
+      operationId: adminAria2ManagedStop
+      tags: [Admin]
+      summary: 停止内置托管 Aria2 进程
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      responses:
+        '200': { description: 托管状态 }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+  /admin/aria2/managed/restart:
+    post:
+      operationId: adminAria2ManagedRestart
+      tags: [Admin]
+      summary: 重启内置托管 Aria2 进程
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      responses:
+        '200': { description: 托管状态 }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
 components:
   parameters:
     SharePage:
@@ -8587,9 +8942,9 @@ components:
                 parallel_parts:
                   type: integer
                   minimum: 1
-                  maximum: 6
-                  default: 3
-                  description: 当前策略的单文件并行分片数。客户端在开始或恢复上传时读取。
+                  maximum: 32
+                  default: 10
+                  description: 当前策略生效的单文件并行分片数（策略未覆写时继承站点默认设置，默认 10）。客户端在开始或恢复上传时读取。
                 expires_at: { type: string, format: date-time }
                 chunk_size_bytes: { type: string }
                 confirmed_bytes: { type: string }
@@ -9581,8 +9936,8 @@ components:
         parallel_parts:
           type: [integer, 'null']
           minimum: 1
-          maximum: 6
-          description: 网页每个文件的并行上传分片数，默认 3。
+          maximum: 32
+          description: 单文件并行上传分片数（1 至 32），省略或传 null 时继承站点默认设置（默认 10）。
         session_ttl_hours:
           type: [integer, 'null']
           minimum: 1
@@ -10027,6 +10382,7 @@ components:
           default_policy_id,
           max_upload_bytes,
           default_chunk_bytes,
+          default_parallel_parts,
           trash_retention_days,
           public_share_enabled,
           drive_enabled,
@@ -10041,6 +10397,7 @@ components:
         default_policy_id: { type: string }
         max_upload_bytes: { type: string, pattern: '^[0-9]+$' }
         default_chunk_bytes: { type: string, pattern: '^[0-9]+$' }
+        default_parallel_parts: { type: integer, minimum: 1, maximum: 32 }
         trash_retention_days: { type: integer, minimum: 0, maximum: 36500 }
         public_share_enabled: { type: boolean }
         drive_enabled: { type: boolean }
@@ -10073,6 +10430,7 @@ components:
             oneOf:
               [{ type: string, pattern: '^[0-9]+$' }, { type: integer, minimum: 0, format: int64 }],
           }
+        default_parallel_parts: { type: integer, minimum: 1, maximum: 32 }
         trash_retention_days: { type: integer, minimum: 0, maximum: 36500 }
         public_share_enabled: { type: boolean }
         drive_enabled: { type: boolean }

@@ -64,7 +64,8 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/auth/accounts/login", s.RequireAuth(s.RequireCSRF(http.HandlerFunc(s.addAccount))))
 	mux.Handle("POST /api/v1/auth/accounts/{id}/switch", s.RequireAuth(s.RequireCSRF(http.HandlerFunc(s.switchAccount))))
 	mux.Handle("DELETE /api/v1/auth/accounts/{id}", secure(204, s.accounts))
-	mux.Handle("POST /api/v1/auth/registration-code", requireOrigin(httpwrap.Endpoint(204, s.sendRegistrationCode)))
+	mux.Handle("POST /api/v1/auth/registration-code", requireOrigin(httpwrap.Endpoint(http.StatusOK, s.sendRegistrationCode)))
+	mux.Handle("POST /api/v1/auth/registration-code/verify", requireOrigin(httpwrap.Endpoint(http.StatusOK, s.verifyRegistrationCode)))
 	mux.Handle("POST /api/v1/auth/password-reset/request", requireOrigin(httpwrap.Endpoint(http.StatusNoContent, s.requestPasswordReset)))
 	mux.Handle("POST /api/v1/auth/password-reset/confirm", requireOrigin(httpwrap.Endpoint(http.StatusNoContent, s.confirmPasswordReset)))
 	policy := s.RequireAuth(s.RequireRole(domain.RoleAdmin)(s.RequireCSRF(httpwrap.Endpoint(200, s.registrationPolicy))))
@@ -74,6 +75,9 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/auth/login", requireOrigin(http.HandlerFunc(s.handleLogin)))
 	mux.Handle("POST /api/v1/auth/logout", s.RequireAuth(s.RequireCSRF(http.HandlerFunc(s.handleLogout))))
 	mux.Handle("GET /api/v1/auth/me", s.RequireAuth(http.HandlerFunc(s.handleMeGet)))
+	mux.Handle("POST /api/v1/auth/me/avatar", s.RequireAuth(s.RequireCSRF(http.HandlerFunc(s.handleAvatarUpload))))
+	mux.Handle("DELETE /api/v1/auth/me/avatar", s.RequireAuth(s.RequireCSRF(http.HandlerFunc(s.handleAvatarDelete))))
+	mux.Handle("GET /api/v1/avatars/{user_id}", http.HandlerFunc(s.handleAvatarServe))
 	mux.Handle("POST /api/v1/auth/change-password", s.RequireAuth(s.RequireCSRF(http.HandlerFunc(s.handleMePatch))))
 	mux.Handle("PATCH /api/v1/auth/me", s.RequireAuth(s.RequireCSRF(http.HandlerFunc(s.handleMePatch))))
 	mux.Handle("GET /api/v1/auth/sessions", s.RequireAuth(http.HandlerFunc(s.handleSessionsList)))
@@ -727,7 +731,7 @@ func validPreference(key string, v any) bool {
 		return v == 1.0 || v == 2.0 || v == 3.0
 	case "share_days":
 		return v == 0.0 || v == 1.0 || v == 7.0 || v == 30.0
-	case "rail_mode", "compact", "show_details", "minimize_uploads", "share_code", "share_preview", "share_download":
+	case "rail_mode", "compact", "show_details", "minimize_uploads", "share_code", "share_preview", "share_download", "desktop_notifications":
 		_, ok := v.(bool)
 		return ok
 	case "notifications":

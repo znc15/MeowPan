@@ -2,9 +2,11 @@ package auth
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"errors"
 	"fmt"
+	"math/big"
 	"net/http"
 	"net/url"
 	"strings"
@@ -43,11 +45,18 @@ func smtpConfigured(c db.RegistrationConfig) bool {
 		(strings.TrimSpace(c.Username) == "" || c.PasswordEnc != "")
 }
 
-func (s *Service) resetBaseURL() (string, bool) {
-	if s == nil || s.cfg == nil {
-		return "", false
+type resetCodeCtxKey struct{}
+
+func resetCodeFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
 	}
-	raw := strings.TrimRight(strings.TrimSpace(s.cfg.BaseURL), "/")
+	code, _ := ctx.Value(resetCodeCtxKey{}).(string)
+	return code
+}
+
+func parseValidBaseURL(raw string) (string, bool) {
+	raw = strings.TrimRight(strings.TrimSpace(raw), "/")
 	if raw == "" {
 		return "", false
 	}
@@ -58,12 +67,31 @@ func (s *Service) resetBaseURL() (string, bool) {
 	return raw, true
 }
 
-// PasswordResetEnabled reports whether SMTP and BaseURL are configured for password reset links.
+func (s *Service) resetBaseURL(ctx context.Context) (string, bool) {
+	if s == nil {
+		return "", false
+	}
+	if s.cfg != nil {
+		if raw, ok := parseValidBaseURL(s.cfg.BaseURL); ok {
+			return raw, true
+		}
+	}
+	if s.database != nil {
+		if st, err := db.Settings(ctx, s.database, s.cfg); err == nil {
+			if raw, ok := parseValidBaseURL(st.SiteURL); ok {
+				return raw, true
+			}
+		}
+	}
+	return "", false
+}
+
+// PasswordResetEnabled reports whether SMTP and BaseURL (or SiteURL) are configured for password reset.
 func (s *Service) PasswordResetEnabled(ctx context.Context) bool {
 	if s == nil || s.database == nil {
 		return false
 	}
-	if _, ok := s.resetBaseURL(); !ok {
+	if _, ok := s.resetBaseURL(ctx); !ok {
 		return false
 	}
 	c, err := db.Registration(ctx, s.database)
@@ -77,11 +105,24 @@ func invalidResetTokenError() *domain.APIError {
 	return policyError("token", "重置链接无效或已过期")
 }
 
+func invalidResetCodeError() *domain.APIError {
+	return policyError("code", "验证码无效或已过期")
+}
+
+func hashResetCode(email, code string) string {
+	return hashToken(normalizeEmail(email) + ":" + strings.TrimSpace(code))
+}
+
 func deliverPasswordReset(ctx context.Context, c db.RegistrationPolicy, password, email, resetURL string) error {
+	body := fmt.Sprintf("请打开以下链接重置 MeowPan 登录密码（15 分钟内有效，仅可使用一次）：\r\n%s\r\n", resetURL)
+	if code := resetCodeFromContext(ctx); code != "" {
+		body += fmt.Sprintf("或者在密码重置页面输入 6 位验证码：%s\r\n", code)
+	}
+	body += "如非本人操作，请忽略此邮件。"
 	return deliverMail(
 		ctx, c, password, email,
 		"MeowPan password reset",
-		fmt.Sprintf("请打开以下链接重置 MeowPan 登录密码（15 分钟内有效，仅可使用一次）：\r\n%s\r\n如非本人操作，请忽略此邮件。", resetURL),
+		body,
 	)
 }
 
@@ -104,7 +145,7 @@ func (s *Service) requestPasswordReset(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	baseURL, baseOK := s.resetBaseURL()
+	baseURL, baseOK := s.resetBaseURL(ctx)
 	if !smtpConfigured(c) || !baseOK {
 		return nil, domain.NewAPIError(http.StatusServiceUnavailable, domain.CodeProviderError, "邮件服务暂不可用", false)
 	}
@@ -156,13 +197,20 @@ func (s *Service) requestPasswordReset(r *http.Request) (any, error) {
 		return nil, err
 	}
 	tokenHash := hashToken(token)
+	codeNum, err := rand.Int(rand.Reader, big.NewInt(1_000_000))
+	if err != nil {
+		return nil, err
+	}
+	resetCode := fmt.Sprintf("%06d", codeNum.Int64())
+	codeHash := hashResetCode(email, resetCode)
 	resetURL := baseURL + "/login#reset=" + token
 
 	sender := s.sendReset
 	if sender == nil {
 		sender = deliverPasswordReset
 	}
-	if err = sender(ctx, c.RegistrationPolicy, smtpPassword, email, resetURL); err != nil {
+	sendCtx := context.WithValue(ctx, resetCodeCtxKey{}, resetCode)
+	if err = sender(sendCtx, c.RegistrationPolicy, smtpPassword, email, resetURL); err != nil {
 		s.database.RecordAudit(ctx, domain.AuditEventDTO{
 			Level:      "warn",
 			Service:    "api",
@@ -204,13 +252,14 @@ func (s *Service) requestPasswordReset(r *http.Request) (any, error) {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO password_reset_tokens (user_id, token_hash, expires_at, created_at)
-			VALUES (?, ?, ?, ?)
+			INSERT INTO password_reset_tokens (user_id, token_hash, code_hash, expires_at, created_at)
+			VALUES (?, ?, ?, ?, ?)
 			ON CONFLICT(user_id) DO UPDATE SET
 				token_hash = excluded.token_hash,
+				code_hash = excluded.code_hash,
 				expires_at = excluded.expires_at,
 				created_at = excluded.created_at
-		`, userID, tokenHash, expiresStr, nowStr); err != nil {
+		`, userID, tokenHash, codeHash, expiresStr, nowStr); err != nil {
 			return err
 		}
 		return db.InsertAudit(ctx, tx, domain.AuditEventDTO{
@@ -233,18 +282,36 @@ func (s *Service) confirmPasswordReset(r *http.Request) (any, error) {
 		return nil, internalError()
 	}
 	var req struct {
-		Token    string `json:"token"`
-		Password string `json:"password"`
+		Token       string `json:"token"`
+		Email       string `json:"email"`
+		Code        string `json:"code"`
+		Password    string `json:"password"`
+		NewPassword string `json:"new_password"`
 	}
 	if err := httpwrap.DecodeJSON(r, &req); err != nil {
 		return nil, err
 	}
 	token := strings.TrimSpace(req.Token)
+	email := normalizeEmail(req.Email)
+	code := strings.TrimSpace(req.Code)
+	newPass := req.Password
+	if newPass == "" {
+		newPass = req.NewPassword
+	}
+	useCodeFlow := token == "" && (email != "" || code != "")
+
 	fieldErrs := map[string]string{}
-	if token == "" {
+	if useCodeFlow {
+		if !mailbox(email) {
+			fieldErrs["email"] = "邮箱格式无效"
+		}
+		if len(code) != 6 {
+			fieldErrs["code"] = "请输入 6 位验证码"
+		}
+	} else if token == "" {
 		fieldErrs["token"] = "重置链接无效或已过期"
 	}
-	if utf8.RuneCountInString(req.Password) < 8 {
+	if utf8.RuneCountInString(newPass) < 8 {
 		fieldErrs["password"] = "密码至少需要 8 个字符"
 	}
 	if len(fieldErrs) > 0 {
@@ -263,31 +330,45 @@ func (s *Service) confirmPasswordReset(r *http.Request) (any, error) {
 		return nil, apiErr
 	}
 
-	tokenHash := hashToken(token)
 	var (
 		expectedUserID string
 		expiresStr     string
 		status         string
 		currentHash    string
+		lookupHash     string
+		err            error
 	)
-	err := s.database.QueryRow(ctx, `
-		SELECT t.user_id, t.expires_at, u.status, u.password_hash
-		FROM password_reset_tokens t
-		JOIN users u ON u.id = t.user_id
-		WHERE t.token_hash = ?
-	`, tokenHash).Scan(&expectedUserID, &expiresStr, &status, &currentHash)
+	invalidErr := invalidResetTokenError
+	if useCodeFlow {
+		invalidErr = invalidResetCodeError
+		lookupHash = hashResetCode(email, code)
+		err = s.database.QueryRow(ctx, `
+			SELECT t.user_id, t.expires_at, u.status, u.password_hash
+			FROM password_reset_tokens t
+			JOIN users u ON u.id = t.user_id
+			WHERE t.code_hash = ? AND t.code_hash <> '' AND LOWER(u.email) = ?
+		`, lookupHash, email).Scan(&expectedUserID, &expiresStr, &status, &currentHash)
+	} else {
+		lookupHash = hashToken(token)
+		err = s.database.QueryRow(ctx, `
+			SELECT t.user_id, t.expires_at, u.status, u.password_hash
+			FROM password_reset_tokens t
+			JOIN users u ON u.id = t.user_id
+			WHERE t.token_hash = ?
+		`, lookupHash).Scan(&expectedUserID, &expiresStr, &status, &currentHash)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, invalidResetTokenError()
+		return nil, invalidErr()
 	}
 	if err != nil {
 		return nil, err
 	}
 	exp, ok := parseTime(expiresStr)
 	if !ok || !s.utcNow().Before(exp) || status != "active" || strings.TrimSpace(currentHash) == "" {
-		return nil, invalidResetTokenError()
+		return nil, invalidErr()
 	}
 
-	newHash, err := HashPassword(req.Password)
+	newHash, err := HashPassword(newPass)
 	if err != nil {
 		return nil, err
 	}
@@ -301,21 +382,29 @@ func (s *Service) confirmPasswordReset(r *http.Request) (any, error) {
 		if err := tx.QueryRow(ctx, s.forUpdate(`SELECT role, status, password_hash FROM users WHERE id = ?`), expectedUserID).
 			Scan(&userRole, &userStatus, &userHash); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
-				return invalidResetTokenError()
+				return invalidErr()
 			}
 			return err
 		}
 		if userStatus != "active" || strings.TrimSpace(userHash) == "" {
-			return invalidResetTokenError()
+			return invalidErr()
 		}
 		var txExpiresStr string
-		err := tx.QueryRow(ctx, `
-			DELETE FROM password_reset_tokens
-			WHERE token_hash = ? AND user_id = ?
-			RETURNING expires_at
-		`, tokenHash, expectedUserID).Scan(&txExpiresStr)
+		if useCodeFlow {
+			err = tx.QueryRow(ctx, `
+				DELETE FROM password_reset_tokens
+				WHERE code_hash = ? AND user_id = ?
+				RETURNING expires_at
+			`, lookupHash, expectedUserID).Scan(&txExpiresStr)
+		} else {
+			err = tx.QueryRow(ctx, `
+				DELETE FROM password_reset_tokens
+				WHERE token_hash = ? AND user_id = ?
+				RETURNING expires_at
+			`, lookupHash, expectedUserID).Scan(&txExpiresStr)
+		}
 		if errors.Is(err, sql.ErrNoRows) {
-			return invalidResetTokenError()
+			return invalidErr()
 		}
 		if err != nil {
 			return err
@@ -323,7 +412,7 @@ func (s *Service) confirmPasswordReset(r *http.Request) (any, error) {
 		now := s.utcNow()
 		txExp, ok := parseTime(txExpiresStr)
 		if !ok || !now.Before(txExp) {
-			return invalidResetTokenError()
+			return invalidErr()
 		}
 		nowStr := formatTime(now)
 		res, err := tx.Exec(ctx, `
@@ -339,7 +428,7 @@ func (s *Service) confirmPasswordReset(r *http.Request) (any, error) {
 			return err
 		}
 		if affected == 0 {
-			return invalidResetTokenError()
+			return invalidErr()
 		}
 		if _, err := tx.Exec(ctx, `
 			UPDATE sessions

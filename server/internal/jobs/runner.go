@@ -265,6 +265,11 @@ func (r *Runner) Start(ctx context.Context) {
 		// Slow peers must not delay pause/cancel cleanup, or vice versa.
 		workers.Go(func() { runPeriodic(ctx, time.Minute, r.heartbeat) })
 		workers.Go(func() { runPeriodic(ctx, 10*time.Second, r.reconcileOffline) })
+		workers.Go(func() {
+			if err := r.ManagedAria2().maybeAutoStart(ctx); err != nil && ctx.Err() == nil {
+				r.logger.Warn("managed aria2 autostart failed", "error", err)
+			}
+		})
 	}
 	r.mu.RLock()
 	cleanup := r.copyCleanup

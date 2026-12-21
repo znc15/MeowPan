@@ -119,7 +119,7 @@ func TestDomainPolicyAndRegistrationProof(t *testing.T) {
 	}
 	const email = "name@example.com"
 	requireErrorCode(t, reg(email, ""), "EMAIL_VERIFICATION_REQUIRED")
-	requireStatus(t, send(email), 204)
+	requireStatus(t, send(email), 200)
 	requireStatus(t, send(email), 429)
 	if len(delivered[email]) != 6 {
 		t.Fatal("missing verification email")
@@ -127,7 +127,7 @@ func TestDomainPolicyAndRegistrationProof(t *testing.T) {
 	requireFieldError(t, reg("other@example.com", delivered[email]), "verification_code")
 	requireStatus(t, reg(email, delivered[email]), 201)
 	requireFieldError(t, reg(email, delivered[email]), "verification_code")
-	requireStatus(t, send("new@bad.com"), 204)
+	requireStatus(t, send("new@bad.com"), 200)
 	requireStatus(t, reg("new@bad.com", delivered["new@bad.com"]), 403)
 	resp, _ = login(t, e, user.email, "password123", false)
 	requireStatus(t, resp, 200)

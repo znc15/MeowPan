@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"crypto/tls"
 	"database/sql"
 	"fmt"
@@ -113,6 +114,31 @@ func (s *Service) registrationPolicy(r *http.Request) (any, error) {
 	}{c.RegistrationPolicy, c.PasswordEnc != ""}, nil
 }
 
+// EmailVerificationRequired reports whether new registrations require email
+// verification and whether SMTP delivery is configured.
+func (s *Service) EmailVerificationRequired(ctx context.Context) (required bool, smtpReady bool) {
+	if s == nil || s.database == nil {
+		return false, false
+	}
+	c, err := db.Registration(ctx, s.database)
+	if err != nil {
+		return false, false
+	}
+	smtpReady = smtpConfigured(c)
+	var totalUsers int
+	if err := s.database.QueryRow(ctx, `SELECT COUNT(*) FROM users`).Scan(&totalUsers); err != nil || totalUsers == 0 {
+		return false, smtpReady
+	}
+	st, err := db.Settings(ctx, s.database, s.cfg)
+	if err != nil {
+		return c.Restricted(), smtpReady
+	}
+	if c.Restricted() || st.RequireEmailVerification {
+		return true, smtpReady
+	}
+	return false, smtpReady
+}
+
 func (s *Service) sendRegistrationCode(r *http.Request) (any, error) {
 	var req struct {
 		Email string `json:"email"`
@@ -125,16 +151,39 @@ func (s *Service) sendRegistrationCode(r *http.Request) (any, error) {
 		return nil, policyError("email", "邮箱格式无效")
 	}
 	ctx := r.Context()
+	var totalUsers int
+	if e := s.database.QueryRow(ctx, `SELECT COUNT(*) FROM users`).Scan(&totalUsers); e != nil {
+		return nil, e
+	}
 	st, e := db.Settings(ctx, s.database, s.cfg)
 	if e != nil {
 		return nil, e
+	}
+	if totalUsers > 0 && !st.RegistrationEnabled {
+		return nil, domain.NewAPIError(http.StatusForbidden, domain.CodePermissionDenied, "当前未开放注册", false)
+	}
+	var existing int
+	if e = s.database.QueryRow(ctx, `SELECT COUNT(*) FROM users WHERE LOWER(email) = ?`, email).Scan(&existing); e != nil {
+		return nil, e
+	}
+	if existing > 0 {
+		apiErr := domain.NewAPIError(http.StatusConflict, domain.CodeNameConflict, "该邮箱已注册", false)
+		apiErr.FieldErrors = map[string]string{"email": "该邮箱已注册"}
+		return nil, apiErr
 	}
 	c, e := db.Registration(ctx, s.database)
 	if e != nil {
 		return nil, e
 	}
-	if !st.RegistrationEnabled || !c.Restricted() {
-		return nil, domain.NewAPIError(403, domain.CodePermissionDenied, "当前未开放邮箱验证注册", false)
+	needVerify := totalUsers > 0 && (st.RequireEmailVerification || c.Restricted())
+	if !needVerify {
+		return map[string]any{"required": false, "sent": false}, nil
+	}
+	if !smtpConfigured(c) {
+		if !c.Restricted() && !st.RequireEmailVerification {
+			return map[string]any{"required": false, "sent": false}, nil
+		}
+		return nil, domain.NewAPIError(http.StatusServiceUnavailable, domain.CodeProviderError, "邮件服务暂不可用，请联系管理员配置 SMTP", false)
 	}
 	for key, n := range map[string]int{"registration:send:" + email: 1, "registration:ip:" + clientIP(r): 8} {
 		if ok, retry := s.database.CheckRateLimit(ctx, key, n, time.Minute); !ok {
@@ -170,13 +219,65 @@ func (s *Service) sendRegistrationCode(r *http.Request) (any, error) {
    ON CONFLICT(email) DO UPDATE SET code_enc=excluded.code_enc,expires_at=excluded.expires_at`, email, enc, formatTime(time.Now().Add(10*time.Minute)))
 		return err
 	})
-	return nil, e
+	if e != nil {
+		return nil, e
+	}
+	return map[string]any{"required": true, "sent": true, "expires_in_seconds": 600}, nil
+}
+
+func (s *Service) verifyRegistrationCode(r *http.Request) (any, error) {
+	var req struct {
+		Email string `json:"email"`
+		Code  string `json:"code"`
+	}
+	if e := httpwrap.DecodeJSON(r, &req); e != nil {
+		return nil, e
+	}
+	email := normalizeEmail(req.Email)
+	code := strings.TrimSpace(req.Code)
+	if !mailbox(email) {
+		return nil, policyError("email", "邮箱格式无效")
+	}
+	if code == "" {
+		return nil, policyError("code", "请输入验证码")
+	}
+	ctx := r.Context()
+	for key, n := range map[string]int{
+		"registration:verify:" + email:          10,
+		"registration:verify:ip:" + clientIP(r): 20,
+	} {
+		if ok, retry := s.database.CheckRateLimit(ctx, key, n, 10*time.Minute); !ok {
+			if retry < 1 {
+				retry = 1
+			}
+			err := domain.NewAPIError(http.StatusTooManyRequests, domain.CodeRateLimited, "验证次数过多，请稍后重试", true)
+			err.RetryAfterSeconds = &retry
+			return nil, err
+		}
+	}
+	var enc string
+	err := s.database.QueryRow(ctx, "SELECT code_enc FROM registration_codes WHERE email=? AND expires_at>?", email, domain.NowUTC()).Scan(&enc)
+	if err != nil && err != sql.ErrNoRows {
+		return nil, err
+	}
+	expected, decErr := s.cfg.OpenSecret(enc, "registration:"+email)
+	if err == sql.ErrNoRows || decErr != nil || subtle.ConstantTimeCompare([]byte(code), []byte(expected)) != 1 {
+		return nil, policyError("code", "验证码错误或已过期")
+	}
+	return map[string]any{"verified": true}, nil
 }
 
 func (s *Service) verifyRegistration(ctx context.Context, tx *db.Tx, email, code string) error {
-	c, e := db.Registration(ctx, tx)
-	if e != nil || !c.Restricted() {
+	st, e := db.Settings(ctx, tx, s.cfg)
+	if e != nil {
 		return e
+	}
+	c, e := db.Registration(ctx, tx)
+	if e != nil {
+		return e
+	}
+	if !c.Restricted() && !st.RequireEmailVerification {
+		return nil
 	}
 	if code == "" {
 		return domain.NewAPIError(400, "EMAIL_VERIFICATION_REQUIRED", "请验证注册邮箱", false)
@@ -187,7 +288,7 @@ func (s *Service) verifyRegistration(ctx context.Context, tx *db.Tx, email, code
 		return e
 	}
 	expected, err := s.cfg.OpenSecret(enc, "registration:"+email)
-	if err != nil || code != expected {
+	if e == sql.ErrNoRows || err != nil || subtle.ConstantTimeCompare([]byte(code), []byte(expected)) != 1 {
 		return policyError("verification_code", "验证码错误或已过期")
 	}
 	if !c.Permits(email, true) {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"path"
 	"path/filepath"
@@ -37,6 +38,16 @@ type nodeConfig struct {
 	Groups    []string `json:"group_ids"`
 	Speed     int64    `json:"speed_limit_kbps"`
 	Enabled   bool     `json:"enabled"`
+
+	// Optional Cloudreve-grade downloader tuning. Omitted fields keep the
+	// behaviour of nodes created before these keys existed.
+	TempDir             string            `json:"temp_dir,omitempty"`
+	PollIntervalSeconds int               `json:"poll_interval_seconds,omitempty"`
+	WaitForSeeding      bool              `json:"wait_for_seeding,omitempty"`
+	CustomOptions       map[string]string `json:"custom_options,omitempty"`
+	SkipSSRFCheck       bool              `json:"skip_ssrf_check,omitempty"`
+	AllowedHosts        []string          `json:"allowed_hosts,omitempty"`
+	AllowedCIDRs        []string          `json:"allowed_cidrs,omitempty"`
 }
 
 type taskNode struct {
@@ -237,8 +248,27 @@ func (r *Runner) saveNode(req *http.Request) (any, error) {
 	if n.Mount != "" && (!filepath.IsAbs(n.Mount) || n.RemoteDir == "") || n.Engine == "qbittorrent" && n.RemoteDir == "" {
 		return nil, invalidOffline("请填写下载目录和对应的绝对挂载路径")
 	}
+	if n.PollIntervalSeconds != 0 && (n.PollIntervalSeconds < 2 || n.PollIntervalSeconds > 3600) {
+		return nil, invalidOffline("进度轮询间隔应为 2 至 3600 秒")
+	}
+	for _, cidr := range n.AllowedCIDRs {
+		if _, e := netip.ParsePrefix(strings.TrimSpace(cidr)); e != nil {
+			return nil, invalidOffline("允许的网段格式无效：" + cidr)
+		}
+	}
 	if n.Groups == nil {
 		n.Groups = []string{}
+	}
+	if len(n.AllowedHosts) == 0 {
+		n.AllowedHosts = nil
+	} else if n.AllowedHosts = normalizeHostList(n.AllowedHosts); len(n.AllowedHosts) > 64 {
+		return nil, invalidOffline("允许的域名最多 64 项")
+	}
+	if n.AllowedCIDRs != nil {
+		n.AllowedCIDRs = normalizeHostList(n.AllowedCIDRs)
+	}
+	if len(n.CustomOptions) > 32 {
+		return nil, invalidOffline("自定义下载参数最多 32 项")
 	}
 	create := id == ""
 	if create {
@@ -289,6 +319,25 @@ func (r *Runner) saveNode(req *http.Request) (any, error) {
 		return nil, err
 	}
 	return map[string]string{"id": id}, nil
+}
+
+// normalizeHostList trims, lowercases, drops blanks and deduplicates entries
+// while preserving the operator's order.
+func normalizeHostList(list []string) []string {
+	out := make([]string, 0, len(list))
+	seen := make(map[string]bool, len(list))
+	for _, raw := range list {
+		value := strings.ToLower(strings.TrimSpace(raw))
+		if value == "" || seen[value] {
+			continue
+		}
+		seen[value] = true
+		out = append(out, value)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func nodeAudit(req *http.Request, tx *db.Tx, id, action string) error {

@@ -327,3 +327,202 @@ func (p *btPeer) control(ctx context.Context, id, action string) error {
 	}
 	return e
 }
+
+// ---------- Aria2 management RPC ----------
+
+// ariaTaskKeys is the field list requested for every task projection so one
+// shape maps to both the job executor and the admin panel.
+var ariaTaskKeys = []string{"gid", "status", "totalLength", "completedLength", "uploadLength",
+	"downloadSpeed", "uploadSpeed", "connections", "numSeeders", "errorCode", "errorMessage", "dir", "infoHash", "files", "bittorrent"}
+
+// ariaTask is the admin panel projection. Aria2 already reports byte counts as
+// decimal strings, so they pass through unchanged.
+type ariaTask struct {
+	GID       string `json:"gid"`
+	Status    string `json:"status"`
+	Name      string `json:"name"`
+	Total     string `json:"total_length"`
+	Completed string `json:"completed_length"`
+	Uploaded  string `json:"upload_length"`
+	DownSpeed string `json:"download_speed"`
+	UpSpeed   string `json:"upload_speed"`
+	Conn      int    `json:"connections"`
+	Seeders   int    `json:"num_seeders"`
+	ErrorCode string `json:"error_code"`
+	ErrorMsg  string `json:"error_message"`
+	Dir       string `json:"dir"`
+	InfoHash  string `json:"info_hash"`
+}
+
+// ariaRawTask is the JSON-RPC wire shape: every numeric field arrives as a string.
+type ariaRawTask struct {
+	GID           string `json:"gid"`
+	Status        string `json:"status"`
+	TotalLength   string `json:"totalLength"`
+	Completed     string `json:"completedLength"`
+	UploadLength  string `json:"uploadLength"`
+	DownloadSpeed string `json:"downloadSpeed"`
+	UploadSpeed   string `json:"uploadSpeed"`
+	Connections   string `json:"connections"`
+	NumSeeders    string `json:"numSeeders"`
+	ErrorCode     string `json:"errorCode"`
+	ErrorMessage  string `json:"errorMessage"`
+	Dir           string `json:"dir"`
+	InfoHash      string `json:"infoHash"`
+	Files         []struct {
+		Path string                 `json:"path"`
+		URIs []struct{ URI string } `json:"uris"`
+	} `json:"files"`
+	BitTorrent *struct {
+		Info *struct{ Name string } `json:"info"`
+	} `json:"bittorrent"`
+}
+
+func (t ariaRawTask) task() ariaTask {
+	out := ariaTask{GID: t.GID, Status: t.Status, ErrorCode: t.ErrorCode, ErrorMsg: t.ErrorMessage,
+		Dir: t.Dir, InfoHash: t.InfoHash,
+		Total: orZero(t.TotalLength), Completed: orZero(t.Completed), Uploaded: orZero(t.UploadLength),
+		DownSpeed: orZero(t.DownloadSpeed), UpSpeed: orZero(t.UploadSpeed)}
+	out.Conn, _ = strconv.Atoi(t.Connections)
+	out.Seeders, _ = strconv.Atoi(t.NumSeeders)
+	if t.BitTorrent != nil && t.BitTorrent.Info != nil {
+		out.Name = t.BitTorrent.Info.Name
+	}
+	if out.Name == "" {
+		for _, f := range t.Files {
+			if f.Path != "" {
+				out.Name = path.Base(strings.ReplaceAll(f.Path, "\\", "/"))
+				break
+			}
+		}
+	}
+	if out.Name == "" && len(t.Files) > 0 && len(t.Files[0].URIs) > 0 {
+		out.Name = t.Files[0].URIs[0].URI
+	}
+	if out.Name == "" {
+		out.Name = out.GID
+	}
+	return out
+}
+
+func (p *btPeer) ariaTasks(ctx context.Context, method string) ([]ariaTask, error) {
+	var raw []ariaRawTask
+	// tellWaiting/tellStopped need an offset and a count before the key list.
+	args := []any{ariaTaskKeys}
+	if method == "tellWaiting" || method == "tellStopped" {
+		args = []any{0, 200, ariaTaskKeys}
+	}
+	if e := p.rpc(ctx, method, &raw, args...); e != nil {
+		return nil, e
+	}
+	out := make([]ariaTask, len(raw))
+	for i := range raw {
+		out[i] = raw[i].task()
+	}
+	return out, nil
+}
+
+func orZero(value string) string {
+	if value == "" {
+		return "0"
+	}
+	return value
+}
+
+type ariaGlobalStat struct {
+	DownSpeed  int64
+	UpSpeed    int64
+	NumActive  int
+	NumWaiting int
+	NumStopped int
+	NumTotal   int
+}
+
+func (p *btPeer) ariaStat(ctx context.Context) (ariaGlobalStat, error) {
+	var raw struct {
+		DownloadSpeed   string `json:"downloadSpeed"`
+		UploadSpeed     string `json:"uploadSpeed"`
+		NumActive       string `json:"numActive"`
+		NumWaiting      string `json:"numWaiting"`
+		NumStopped      string `json:"numStopped"`
+		NumStoppedTotal string `json:"numStoppedTotal"`
+	}
+	if e := p.rpc(ctx, "getGlobalStat", &raw); e != nil {
+		return ariaGlobalStat{}, e
+	}
+	out := ariaGlobalStat{}
+	out.DownSpeed, _ = strconv.ParseInt(raw.DownloadSpeed, 10, 64)
+	out.UpSpeed, _ = strconv.ParseInt(raw.UploadSpeed, 10, 64)
+	out.NumActive, _ = strconv.Atoi(raw.NumActive)
+	out.NumWaiting, _ = strconv.Atoi(raw.NumWaiting)
+	out.NumStopped, _ = strconv.Atoi(raw.NumStopped)
+	out.NumTotal, _ = strconv.Atoi(raw.NumStoppedTotal)
+	return out, nil
+}
+
+func (p *btPeer) ariaVersion(ctx context.Context) (string, []string, error) {
+	var raw struct {
+		Version         string   `json:"version"`
+		EnabledFeatures []string `json:"enabledFeatures"`
+	}
+	if e := p.rpc(ctx, "getVersion", &raw); e != nil {
+		return "", nil, e
+	}
+	return raw.Version, raw.EnabledFeatures, nil
+}
+
+func (p *btPeer) ariaGlobalOptions(ctx context.Context) (map[string]string, error) {
+	out := map[string]string{}
+	if e := p.rpc(ctx, "getGlobalOption", &out); e != nil {
+		return nil, e
+	}
+	return out, nil
+}
+
+func (p *btPeer) ariaChangeGlobalOptions(ctx context.Context, options map[string]string) error {
+	var ignored any
+	return p.rpc(ctx, "changeGlobalOption", &ignored, options)
+}
+
+func (p *btPeer) ariaPurge(ctx context.Context) error {
+	var ignored any
+	return p.rpc(ctx, "purgeDownloadResult", &ignored)
+}
+
+// ariaAdd queues an HTTP(S) URI, a magnet link, or a base64 torrent.
+func (p *btPeer) ariaAdd(ctx context.Context, uri, torrent, dir string, options map[string]string) (string, error) {
+	opts := map[string]string{}
+	for k, v := range options {
+		opts[k] = v
+	}
+	if dir != "" {
+		opts["dir"] = dir
+	}
+	var gid string
+	var e error
+	switch {
+	case torrent != "":
+		e = p.rpc(ctx, "addTorrent", &gid, torrent, []string{}, opts)
+	case uri != "":
+		e = p.rpc(ctx, "addUri", &gid, []string{uri}, opts)
+	default:
+		return "", errors.New("请提供下载地址或种子文件")
+	}
+	if e != nil {
+		return "", e
+	}
+	if gid == "" {
+		return "", errAria
+	}
+	return gid, nil
+}
+
+// ariaControl maps the admin actions onto aria2 methods.
+func (p *btPeer) ariaControl(ctx context.Context, gid, action string) error {
+	method := map[string]string{"pause": "forcePause", "unpause": "unpause", "remove": "forceRemove"}[action]
+	if method == "" {
+		return errors.New("下载任务操作无效")
+	}
+	var result string
+	return p.rpc(ctx, method, &result, gid)
+}
