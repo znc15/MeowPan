@@ -13,7 +13,7 @@ import type {
   UploadProgress,
 } from './types';
 
-const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/+$/, '');
+const API_BASE = (import.meta.env?.VITE_API_BASE_URL ?? '').replace(/\/+$/, '');
 
 export function apiUrl(path: string): string {
   if (!API_BASE || /^https?:\/\//i.test(path)) return path;
@@ -219,6 +219,7 @@ async function parseApiResponse<T>(resp: Response, stream?: boolean): Promise<T>
 }
 
 interface InFlightGet {
+  key: string;
   promise: Promise<unknown>;
   controller: AbortController;
   waiters: number;
@@ -226,6 +227,13 @@ interface InFlightGet {
 
 const inFlightGets = new Map<string, InFlightGet>();
 let mutationGen = 0;
+
+function evictAndAbort(entry: InFlightGet): void {
+  if (inFlightGets.get(entry.key) === entry) {
+    inFlightGets.delete(entry.key);
+  }
+  entry.controller.abort();
+}
 
 function attachCallerSignal<T>(entry: InFlightGet, signal?: AbortSignal): Promise<T> {
   if (!signal) {
@@ -236,7 +244,7 @@ function attachCallerSignal<T>(entry: InFlightGet, signal?: AbortSignal): Promis
   return new Promise<T>((resolve, reject) => {
     if (signal.aborted) {
       entry.waiters--;
-      if (entry.waiters <= 0) entry.controller.abort();
+      if (entry.waiters <= 0) evictAndAbort(entry);
       reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
       return;
     }
@@ -245,7 +253,7 @@ function attachCallerSignal<T>(entry: InFlightGet, signal?: AbortSignal): Promis
       if (settled) return;
       settled = true;
       entry.waiters--;
-      if (entry.waiters <= 0) entry.controller.abort();
+      if (entry.waiters <= 0) evictAndAbort(entry);
       reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
     };
     signal.addEventListener('abort', onAbort, { once: true });
@@ -327,9 +335,12 @@ export async function requestRaw<T>(path: string, opts: RequestOptions = {}): Pr
     !isBootstrap;
 
   if (canDedup) {
+    if (opts.signal?.aborted) {
+      throw opts.signal.reason ?? new DOMException('Aborted', 'AbortError');
+    }
     const key = `${mutationGen}\0${path}`;
     let entry = inFlightGets.get(key);
-    if (!entry) {
+    if (!entry || entry.controller.signal.aborted) {
       const controller = new AbortController();
       const promise = executeFetchWithRetry<T>(
         path,
@@ -342,7 +353,8 @@ export async function requestRaw<T>(path: string, opts: RequestOptions = {}): Pr
       ).finally(() => {
         if (inFlightGets.get(key) === entry) inFlightGets.delete(key);
       });
-      entry = { promise, controller, waiters: 0 };
+      promise.catch(() => {});
+      entry = { key, promise, controller, waiters: 0 };
       inFlightGets.set(key, entry);
     }
     entry.waiters++;
