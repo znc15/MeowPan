@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -20,6 +21,7 @@ import (
 	"golang.org/x/crypto/argon2"
 	"modernc.org/sqlite"
 
+	"github.com/meowpan/server/internal/cache"
 	"github.com/meowpan/server/internal/config"
 	"github.com/meowpan/server/internal/domain"
 	"github.com/meowpan/server/migrations"
@@ -49,6 +51,93 @@ type DB struct {
 	SQL     *sql.DB
 	Dialect Dialect
 	writeMu sync.Mutex // serializes SQLite write transactions to prevent SQLITE_BUSY in race tests
+	cache   atomic.Pointer[cache.Cache]
+}
+
+// UseCache attaches an optional Two-Tier Cache for hot read paths and post-commit invalidation.
+func (d *DB) UseCache(c *cache.Cache) {
+	if d == nil {
+		return
+	}
+	d.cache.Store(c)
+}
+
+// Cache returns the attached Two-Tier Cache, or nil when running uncached.
+func (d *DB) Cache() *cache.Cache {
+	if d == nil {
+		return nil
+	}
+	return d.cache.Load()
+}
+
+// UserAuthVersionKey returns the cache key holding the per-user session invalidation generation.
+func UserAuthVersionKey(userID string) string {
+	return "uauth:" + userID
+}
+
+// AvatarCacheKey returns the cache key holding a user's processed avatar blob.
+func AvatarCacheKey(userID string) string {
+	return "avatar:" + userID
+}
+
+// InvalidateSettingsWithCache evicts site settings and OAuth provider caches.
+func InvalidateSettingsWithCache(ctx context.Context, c *cache.Cache) {
+	if c == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	c.Delete(ctx, settingsCacheKey)
+	c.Delete(ctx, publicProvidersCacheKey)
+	c.DeletePrefix(ctx, "providers:")
+}
+
+// InvalidateSettings evicts site settings and OAuth provider caches on d.
+func (d *DB) InvalidateSettings(ctx context.Context) {
+	if d == nil {
+		return
+	}
+	InvalidateSettingsWithCache(ctx, d.Cache())
+}
+
+// InvalidateUserAuthWithCache bumps the per-user auth generation across L1, L2 Redis, and peer instances.
+func InvalidateUserAuthWithCache(ctx context.Context, c *cache.Cache, userID string) {
+	if c == nil || userID == "" {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ver := fmt.Sprintf("%d-%s", time.Now().UTC().UnixNano(), uuid.NewString()[:8])
+	c.SetAndPublish(ctx, UserAuthVersionKey(userID), []byte(ver), 24*time.Hour, 7*24*time.Hour)
+}
+
+// InvalidateUserAuth bumps the per-user auth generation on d's cache.
+func (d *DB) InvalidateUserAuth(ctx context.Context, userID string) {
+	if d == nil {
+		return
+	}
+	InvalidateUserAuthWithCache(ctx, d.Cache(), userID)
+}
+
+// InvalidateAvatarWithCache evicts a user's cached avatar blob.
+func InvalidateAvatarWithCache(ctx context.Context, c *cache.Cache, userID string) {
+	if c == nil || userID == "" {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	c.Delete(ctx, AvatarCacheKey(userID))
+}
+
+// InvalidateAvatar evicts a user's cached avatar blob on d's cache.
+func (d *DB) InvalidateAvatar(ctx context.Context, userID string) {
+	if d == nil {
+		return
+	}
+	InvalidateAvatarWithCache(ctx, d.Cache(), userID)
 }
 
 // Open connects to PostgreSQL (postgres:// or postgresql://) or pure-Go SQLite.
@@ -160,10 +249,26 @@ func (d *DB) QueryRow(ctx context.Context, query string, args ...any) *sql.Row {
 	return d.SQL.QueryRowContext(ctx, d.Rebind(query), args...)
 }
 
-// Tx wraps *sql.Tx with Rebind support.
+// Tx wraps *sql.Tx with Rebind support and post-commit cache invalidation hooks.
 type Tx struct {
 	*sql.Tx
-	dialect Dialect
+	dialect       Dialect
+	dirtySettings bool
+	dirtyUserAuth []string
+}
+
+// MarkSettingsDirty schedules site settings and provider cache invalidation once this transaction commits.
+func (t *Tx) MarkSettingsDirty() {
+	if t != nil {
+		t.dirtySettings = true
+	}
+}
+
+// MarkUserAuthDirty schedules per-user auth version invalidation once this transaction commits.
+func (t *Tx) MarkUserAuthDirty(userID string) {
+	if t != nil && userID != "" {
+		t.dirtyUserAuth = append(t.dirtyUserAuth, userID)
+	}
 }
 
 func (t *Tx) ForUpdate(query string) string {
@@ -208,7 +313,23 @@ func (d *DB) WithTx(ctx context.Context, fn func(tx *Tx) error) error {
 		_ = rawTx.Rollback()
 		return err
 	}
-	return rawTx.Commit()
+	if err := rawTx.Commit(); err != nil {
+		return err
+	}
+	if tx.dirtySettings {
+		d.InvalidateSettings(ctx)
+	}
+	if len(tx.dirtyUserAuth) > 0 {
+		seen := make(map[string]struct{}, len(tx.dirtyUserAuth))
+		for _, uid := range tx.dirtyUserAuth {
+			if _, dup := seen[uid]; dup {
+				continue
+			}
+			seen[uid] = struct{}{}
+			d.InvalidateUserAuth(ctx, uid)
+		}
+	}
+	return nil
 }
 
 // Migrate applies the embedded schema for the active dialect.
@@ -248,6 +369,7 @@ func (d *DB) Migrate(ctx context.Context) error {
 				return fmt.Errorf("apply migration %s: %w", path, err)
 			}
 		}
+		tx.MarkSettingsDirty()
 		return nil
 	})
 }
@@ -479,6 +601,7 @@ func (d *DB) SeedDefaults(ctx context.Context, cfg *config.Config) error {
 			}
 		}
 
+		tx.MarkSettingsDirty()
 		return nil
 	})
 }

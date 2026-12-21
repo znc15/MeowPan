@@ -5,8 +5,16 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/meowpan/server/internal/config"
+)
+
+const (
+	settingsCacheKey        = "settings:v1"
+	publicProvidersCacheKey = "providers:v1"
+	settingsL1TTL           = 10 * time.Second
+	settingsL2TTL           = 60 * time.Second
 )
 
 type Reader interface {
@@ -51,6 +59,28 @@ type SiteSettings struct {
 }
 
 func Settings(ctx context.Context, q Reader, cfg *config.Config) (SiteSettings, error) {
+	if database, ok := q.(*DB); ok && database != nil {
+		if c := database.Cache(); c != nil {
+			raw, err := c.GetOrLoad(ctx, settingsCacheKey, settingsL1TTL, settingsL2TTL, func(loadCtx context.Context) ([]byte, error) {
+				st, err := loadSettings(loadCtx, database, cfg)
+				if err != nil {
+					return nil, err
+				}
+				return json.Marshal(st)
+			})
+			if err != nil {
+				return SiteSettings{}, err
+			}
+			var st SiteSettings
+			if err := json.Unmarshal(raw, &st); err == nil {
+				return st, nil
+			}
+		}
+	}
+	return loadSettings(ctx, q, cfg)
+}
+
+func loadSettings(ctx context.Context, q Reader, cfg *config.Config) (SiteSettings, error) {
 	st := SiteSettings{OfflineMaxSize: 5 << 30, BillingEnabled: true, DownloadEnabled: true, OfflineEnabled: true, SiteName: "MeowPan", DefaultGroupID: "grp-user", PublicShareEnabled: true, MaxUploadBytes: 5 << 30, DefaultChunkBytes: 8 << 20, TrashRetentionDays: 30, DefaultParallelParts: 10}
 	if cfg != nil {
 		st.RegistrationEnabled = cfg.Features.RegistrationEnabled
@@ -115,6 +145,9 @@ func PutSetting(ctx context.Context, tx *Tx, key string, value any, actor, now s
 	_, err = tx.Exec(ctx, `INSERT INTO system_settings(key,value_json,updated_at,updated_by) VALUES(?,?,?,?)
  ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at,updated_by=excluded.updated_by,
  revision=system_settings.revision+CASE WHEN system_settings.value_json<>excluded.value_json THEN 1 ELSE 0 END`, key, string(raw), now, actor)
+	if err == nil {
+		tx.MarkSettingsDirty()
+	}
 	return err
 }
 
@@ -261,6 +294,28 @@ func Providers(ctx context.Context, q Reader, cfg *config.Config, admin bool, us
 }
 
 func PublicProviders(ctx context.Context, q Reader, cfg *config.Config, userID string) ([]map[string]any, error) {
+	if database, ok := q.(*DB); ok && database != nil {
+		if c := database.Cache(); c != nil {
+			raw, err := c.GetOrLoad(ctx, publicProvidersCacheKey, settingsL1TTL, settingsL2TTL, func(loadCtx context.Context) ([]byte, error) {
+				out, err := loadPublicProviders(loadCtx, database, cfg, "")
+				if err != nil {
+					return nil, err
+				}
+				return json.Marshal(out)
+			})
+			if err != nil {
+				return nil, err
+			}
+			var out []map[string]any
+			if err := json.Unmarshal(raw, &out); err == nil {
+				return out, nil
+			}
+		}
+	}
+	return loadPublicProviders(ctx, q, cfg, userID)
+}
+
+func loadPublicProviders(ctx context.Context, q Reader, cfg *config.Config, userID string) ([]map[string]any, error) {
 	providers, err := Providers(ctx, q, cfg, false, userID)
 	if err != nil {
 		return nil, err

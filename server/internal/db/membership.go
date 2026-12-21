@@ -69,7 +69,11 @@ func Recompute(ctx context.Context, tx *Tx, uid string) error {
 	if _, e = tx.Exec(ctx, "UPDATE billing_grants SET settled=1 WHERE user_id=? AND expires_at<=?", uid, now); e != nil {
 		return e
 	}
-	return Changed(tx.Exec(ctx, "UPDATE users SET group_id=?,quota_limit_bytes=?,updated_at=? WHERE id=?", group, limit+extra, now, uid))
+	if err := Changed(tx.Exec(ctx, "UPDATE users SET group_id=?,quota_limit_bytes=?,updated_at=? WHERE id=?", group, limit+extra, now, uid)); err != nil {
+		return err
+	}
+	tx.MarkUserAuthDirty(uid)
+	return nil
 }
 
 func (d *DB) ExpireBenefits(ctx context.Context, uid string) error {

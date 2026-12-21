@@ -7,13 +7,35 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/andybalholm/brotli"
+	"github.com/klauspost/compress/zstd"
 )
 
-// gzipWriterPool reuses compressors across requests; a gzip.Writer allocates a
-// large window state and requests here are short.
-var gzipWriterPool = sync.Pool{New: func() any {
-	return gzip.NewWriter(io.Discard)
-}}
+type compressWriter interface {
+	Write([]byte) (int, error)
+	Flush() error
+	Close() error
+	Reset(io.Writer)
+}
+
+// Pooled compressors for dynamic responses. Zstd uses concurrency=1 to avoid
+// spawning background goroutines per pooled encoder.
+var (
+	gzipWriterPool = sync.Pool{New: func() any {
+		return gzip.NewWriter(io.Discard)
+	}}
+	brotliWriterPool = sync.Pool{New: func() any {
+		return brotli.NewWriterLevel(io.Discard, 4)
+	}}
+	zstdWriterPool = sync.Pool{New: func() any {
+		enc, _ := zstd.NewWriter(io.Discard,
+			zstd.WithEncoderLevel(zstd.SpeedDefault),
+			zstd.WithEncoderConcurrency(1),
+		)
+		return enc
+	}}
+)
 
 // streamPathPrefixes are route prefixes whose bodies are downloads, WebDAV,
 // or binary media that must bypass response compression.
@@ -51,26 +73,79 @@ var compressibleTypes = map[string]struct{}{
 	"application/xml":           {},
 }
 
-// acceptsGzip reports whether the client offered gzip with a non-zero weight.
-func acceptsGzip(header string) bool {
+// NegotiateEncoding selects the best supported content-coding ("zstd", "br", or
+// "gzip") from an RFC 9110 Accept-Encoding header value using q-values and the
+// tie-break preference zstd > br > gzip. Returns "" when none is acceptable.
+func NegotiateEncoding(header string) string {
+	return negotiateFrom(header, []string{"zstd", "br", "gzip"})
+}
+
+func negotiateFrom(header string, preferred []string) string {
+	if strings.TrimSpace(header) == "" {
+		return ""
+	}
+	explicit := make(map[string]float64, 4)
+	hasWildcard := false
+	wildcardQ := 0.0
+
 	for _, part := range strings.Split(header, ",") {
 		fields := strings.Split(part, ";")
-		if !strings.EqualFold(strings.TrimSpace(fields[0]), "gzip") {
+		coding := strings.ToLower(strings.TrimSpace(fields[0]))
+		if coding == "" {
 			continue
 		}
+		if coding == "x-gzip" {
+			coding = "gzip"
+		}
+		q := 1.0
+		valid := true
 		for _, param := range fields[1:] {
 			key, value, hasEq := strings.Cut(strings.TrimSpace(param), "=")
 			if !hasEq || !strings.EqualFold(strings.TrimSpace(key), "q") {
 				continue
 			}
-			q, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
-			if err != nil || q <= 0 {
-				return false
+			parsed, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+			if err != nil || parsed < 0 || parsed > 1 {
+				valid = false
+				break
 			}
+			q = parsed
 		}
-		return true
+		if !valid {
+			continue
+		}
+		if coding == "*" {
+			if !hasWildcard || q > wildcardQ {
+				hasWildcard = true
+				wildcardQ = q
+			}
+			continue
+		}
+		if prev, exists := explicit[coding]; !exists || q > prev {
+			explicit[coding] = q
+		}
 	}
-	return false
+
+	bestCodec := ""
+	bestQ := 0.0
+	for _, codec := range preferred {
+		q := 0.0
+		if v, ok := explicit[codec]; ok {
+			q = v
+		} else if hasWildcard {
+			q = wildcardQ
+		}
+		if q > bestQ {
+			bestQ = q
+			bestCodec = codec
+		}
+	}
+	return bestCodec
+}
+
+// acceptsGzip reports whether the client offered gzip with a non-zero weight.
+func acceptsGzip(header string) bool {
+	return negotiateFrom(header, []string{"gzip"}) == "gzip"
 }
 
 func isStreamPath(path string) bool {
@@ -93,22 +168,57 @@ func compressible(contentType string) bool {
 	return ok
 }
 
-// gzipResponseWriter defers every header decision until the handler writes its
-// first byte, so it can decide from the final status and Content-Type.
-type gzipResponseWriter struct {
+func getCompressor(encoding string, dst io.Writer) compressWriter {
+	switch encoding {
+	case "zstd":
+		w := zstdWriterPool.Get().(*zstd.Encoder)
+		w.Reset(dst)
+		return w
+	case "br":
+		w := brotliWriterPool.Get().(*brotli.Writer)
+		w.Reset(dst)
+		return w
+	case "gzip":
+		w := gzipWriterPool.Get().(*gzip.Writer)
+		w.Reset(dst)
+		return w
+	default:
+		return nil
+	}
+}
+
+func putCompressor(encoding string, w compressWriter) {
+	if w == nil {
+		return
+	}
+	w.Reset(io.Discard)
+	switch encoding {
+	case "zstd":
+		zstdWriterPool.Put(w)
+	case "br":
+		brotliWriterPool.Put(w)
+	case "gzip":
+		gzipWriterPool.Put(w)
+	}
+}
+
+// compressResponseWriter defers header finalization until status/Content-Type
+// are known, negotiating zstd, br, or gzip transparently.
+type compressResponseWriter struct {
 	http.ResponseWriter
+	encoding   string
 	status     int
 	wroteHead  bool
-	gz         *gzip.Writer
+	cw         compressWriter
 	compressed bool
 	skip       bool
 }
 
-func (w *gzipResponseWriter) Header() http.Header {
+func (w *compressResponseWriter) Header() http.Header {
 	return w.ResponseWriter.Header()
 }
 
-func (w *gzipResponseWriter) WriteHeader(code int) {
+func (w *compressResponseWriter) WriteHeader(code int) {
 	if w.wroteHead {
 		return
 	}
@@ -119,7 +229,7 @@ func (w *gzipResponseWriter) WriteHeader(code int) {
 	}
 }
 
-func (w *gzipResponseWriter) shouldCompress() bool {
+func (w *compressResponseWriter) shouldCompress() bool {
 	if w.skip || w.compressed {
 		return w.compressed
 	}
@@ -138,33 +248,37 @@ func (w *gzipResponseWriter) shouldCompress() bool {
 		w.skip = true
 		return false
 	}
+	cw := getCompressor(w.encoding, w.ResponseWriter)
+	if cw == nil {
+		w.skip = true
+		return false
+	}
 	h.Del("Content-Length")
 	h.Del("Accept-Ranges")
-	h.Set("Content-Encoding", "gzip")
+	h.Set("Content-Encoding", w.encoding)
 	appendVary(h, "Accept-Encoding")
 	w.compressed = true
-	w.gz = gzipWriterPool.Get().(*gzip.Writer)
-	w.gz.Reset(w.ResponseWriter)
+	w.cw = cw
 	w.ResponseWriter.WriteHeader(w.status)
 	return true
 }
 
-func (w *gzipResponseWriter) Write(p []byte) (int, error) {
+func (w *compressResponseWriter) Write(p []byte) (int, error) {
 	if !w.wroteHead {
 		w.WriteHeader(http.StatusOK)
 	} else {
 		w.shouldCompress()
 	}
 	if w.compressed {
-		return w.gz.Write(p)
+		return w.cw.Write(p)
 	}
 	return w.ResponseWriter.Write(p)
 }
 
 // Flush forwards partial output so SSE and long-poll handlers still stream.
-func (w *gzipResponseWriter) Flush() {
-	if w.compressed {
-		_ = w.gz.Flush()
+func (w *compressResponseWriter) Flush() {
+	if w.compressed && w.cw != nil {
+		_ = w.cw.Flush()
 	}
 	if f, ok := w.ResponseWriter.(http.Flusher); ok {
 		f.Flush()
@@ -172,19 +286,18 @@ func (w *gzipResponseWriter) Flush() {
 }
 
 // Unwrap exposes the underlying writer to http.ResponseController.
-func (w *gzipResponseWriter) Unwrap() http.ResponseWriter {
+func (w *compressResponseWriter) Unwrap() http.ResponseWriter {
 	return w.ResponseWriter
 }
 
-// close finishes the compressed stream and returns the writer to the pool.
-func (w *gzipResponseWriter) close() {
-	if !w.compressed {
+// close finishes the compressed stream and returns the writer to its pool.
+func (w *compressResponseWriter) close() {
+	if !w.compressed || w.cw == nil {
 		return
 	}
-	_ = w.gz.Close()
-	w.gz.Reset(io.Discard)
-	gzipWriterPool.Put(w.gz)
-	w.gz = nil
+	_ = w.cw.Close()
+	putCompressor(w.encoding, w.cw)
+	w.cw = nil
 }
 
 func appendVary(h http.Header, value string) {
@@ -198,17 +311,40 @@ func appendVary(h http.Header, value string) {
 	h.Add("Vary", value)
 }
 
-// Gzip compresses eligible text responses. Streamed, ranged, and already
-// encoded responses pass through untouched.
-func Gzip(next http.Handler) http.Handler {
+func wrapEncoding(next http.Handler, selectEncoding func(string) string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodHead || r.Header.Get("Range") != "" ||
-			isStreamPath(r.URL.Path) || !acceptsGzip(strings.Join(r.Header.Values("Accept-Encoding"), ",")) {
+		if r.Method == http.MethodHead || r.Header.Get("Range") != "" || isStreamPath(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}
-		gw := &gzipResponseWriter{ResponseWriter: w, status: http.StatusOK}
-		defer gw.close()
-		next.ServeHTTP(gw, r)
+		enc := selectEncoding(strings.Join(r.Header.Values("Accept-Encoding"), ","))
+		if enc == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		cw := &compressResponseWriter{
+			ResponseWriter: w,
+			encoding:       enc,
+			status:         http.StatusOK,
+		}
+		defer cw.close()
+		next.ServeHTTP(cw, r)
+	})
+}
+
+// Compress negotiates zstd > br > gzip compression for eligible text responses.
+// Streamed, ranged, and already encoded responses pass through untouched.
+func Compress(next http.Handler) http.Handler {
+	return wrapEncoding(next, NegotiateEncoding)
+}
+
+// Gzip compresses eligible text responses using gzip. Streamed, ranged, and
+// already encoded responses pass through untouched.
+func Gzip(next http.Handler) http.Handler {
+	return wrapEncoding(next, func(header string) string {
+		if acceptsGzip(header) {
+			return "gzip"
+		}
+		return ""
 	})
 }

@@ -11,6 +11,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/andybalholm/brotli"
+	"github.com/klauspost/compress/zstd"
 )
 
 func gunzipBody(t *testing.T, data []byte) string {
@@ -196,6 +199,173 @@ func TestGzipMiddlewareFlushUnwrapVaryAndConcurrency(t *testing.T) {
 			want := fmt.Sprintf(`{"id":"%d","pad":"%s"}`, idx, strings.Repeat("x", 256))
 			if got := gunzipBody(t, rec.Body.Bytes()); got != want {
 				t.Errorf("req %d: body mismatch", idx)
+			}
+		})
+	}
+	wg.Wait()
+}
+
+func decodeBody(t *testing.T, encoding string, data []byte) string {
+	t.Helper()
+	switch encoding {
+	case "gzip":
+		return gunzipBody(t, data)
+	case "br":
+		raw, err := io.ReadAll(brotli.NewReader(bytes.NewReader(data)))
+		if err != nil {
+			t.Fatalf("brotli read: %v", err)
+		}
+		return string(raw)
+	case "zstd":
+		dec, err := zstd.NewReader(bytes.NewReader(data))
+		if err != nil {
+			t.Fatalf("zstd.NewReader: %v", err)
+		}
+		defer dec.Close()
+		raw, err := io.ReadAll(dec)
+		if err != nil {
+			t.Fatalf("zstd read: %v", err)
+		}
+		return string(raw)
+	default:
+		return string(data)
+	}
+}
+
+func TestNegotiateEncodingQValuesAndTieBreak(t *testing.T) {
+	cases := []struct {
+		header string
+		want   string
+	}{
+		{"", ""},
+		{"identity", ""},
+		{"*;q=0", ""},
+		{"gzip, deflate, br, zstd", "zstd"},
+		{"gzip, deflate, br", "br"},
+		{"gzip, deflate", "gzip"},
+		{"x-gzip", "gzip"},
+		{"zstd;q=0.5, br;q=0.8, gzip;q=0.9", "gzip"},
+		{"zstd;q=0.8, br;q=0.8, gzip;q=0.5", "zstd"},
+		{"zstd;q=0, br;q=0.6, gzip;q=0.6", "br"},
+		{"zstd;q=0, br;q=0, *;q=0.5", "gzip"},
+		{"br;q=0, *;q=0.5", "zstd"},
+		{"zstd;q=invalid, br;q=0.7", "br"},
+		{"zstd;q=1.5, gzip;q=0.4", "gzip"},
+	}
+	for _, tc := range cases {
+		if got := NegotiateEncoding(tc.header); got != tc.want {
+			t.Errorf("NegotiateEncoding(%q) = %q, want %q", tc.header, got, tc.want)
+		}
+	}
+}
+
+func TestCompressMultiCodecRoundTripAndSkipRules(t *testing.T) {
+	payload := strings.Repeat(`{"meow":"pan","items":[1,2,3,4,5],"status":"ok"}`, 48)
+	baseHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, payload)
+	})
+	h := Compress(baseHandler)
+
+	for _, tc := range []struct {
+		ae   string
+		want string
+	}{
+		{"gzip, br, zstd", "zstd"},
+		{"gzip, br", "br"},
+		{"gzip", "gzip"},
+		{"zstd;q=0.3, br;q=0.9, gzip;q=0.5", "br"},
+		{"zstd;q=0, br;q=0, gzip;q=0", ""},
+	} {
+		t.Run("ae="+tc.ae, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/files", nil)
+			req.Header.Set("Accept-Encoding", tc.ae)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+
+			if got := rec.Header().Get("Content-Encoding"); got != tc.want {
+				t.Fatalf("Content-Encoding = %q, want %q", got, tc.want)
+			}
+			if tc.want != "" {
+				vary := headerTokenSet(strings.Join(rec.Header().Values("Vary"), ","))
+				if !vary["Accept-Encoding"] {
+					t.Fatalf("Vary missing Accept-Encoding: %v", rec.Header().Values("Vary"))
+				}
+				if rec.Header().Get("Content-Length") != "" {
+					t.Fatalf("Content-Length should be stripped")
+				}
+			}
+			if got := decodeBody(t, tc.want, rec.Body.Bytes()); got != payload {
+				t.Fatalf("decoded body mismatch for %q", tc.want)
+			}
+		})
+	}
+
+	// Verify Range, streaming path, 204, and 304 bypasses under Compress.
+	for _, tc := range []struct {
+		name   string
+		path   string
+		rng    string
+		status int
+	}{
+		{"range", "/api/v1/files", "bytes=0-10", http.StatusOK},
+		{"stream", "/api/v1/jobs/stream", "", http.StatusOK},
+		{"download", "/api/v1/files/n1/download", "", http.StatusOK},
+		{"204", "/api/v1/files", "", http.StatusNoContent},
+		{"304", "/api/v1/files", "", http.StatusNotModified},
+	} {
+		t.Run("bypass_"+tc.name, func(t *testing.T) {
+			bh := Compress(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				if tc.status == http.StatusOK {
+					_, _ = io.WriteString(w, payload)
+				}
+			}))
+			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			req.Header.Set("Accept-Encoding", "zstd, br, gzip")
+			if tc.rng != "" {
+				req.Header.Set("Range", tc.rng)
+			}
+			rec := httptest.NewRecorder()
+			bh.ServeHTTP(rec, req)
+			if got := rec.Header().Get("Content-Encoding"); got != "" {
+				t.Fatalf("expected bypass, got Content-Encoding=%q", got)
+			}
+		})
+	}
+}
+
+func TestCompressConcurrentMultiCodecFlushAndUnwrap(t *testing.T) {
+	handler := Middleware(nil, nil, []string{"https://pan.example.test"}, "")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = fmt.Fprintf(w, `{"codec":%q,"i":%q,"pad":%q}`, r.URL.Query().Get("c"), r.URL.Query().Get("i"), strings.Repeat("meow", 64))
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			t.Errorf("Flush failed: %v", err)
+		}
+	}))
+
+	codecs := []string{"zstd", "br", "gzip"}
+	var wg sync.WaitGroup
+	for i := range 30 {
+		idx := i
+		codec := codecs[idx%len(codecs)]
+		wg.Go(func() {
+			req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/v1/files?c=%s&i=%d", codec, idx), nil)
+			req.Header.Set("Accept-Encoding", codec)
+			req.Header.Set("Origin", "https://pan.example.test")
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK || rec.Header().Get("Content-Encoding") != codec {
+				t.Errorf("req %d (%s): status=%d enc=%q", idx, codec, rec.Code, rec.Header().Get("Content-Encoding"))
+				return
+			}
+			want := fmt.Sprintf(`{"codec":%q,"i":"%d","pad":%q}`, codec, idx, strings.Repeat("meow", 64))
+			if got := decodeBody(t, codec, rec.Body.Bytes()); got != want {
+				t.Errorf("req %d (%s): decoded mismatch", idx, codec)
 			}
 		})
 	}

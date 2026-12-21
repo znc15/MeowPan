@@ -77,6 +77,9 @@ type Config struct {
 	WindowsSyncPath       string
 	FFmpegPath            string
 	DatabaseURL           string // postgres://... or sqlite path (default ./data/meowpan.db)
+	RedisURL              string // optional redis://, rediss://, or unix:// URL (never logged)
+	RedisPrefix           string // Redis key namespace prefix (default "mp:")
+	CacheL1MaxBytes       int64  // in-process L1 cache byte budget (default 64 MiB)
 	CookieSecure          bool
 	CookieSameSite        string // lax | none (for cross-origin standalone frontend over HTTPS)
 	SessionSecret         []byte
@@ -215,6 +218,12 @@ func Load() *Config {
 	driveUpload := strings.TrimRight(envStr("MEOWPAN_GOOGLE_DRIVE_UPLOAD_URL", defaultDriveUpload), "/")
 	oneDriveTenant := envStr("MEOWPAN_ONEDRIVE_TENANT_ID", "common")
 
+	const defaultCacheL1MaxBytes int64 = 64 << 20
+	cacheL1Bytes := envInt64("MEOWPAN_CACHE_L1_BYTES", defaultCacheL1MaxBytes)
+	if cacheL1Bytes < 0 {
+		cacheL1Bytes = defaultCacheL1MaxBytes
+	}
+
 	return &Config{
 		Env:             envMode,
 		Addr:            envStr("MEOWPAN_ADDR", "127.0.0.1:8080"),
@@ -228,6 +237,9 @@ func Load() *Config {
 		WindowsSyncPath: strings.TrimSpace(os.Getenv("MEOWPAN_WINDOWS_SYNC_PATH")),
 		FFmpegPath:      envStr("MEOWPAN_FFMPEG_PATH", "ffmpeg"),
 		DatabaseURL:     dbURL,
+		RedisURL:        strings.TrimSpace(os.Getenv("MEOWPAN_REDIS_URL")),
+		RedisPrefix:     envStr("MEOWPAN_REDIS_PREFIX", "mp:"),
+		CacheL1MaxBytes: cacheL1Bytes,
 		CookieSecure:    envBool("MEOWPAN_COOKIE_SECURE", strings.HasPrefix(baseURL, "https://")),
 		CookieSameSite:  strings.ToLower(envStr("MEOWPAN_COOKIE_SAMESITE", "lax")),
 		SessionSecret:   sessionSecret,
@@ -406,6 +418,18 @@ func envInt(key string, def int) int {
 		return def
 	}
 	n, err := strconv.Atoi(v)
+	if err != nil {
+		return def
+	}
+	return n
+}
+
+func envInt64(key string, def int64) int64 {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return def
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
 	if err != nil {
 		return def
 	}

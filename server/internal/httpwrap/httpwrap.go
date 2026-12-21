@@ -25,6 +25,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/meowpan/server/internal/cache"
 	"github.com/meowpan/server/internal/db"
 	"github.com/meowpan/server/internal/domain"
 )
@@ -44,6 +45,15 @@ type Metrics struct {
 	latenciesMs  []int64
 	maxSamples   int
 	statusCounts map[int]int64
+	cache        atomic.Pointer[cache.Cache]
+}
+
+// UseCache attaches the two-tier cache so /metrics exports cache hit/miss/error counters.
+func (m *Metrics) UseCache(c *cache.Cache) {
+	if m == nil {
+		return
+	}
+	m.cache.Store(c)
 }
 
 func NewMetrics() *Metrics {
@@ -96,6 +106,13 @@ func (m *Metrics) RenderPrometheus(w http.ResponseWriter, _ *http.Request) {
 	_, _ = fmt.Fprintf(w, "# HELP meowpan_http_errors_5xx_total Total HTTP 5xx responses.\n# TYPE meowpan_http_errors_5xx_total counter\nmeowpan_http_errors_5xx_total %d\n", err5xx)
 	_, _ = fmt.Fprintf(w, "# HELP meowpan_http_request_latency_p95_ms HTTP P95 request latency in milliseconds.\n# TYPE meowpan_http_request_latency_p95_ms gauge\nmeowpan_http_request_latency_p95_ms %.2f\n", p95)
 	_, _ = fmt.Fprintf(w, "# HELP meowpan_http_error_rate HTTP 5xx error ratio.\n# TYPE meowpan_http_error_rate gauge\nmeowpan_http_error_rate %.6f\n", errRate)
+	var st cache.Stats
+	if c := m.cache.Load(); c != nil {
+		st = c.Stats()
+	}
+	_, _ = fmt.Fprintf(w, "# HELP meowpan_cache_hits_total Total cache hits by tier.\n# TYPE meowpan_cache_hits_total counter\nmeowpan_cache_hits_total{tier=\"l1\"} %d\nmeowpan_cache_hits_total{tier=\"l2\"} %d\n", st.L1Hits, st.L2Hits)
+	_, _ = fmt.Fprintf(w, "# HELP meowpan_cache_misses_total Total cache misses.\n# TYPE meowpan_cache_misses_total counter\nmeowpan_cache_misses_total %d\n", st.Misses)
+	_, _ = fmt.Fprintf(w, "# HELP meowpan_cache_redis_errors_total Total Redis cache errors.\n# TYPE meowpan_cache_redis_errors_total counter\nmeowpan_cache_redis_errors_total %d\n", st.RedisErrors)
 }
 
 // Logger returns a structured JSON logger writing to stdout.
@@ -149,7 +166,7 @@ func Middleware(logger *slog.Logger, metrics *Metrics, allowedOrigins []string, 
 	return func(next http.Handler) http.Handler {
 		// Compression wraps the handler once; the per-request writer decides
 		// from the actual status and Content-Type whether to compress.
-		compressed := Gzip(next)
+		compressed := Compress(next)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
 			reqID := strings.TrimSpace(r.Header.Get("X-Request-Id"))
