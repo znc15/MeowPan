@@ -118,6 +118,14 @@ func NewManagedAria2(database *db.DB, cfg *config.Config) *ManagedAria2 {
 	return &ManagedAria2{db: database, cfg: cfg}
 }
 
+var aria2FallbackPaths = []string{
+	"/usr/bin/aria2c",
+	"/usr/local/bin/aria2c",
+	"/bin/aria2c",
+	"/snap/bin/aria2c",
+	"/opt/homebrew/bin/aria2c",
+}
+
 // locateBinary resolves aria2c from an explicit path, PATH, or common Unix
 // install locations because systemd units often run with a minimal PATH.
 func locateAria2Binary(explicit string) (string, error) {
@@ -133,13 +141,7 @@ func locateAria2Binary(explicit string) (string, error) {
 	if path, err := exec.LookPath("aria2c"); err == nil {
 		return path, nil
 	}
-	for _, candidate := range []string{
-		"/usr/bin/aria2c",
-		"/usr/local/bin/aria2c",
-		"/bin/aria2c",
-		"/snap/bin/aria2c",
-		"/opt/homebrew/bin/aria2c",
-	} {
+	for _, candidate := range aria2FallbackPaths {
 		if st, err := os.Stat(candidate); err == nil && !st.IsDir() && st.Mode()&0o111 != 0 {
 			return candidate, nil
 		}

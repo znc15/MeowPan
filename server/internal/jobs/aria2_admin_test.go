@@ -335,11 +335,19 @@ func TestAria2AdminManagedUnavailable(t *testing.T) {
 	e := newOfflineEnv(t)
 	// The managed path must fail closed when aria2c is absent instead of
 	// reporting a running process.
+	orig := aria2FallbackPaths
+	aria2FallbackPaths = nil
+	t.Cleanup(func() { aria2FallbackPaths = orig })
 	t.Setenv("PATH", t.TempDir())
 	var out ManagedAria2Status
 	rec := e.doReq("POST", "/api/v1/admin/aria2/managed/start", []byte(`{"rpc_port":6800}`), "usr-admin", domain.RoleAdmin)
 	if rec.Code != 400 || !strings.Contains(rec.Body.String(), "aria2c") {
 		t.Fatalf("managed start: %d %s", rec.Code, rec.Body.String())
+	}
+	missingBin := filepath.Join(t.TempDir(), "missing-aria2c")
+	recExplicit := e.doReq("POST", "/api/v1/admin/aria2/managed/start", mustJSON(t, map[string]any{"rpc_port": 6800, "binary_path": missingBin}), "usr-admin", domain.RoleAdmin)
+	if recExplicit.Code != 400 || !strings.Contains(recExplicit.Body.String(), "aria2c") {
+		t.Fatalf("managed start explicit missing binary: %d %s", recExplicit.Code, recExplicit.Body.String())
 	}
 	e.call("POST", "admin/aria2/managed/stop", nil, 200, &out)
 	if out.Running {
