@@ -13,6 +13,7 @@ import {
   ProfileTools,
   usePagedList,
 } from './ProfileShared';
+import { isNonChineseLocale } from '../lib/appearance';
 
 function deviceInfo(raw: string, en: boolean) {
   const ua = raw.trim();
@@ -43,7 +44,7 @@ function deviceInfo(raw: string, en: boolean) {
 export function Security() {
   const { state, openModal, refreshUser } = useApp();
   const { locale } = state;
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const zh = {
     passwordTitle: '修改密码',
     currentPassword: '当前密码',
@@ -443,7 +444,7 @@ export function Security() {
 
 function TwoFA({ enabled }: { enabled: boolean }) {
   const { state, refreshUser, closeModal } = useApp();
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   const zh = {
     enableTitle: '开启两步验证',
     disableTitle: '关闭两步验证',

@@ -7,6 +7,7 @@ import { useApp } from '../../lib/store';
 import type { FileItem } from '../../lib/types';
 import Spinner from '../ui/Spinner';
 import { editable } from './FileExtras';
+import { isNonChineseLocale } from '../../lib/appearance';
 
 const editLimit = 2 * 1024 * 1024;
 
@@ -20,7 +21,7 @@ type Props = {
 
 export function PreviewDocument({ file, url, onEdit, onError, onUnsupported }: Props) {
   const { state } = useApp();
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   const pdf = file.type === 'pdf';
   const readOnly = !pdf && (file.size > editLimit || !editable(file));
   const [content, setContent] = useState<string>();
@@ -112,7 +113,7 @@ export function PreviewDocument({ file, url, onEdit, onError, onUnsupported }: P
 }
 
 function TextActions({ file, edit }: { file: FileItem; edit: () => void }) {
-  const en = useApp().state.locale === 'en-US';
+  const en = isNonChineseLocale(useApp().state.locale);
   const { data, error, reload } = useResource(useCallback(() => api.files.get(file.id), [file.id]));
   const count = data?.versions.length;
   const locked = file.locked || data?.node.locked;
@@ -144,7 +145,7 @@ type EditorProps = {
 
 export function PreviewEditor({ file, text, onDone }: EditorProps) {
   const { state, set, refreshFiles, refreshUser, toast } = useApp();
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   const editor = useRef<HTMLTextAreaElement>(null);
   const [draft, change] = useState(text);
   const [saving, setSaving] = useState(false);

@@ -6,6 +6,7 @@ import Pagination from '../components/ui/Pagination';
 import { query, requestData, type AdminPage } from '../lib/api';
 import { formatError } from '../lib/i18n/errors';
 import { useApp } from '../lib/store';
+import { isNonChineseLocale } from '../lib/appearance';
 
 export interface Target {
   id: string;
@@ -31,7 +32,7 @@ export default function ShareTargetPicker({
   cancel: () => void;
 }) {
   const { locale } = useApp().state;
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const [trail, setTrail] = useState<Position[]>([{ folder: root, page: 1, search: '' }]);
   const current = trail[trail.length - 1];
   const { folder, page, search } = current;

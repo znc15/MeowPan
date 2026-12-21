@@ -9,6 +9,7 @@ import { getFileMeta } from '../lib/format';
 import { formatError } from '../lib/i18n/errors';
 import { useApp } from '../lib/store';
 import type { FileItem } from '../lib/types';
+import { isNonChineseLocale } from '../lib/appearance';
 
 export const collectionLimit = 100;
 export type Member = Pick<FileItem, 'id' | 'name' | 'type'> & { path?: string };
@@ -69,7 +70,7 @@ export default function ShareCollectionPicker({
   apply: (next: Member[]) => void;
 }) {
   const { locale } = useApp().state;
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const home = { parent: 'root', name: en ? 'My files' : '我的文件', search: '', page: 1 };
   const [request, setRequest] = useState<Position>(home);
   const [history, setHistory] = useState<Position[]>([]);

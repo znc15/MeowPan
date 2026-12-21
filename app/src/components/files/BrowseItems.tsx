@@ -6,6 +6,7 @@ import { formatError } from '../../lib/i18n/errors';
 import { folderPath, isFileSearch, selectionRoots } from '../../lib/browse';
 import type { FileItem } from '../../lib/types';
 import { Icon } from '../ui/Icon';
+import { isNonChineseLocale } from '../../lib/appearance';
 
 export function usePageSelection() {
   const { state, set } = useApp();
@@ -75,7 +76,7 @@ export function FileLocation({ file }: { file: FileItem }) {
   const { state, patch, goNav } = useApp();
   if (state.nav === 'files' && !isFileSearch(state) && state.activeTag === '全部') return null;
   const path = folderPath(file.parentId, state.filePage);
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   const location = path.map((p) => (en && p.id === 'root' ? 'My files' : p.name));
   const title = en ? 'Show in ' + location.join(' / ') : '在 ' + location.join(' / ') + ' 中显示';
   return (
@@ -120,7 +121,7 @@ export function useFolderDrop() {
   async function move(source: string, target: string) {
     if (busy.current || !state.files.some((f) => f.id === source)) return;
     const ids = state.selectedIds.has(source) ? [...state.selectedIds] : [source];
-    const en = state.locale === 'en-US';
+    const en = isNonChineseLocale(state.locale);
     const roots = new Set(selectionRoots(ids, state));
     const ancestors = folderPath(
       state.files.find((f) => f.id === target)?.parentId ?? target,

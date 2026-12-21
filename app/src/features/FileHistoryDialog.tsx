@@ -25,6 +25,7 @@ import { Notice, Popup } from '../components/ui/Common';
 import Pagination from '../components/ui/Pagination';
 import Spinner from '../components/ui/Spinner';
 import './file-history.css';
+import { isNonChineseLocale } from '../lib/appearance';
 
 type Action = FileOperationDTO['action'];
 
@@ -92,7 +93,7 @@ function itemName(item: FileOperationDTO, en: boolean) {
 export default function FileHistoryDialog() {
   const { state, closeModal, goNav, patch, toast, refreshAfterTrash, refreshFiles } = useApp();
   const { locale, user } = state;
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const [query, setQuery] = useState('');
   const [appliedQuery, setAppliedQuery] = useState('');
   const [action, setAction] = useState('');

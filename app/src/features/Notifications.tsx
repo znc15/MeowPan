@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Bell, X } from 'lucide-react';
 import { requestData } from '../lib/api';
+import { isNonChineseLocale } from '../lib/appearance';
+import { sendDesktopNotification } from '../lib/desktopNotify';
 import { useApp } from '../lib/store';
 import NotificationSubscriptions from './NotificationSubscriptions';
 import Announcement, { AnnouncementList, type AnnouncementSummary } from './Announcement';
@@ -33,6 +35,8 @@ function NotificationButton() {
   const [open, setOpen] = useState(false);
   const [summary, setSummary] = useState<Summary>();
   const pending = useRef<AbortController | null>(null);
+  const prevUnreadRef = useRef<number | undefined>(undefined);
+  const en = isNonChineseLocale(locale);
   const refresh = useCallback(() => {
     pending.current?.abort();
     const controller = new AbortController();
@@ -76,15 +80,33 @@ function NotificationButton() {
     summary?.unread === undefined
       ? undefined
       : summary.unread + (summary.announcements?.unread ?? 0);
-  const label = locale === 'en-US' ? 'Notifications' : '通知';
-  const badge = count ? (locale === 'en-US' ? `${count} unread` : `${count} 条未读`) : '';
+
+  useEffect(() => {
+    if (count === undefined) return;
+    const prev = prevUnreadRef.current;
+    prevUnreadRef.current = count;
+    if (prev !== undefined && count > prev) {
+      const added = count - prev;
+      sendDesktopNotification({
+        title: en ? 'New notifications' : '收到新通知',
+        body: en
+          ? `${added} new notification${added === 1 ? '' : 's'} (${count} unread)`
+          : `新增 ${added} 条消息（共 ${count} 条未读）`,
+        tag: 'meowpan-inbox-unread',
+        onClick: () => setOpen(true),
+      });
+    }
+  }, [count, en]);
+
+  const label = en ? 'Notifications' : '通知';
+  const badge = count ? (en ? `${count} unread` : `${count} 条未读`) : '';
   return (
     <>
       <button
         type="button"
         aria-haspopup="dialog"
         aria-expanded={open}
-        aria-label={[label, badge].filter(Boolean).join(locale === 'en-US' ? ', ' : '，')}
+        aria-label={[label, badge].filter(Boolean).join(en ? ', ' : '，')}
         title={badge || label}
         className="md-btn-organic-sq md-container-high md-text md-ctrl relative flex h-9 w-9 shrink-0 items-center justify-center sm:h-10 sm:w-10"
         onClick={() => setOpen(true)}
@@ -93,7 +115,7 @@ function NotificationButton() {
         {count ? (
           <span
             aria-hidden
-            className="absolute -right-1 -top-1 min-w-[18px] rounded-full bg-[var(--rx-red-3)] px-1 text-center text-[12px] font-semibold leading-[18px] text-[var(--rx-red-11)]"
+            className="pointer-events-none absolute -right-1 -top-1 inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[var(--rx-red-9)] px-1 text-[12px] font-semibold leading-none tabular-nums text-white ring-[1.5px] ring-[var(--md-surface)]"
           >
             {count > 99 ? '99+' : count}
           </span>
@@ -136,7 +158,7 @@ function Center({
   const {
     state: { locale },
   } = useApp();
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const ref = useRef<HTMLDialogElement>(null);
   const notices = summary?.announcements?.unread ?? 0;
   const [tab, select] = useState<'inbox' | 'notices' | 'settings'>(
@@ -157,7 +179,7 @@ function Center({
     <dialog
       ref={ref}
       aria-label={en ? 'Notifications' : '通知'}
-      className="mp-notify-dialog md-dialog m-auto w-[min(540px,calc(100%_-_24px))] max-w-none rounded-[var(--md-radius-sheet)] p-0 backdrop:bg-black/40"
+      className="mp-dialog-anim mp-notify-dialog md-dialog mp-hairline m-auto w-[min(540px,calc(100%_-_24px))] max-w-none rounded-[var(--md-radius-sheet)] p-0"
       onCancel={(e) => {
         e.preventDefault();
         if (!locked) close();

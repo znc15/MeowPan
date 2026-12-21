@@ -10,6 +10,7 @@ import { Tabs } from '../ui/Common';
 import { Icon } from '../ui/Icon';
 import { renameDraft, type RenameRule } from './batchRename';
 import './batchRename.css';
+import { isNonChineseLocale } from '../../lib/appearance';
 
 interface Review {
   draft: ReturnType<typeof renameDraft>;
@@ -36,7 +37,7 @@ function itemError(error: FileBatchResult['items'][number]['error'], en: boolean
 export function BatchRenameDialog({ files }: { files: FileItem[] }) {
   const { state, set, closeModal, refreshFiles } = useApp();
   const notify = useOperationFeedback();
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   const [rule, setRule] = useState<RenameRule>({
     mode: 'affix',
     prefix: '',

@@ -74,7 +74,7 @@ export default function MobileNav() {
                 isTransferSlot
                   ? t.topbar.transfers
                   : item.key === 'profile'
-                    ? t.nav.profile
+                    ? t.nav.settings
                     : item.label
               }
               aria-current={isActive && !isTransferSlot ? 'page' : undefined}

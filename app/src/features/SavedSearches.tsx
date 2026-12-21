@@ -5,6 +5,7 @@ import { restoreFilters, savedFilters } from '../lib/browse';
 import { formatError } from '../lib/i18n/errors';
 import { useApp } from '../lib/store';
 import './SavedSearches.css';
+import { isNonChineseLocale } from '../lib/appearance';
 
 type Props = { onClose: () => void };
 type Editor = { kind: 'create' } | { kind: 'rename' | 'delete'; item: SavedSearch };
@@ -18,7 +19,7 @@ export function SavedSearches({ onClose }: Props) {
 function SearchPanel({ onClose }: Props) {
   const { state, categories, patch } = useApp();
   const { locale } = state;
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const filters = savedFilters(state);
   const toggle = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);

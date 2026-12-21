@@ -10,6 +10,7 @@ import { bytes } from '../lib/resources';
 import { useApp } from '../lib/store';
 import { useCollectionPage } from '../lib/useCollectionPage';
 import './SubmissionInbox.css';
+import { isNonChineseLocale } from '../lib/appearance';
 
 type Submission = {
   id: string;
@@ -61,7 +62,7 @@ function Submitter({ item, en }: { item: Submission; en: boolean }) {
 
 function SubmissionDetails({ item }: { item: Submission }) {
   const { locale } = useApp().state;
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const [stem, extension] = splitName(item.display_name);
   const folder = item.parent_name || (en ? 'Folder deleted' : '目录已删除');
   return (
@@ -108,7 +109,7 @@ function ReviewDialog({
   onClose: () => void;
   onReview: (items: Submission[], approve: boolean, name?: string) => Promise<string | undefined>;
 }) {
-  const en = useApp().state.locale === 'en-US';
+  const en = isNonChineseLocale(useApp().state.locale);
   const dialog = useRef<HTMLDialogElement>(null);
   const rename = decision.kind === 'rename';
   const items = rename ? [decision.item] : decision.items;
@@ -218,7 +219,7 @@ function ReviewDialog({
 export default function SubmissionInbox() {
   const { state, patch, toast, refreshBootstrap, refreshFiles } = useApp();
   const { locale, submissionShare: share } = state;
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const [search, setSearch] = useState('');
   const [total, setTotal] = useState(0);
   const params = query({ q: search.trim(), share_id: share?.id }).slice(1);

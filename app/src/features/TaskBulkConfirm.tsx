@@ -3,6 +3,7 @@ import { Popup } from '../components/ui/Common';
 import { formatError } from '../lib/i18n/errors';
 import { useApp } from '../lib/store';
 import type { TaskBulkAction } from './TaskBulk';
+import { isNonChineseLocale } from '../lib/appearance';
 
 export default function TaskBulkConfirm({
   action,
@@ -16,7 +17,7 @@ export default function TaskBulkConfirm({
   onConfirm: () => Promise<void>;
 }) {
   const { state, closeModal } = useApp();
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 

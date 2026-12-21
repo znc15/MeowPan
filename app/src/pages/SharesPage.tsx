@@ -33,9 +33,11 @@ import Spinner from '../components/ui/Spinner';
 import { api, ApiError, formatApiErrorMessage } from '../lib/api';
 import { formatBytes, getFileMeta } from '../lib/format';
 import { formatError } from '../lib/i18n/errors';
+import { useKeepPrevious } from '../lib/resources';
 import { mapShareDTO, useApp, type AppState } from '../lib/store';
 import type { MenuItem, Share } from '../lib/types';
 import './shares-page.css';
+import { isNonChineseLocale } from '../lib/appearance';
 
 const LinkCenter = lazy(() => import('../features/LinkCenter'));
 
@@ -63,7 +65,7 @@ function codeAction(share: Share, en: boolean) {
 
 function ResetCodeDialog({ share, onReset }: { share: Share; onReset?: () => void }) {
   const { state, toast, closeModal, refreshShares } = useApp();
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   const [phase, setPhase] = useState<'confirm' | 'loading' | 'result'>('confirm');
   const [custom, setCustom] = useState('');
   const [code, setCode] = useState('');
@@ -250,7 +252,7 @@ function ResetCodeDialog({ share, onReset }: { share: Share; onReset?: () => voi
 
 function RevokeDialog({ share }: { share: Share }) {
   const { state, toast, closeModal, refreshShares } = useApp();
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -342,9 +344,11 @@ export default function SharesPage() {
     openMenu,
     refreshShares,
   } = useApp();
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   const tab = state.shareTab;
   const list = shareList.data;
+  const lastList = useKeepPrevious(list ?? undefined, state.user.id);
+  const activeList = list ?? lastList ?? null;
   const scopeKey = `${state.user.id}|${tab}|${state.shareFilter}|${state.shareStatus}|${state.shareSearch}`;
   const [now, setNow] = useState(() => Date.now());
   const [selected, setSelected] = useState<Map<string, Share>>(() => new Map());
@@ -358,7 +362,7 @@ export default function SharesPage() {
   const pausedRef = useRef(false);
   const waitersRef = useRef<(() => void)[]>([]);
   const localeRef = useRef(state.locale);
-  const pageShares = list ? list.items.map(mapShareDTO) : [];
+  const pageShares = activeList ? activeList.items.map(mapShareDTO) : [];
   const selectableOnPage = pageShares.filter((share) => !share.revokedAt);
   const selectedOnPage = selectableOnPage.filter((share) => selected.has(share.id)).length;
   const selectedShares = Array.from(selected.values());
@@ -689,7 +693,7 @@ export default function SharesPage() {
         }
       }
       void refreshShares();
-      const zh = localeRef.current !== 'en-US';
+      const zh = !isNonChineseLocale(localeRef.current);
       if (failures.length) {
         toast(
           zh
@@ -861,49 +865,65 @@ export default function SharesPage() {
     if (token) navigatePath(`/s/${encodeURIComponent(token)}`);
   };
 
+  const shareHead = (
+    <div className="mp-share-head">
+      <div className="mp-share-tabs">
+        <Tabs
+          items={
+            en
+              ? {
+                  mine: 'Created by me',
+                  incoming: 'Shared with me',
+                  pending: 'Submissions',
+                  appeals: 'Decisions',
+                }
+              : {
+                  mine: '我创建的',
+                  incoming: '与我共享',
+                  pending: '投稿审核',
+                  appeals: '处理记录',
+                }
+          }
+          current={tab}
+          onChange={(next) =>
+            patch({ shareTab: next, submissionShare: undefined, appealReportId: undefined })
+          }
+        />
+      </div>
+      <button
+        id="share-direct-links"
+        data-open-links
+        type="button"
+        className="mp-tonal shrink-0"
+        onClick={() =>
+          openModal(
+            <Suspense fallback={<Spinner />}>
+              <LinkCenter />
+            </Suspense>,
+          )
+        }
+      >
+        <Icon name="link-2" className="h-4 w-4" />
+        <span>{en ? 'Direct links' : '直链管理'}</span>
+      </button>
+    </div>
+  );
+
+  if (tab === 'mine' && !activeList) {
+    if (shareList.error) {
+      return (
+        <>
+          {shareHead}
+          <CollectionError centered error={shareList.error} retry={refreshShares} />
+        </>
+      );
+    }
+    return <Spinner centered />;
+  }
+
   return (
     <>
-      <div className="mp-share-head">
-        <div className="mp-share-tabs">
-          <Tabs
-            items={
-              en
-                ? {
-                    mine: 'Created by me',
-                    incoming: 'Shared with me',
-                    pending: 'Submissions',
-                    appeals: 'Decisions',
-                  }
-                : {
-                    mine: '我创建的',
-                    incoming: '与我共享',
-                    pending: '投稿审核',
-                    appeals: '处理记录',
-                  }
-            }
-            current={tab}
-            onChange={(next) =>
-              patch({ shareTab: next, submissionShare: undefined, appealReportId: undefined })
-            }
-          />
-        </div>
-        <button
-          id="share-direct-links"
-          data-open-links
-          type="button"
-          className="mp-tonal shrink-0"
-          onClick={() =>
-            openModal(
-              <Suspense fallback={<Spinner />}>
-                <LinkCenter />
-              </Suspense>,
-            )
-          }
-        >
-          <Icon name="link-2" className="h-4 w-4" />
-          <span>{en ? 'Direct links' : '直链管理'}</span>
-        </button>
-      </div>
+      {shareHead}
       {tab === 'incoming' ? (
         <SharedInbox key={state.user.id} />
       ) : tab === 'pending' ? (
@@ -962,15 +982,20 @@ export default function SharesPage() {
           )}
           {shareList.error ? (
             <CollectionError error={shareList.error} retry={refreshShares} />
-          ) : !list ? (
-            <Spinner />
           ) : (
-            <>
+            <div
+              aria-busy={!list}
+              className={
+                !list
+                  ? 'pointer-events-none opacity-60 transition-opacity duration-200 ease-out motion-reduce:transition-none'
+                  : undefined
+              }
+            >
               <dl className="md-container mb-4 grid grid-cols-3 gap-1 rounded-[14px] px-2 py-3 text-center">
                 {[
-                  [en ? 'Active links' : '有效分享', list.active_count],
-                  [en ? 'Views' : '累计浏览', list.total_views],
-                  [en ? 'Downloads' : '累计下载', list.total_downloads],
+                  [en ? 'Active links' : '有效分享', activeList!.active_count],
+                  [en ? 'Views' : '累计浏览', activeList!.total_views],
+                  [en ? 'Downloads' : '累计下载', activeList!.total_downloads],
                 ].map(([title, n]) => (
                   <div key={title}>
                     <dt className="text-[12px] font-medium md-text-variant">{title}</dt>
@@ -980,10 +1005,10 @@ export default function SharesPage() {
                   </div>
                 ))}
               </dl>
-              {list.total === 0 ? (
+              {activeList!.total === 0 ? (
                 <div className="md-container rounded-[16px] p-10 text-center">
                   <div className="text-[15px] font-semibold md-text">
-                    {list.all_total === 0
+                    {activeList!.all_total === 0
                       ? en
                         ? 'No links yet'
                         : '还没有创建分享'
@@ -991,7 +1016,7 @@ export default function SharesPage() {
                         ? 'No links match this filter'
                         : '当前筛选条件下没有匹配的分享'}
                   </div>
-                  {list.all_total > 0 ? (
+                  {activeList!.all_total > 0 ? (
                     <button
                       type="button"
                       onClick={() =>
@@ -1215,13 +1240,13 @@ export default function SharesPage() {
                 </>
               )}
               <Pagination
-                page={list.page}
-                pages={list.total_pages}
-                total={list.total}
-                disabled={bulkRunning}
+                page={activeList!.page}
+                pages={activeList!.total_pages}
+                total={activeList!.total}
+                disabled={bulkRunning || !list}
                 onChange={shareList.refresh}
               />
-            </>
+            </div>
           )}
         </>
       )}

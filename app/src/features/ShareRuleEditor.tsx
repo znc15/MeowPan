@@ -3,6 +3,7 @@ import { File, Folder, Pin } from 'lucide-react';
 import Select from '../components/ui/Select';
 import { useApp } from '../lib/store';
 import ShareTargetPicker, { type Target } from './ShareTargetPicker';
+import { isNonChineseLocale } from '../lib/appearance';
 
 const actions = ['list', 'read', 'download', 'create', 'update', 'delete', 'share'] as const;
 type Action = (typeof actions)[number];
@@ -104,7 +105,7 @@ export default function ShareRuleEditor({
   save: (rule: Rule) => void;
   cancel: () => void;
 }) {
-  const en = useApp().state.locale === 'en-US';
+  const en = isNonChineseLocale(useApp().state.locale);
   const { subjects, action, modes } = labels(en);
   const [draft, set] = useState<Rule>(
     rule ?? {

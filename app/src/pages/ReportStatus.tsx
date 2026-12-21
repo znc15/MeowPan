@@ -2,6 +2,7 @@ import { useCallback } from 'react';
 import { CopyButton, Readout } from '../components/ui/Common';
 import { requestData } from '../lib/api';
 import { reportLabels } from '../lib/reports';
+import { isNonChineseLocale, normalizeLocale } from '../lib/appearance';
 import { formatDateTime } from '../lib/i18n';
 import { useResourceWithLocale } from '../lib/resources';
 
@@ -9,8 +10,8 @@ type Receipt = { status: string; created_at: string; reviewed_at: string | null 
 
 export default function ReportStatus({ id }: { id: string }) {
   const load = useCallback(() => requestData<Receipt>('/api/v1/public/reports/' + id), [id]);
-  const en = document.documentElement.lang === 'en-US';
-  const locale = en ? 'en-US' : 'zh-CN';
+  const locale = normalizeLocale(document.documentElement.lang);
+  const en = isNonChineseLocale(locale);
   const source = useResourceWithLocale(locale, load);
   const { statuses } = reportLabels(en);
   return (

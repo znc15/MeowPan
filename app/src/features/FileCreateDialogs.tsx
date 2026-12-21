@@ -7,6 +7,7 @@ import { formatError } from '../lib/i18n/errors';
 import { useApp } from '../lib/store';
 import OfflineTaskDialog from './OfflineTaskDialog';
 import { triggerFilePicker } from './upload';
+import { isNonChineseLocale } from '../lib/appearance';
 
 function makeIdemKey(prefix: string): string {
   const uuid =
@@ -18,7 +19,7 @@ function makeIdemKey(prefix: string): string {
 
 function usePlaceCreatedNode() {
   const { state, patch, toast, closeModal, refreshFiles, categories } = useApp();
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   return async (id: string, parentId: string, message: string) => {
     closeModal();
     if (state.category) {
@@ -50,7 +51,7 @@ function usePlaceCreatedNode() {
 export function NewFolderDialog() {
   const { state, closeModal } = useApp();
   const place = usePlaceCreatedNode();
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   const [name, setName] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -175,7 +176,7 @@ export function NewFolderDialog() {
 export function NewMarkdownDialog() {
   const { state, closeModal, refreshUser } = useApp();
   const place = usePlaceCreatedNode();
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   const untitled = en ? 'Untitled.md' : '未命名笔记.md';
   const [name, setName] = useState(untitled);
   const [content, setContent] = useState(en ? '# Project notes\n\n' : '# 项目笔记\n\n');
@@ -286,7 +287,7 @@ export function NewMarkdownDialog() {
 
 export function MobileCreatePanel() {
   const { state, openModal, closeModal } = useApp();
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   const { sidebar, topbar } = messages[state.locale];
 
   return (

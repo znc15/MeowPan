@@ -1,6 +1,19 @@
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown } from 'lucide-react';
+import { useApp } from '../../lib/store';
+import type { Locale } from '../../lib/i18n';
+
+const placeholders: Record<Locale, string> = {
+  'zh-CN': '请选择',
+  'zh-TW': '請選擇',
+  'en-US': 'Select',
+  'ja-JP': '選択してください',
+  'fr-FR': 'Sélectionner',
+  'de-DE': 'Auswählen',
+  'ko-KR': '선택하세요',
+  'es-ES': 'Seleccionar',
+};
 
 interface Props {
   id?: string;
@@ -34,6 +47,7 @@ export default function Select({
   const [local, setLocal] = useState(defaultValue);
   const [active, setActive] = useState(0);
   const search = useRef({ at: 0, text: '' });
+  const { locale } = useApp().state;
   const entries = Object.entries(options);
   const selected = value ?? local ?? entries[0]?.[0] ?? '';
   useLayoutEffect(() => {
@@ -158,7 +172,7 @@ export default function Select({
         onClick={() => (open ? setHost(null) : show())}
         onKeyDown={key}
       >
-        <span>{entries[index]?.[1] ?? '请选择'}</span>
+        <span>{entries[index]?.[1] ?? placeholders[locale]}</span>
         <ChevronDown size={16} />
       </button>
       {name && (

@@ -5,13 +5,14 @@ import { api, apiUrl, type DirectLink } from '../lib/api';
 import { expiry, useAction, useResource, value, when } from '../lib/resources';
 import { useApp } from '../lib/store';
 import type { FileItem } from '../lib/types';
+import { isNonChineseLocale } from '../lib/appearance';
 
 function localMinute(date: Date) {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 }
 
 function LinkAddress({ link }: { link: DirectLink }) {
-  const en = useApp().state.locale === 'en-US';
+  const en = isNonChineseLocale(useApp().state.locale);
   const [path, setPath] = useState('');
   const parts = path.normalize('NFC').split('/');
   const invalid =
@@ -69,7 +70,7 @@ function LinkAddress({ link }: { link: DirectLink }) {
 
 function DirectoryLinkDialog({ file }: { file: FileItem }) {
   const { state } = useApp();
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   const links = useResource(useCallback(() => api.files.directLinks.list(file.id), [file.id]));
   const action = useAction();
   const [now] = useState(() => Date.now());
@@ -189,7 +190,7 @@ export default function DirectoryLinks({ file }: { file: FileItem }) {
   return (
     <button type="button" onClick={() => openModal(<DirectoryLinkDialog file={file} />)}>
       <Link2 size={16} aria-hidden="true" />
-      {state.locale === 'en-US' ? 'Folder link' : '目录直链'}
+      {isNonChineseLocale(state.locale) ? 'Folder link' : '目录直链'}
     </button>
   );
 }

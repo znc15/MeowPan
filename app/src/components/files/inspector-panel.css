@@ -69,8 +69,7 @@
   height: 17px;
 }
 .mp-inspector-heading button:hover,
-.mp-inspector-actions > :hover,
-.mp-inspector-tabs button:hover {
+.mp-inspector-actions > :hover {
   background: var(--md-surface-container);
   color: var(--md-primary);
 }
@@ -175,30 +174,42 @@
 }
 
 .mp-inspector-tabs {
-  border-bottom: 0.5px solid var(--md-outline-variant);
-  margin-bottom: 18px;
+  gap: 4px;
+  padding: 4px;
+  margin-bottom: 16px;
   min-width: 0;
+  background: var(--md-surface-container-low);
+  border: 0.5px solid var(--md-outline-variant);
+  border-radius: var(--md-radius-ctrl);
 }
 .mp-inspector-tabs button {
   flex: 1;
   min-width: 0;
-  position: relative;
-  min-height: 42px;
+  min-height: 34px;
+  padding: 4px 6px;
+  font-size: 13px;
   font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--md-on-surface-variant);
-  border-radius: var(--md-radius-ctrl-sm) var(--md-radius-ctrl-sm) 0 0;
+  border-radius: max(4px, calc(var(--md-radius-ctrl) - 4px));
+  transition:
+    background-color 250ms ease-out,
+    color 250ms ease-out;
+}
+.mp-inspector-tabs button:hover {
+  background: var(--md-surface-container);
+  color: var(--md-on-surface);
 }
 .mp-inspector-tabs [aria-pressed='true'] {
-  color: var(--md-primary);
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
   font-weight: 600;
 }
-.mp-inspector-tabs [aria-pressed='true']::after {
-  content: '';
-  position: absolute;
-  inset: auto 20% 0;
-  height: 3px;
-  border-radius: 4px 4px 0 0;
-  background: currentColor;
+.mp-inspector-tabs [aria-pressed='true']:hover {
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
 }
 
 .mp-inspector-properties {

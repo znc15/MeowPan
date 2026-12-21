@@ -28,8 +28,80 @@
   border-top-width: 0.5px;
 }
 
+/* Compact 3-step registration wizard indicator */
+.auth-wizard-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 20px;
+  padding: 6px;
+  border-radius: 12px;
+  border: 0.5px solid var(--md-outline-variant);
+  background: var(--md-surface-container-low);
+}
+
+.auth-wizard-step {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 6px 4px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--md-on-surface-variant);
+  transition:
+    background-color 250ms ease-out,
+    color 250ms ease-out;
+}
+
+.auth-wizard-step[data-state='active'] {
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+  font-weight: 600;
+}
+
+.auth-wizard-step[data-state='done'] {
+  color: var(--rx-green-11);
+}
+
+.auth-wizard-badge {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--md-surface-container-high);
+  color: var(--md-on-surface-variant);
+}
+
+.auth-wizard-step[data-state='active'] .auth-wizard-badge {
+  background: var(--md-primary);
+  color: var(--md-on-primary);
+}
+
+.auth-wizard-step[data-state='done'] .auth-wizard-badge {
+  background: var(--rx-green-3);
+  color: var(--rx-green-11);
+}
+
 @media (max-width: 380px) {
   #auth-page-overlay .auth-recovery-actions {
     gap: 6px;
+  }
+  .auth-wizard-step {
+    flex-direction: column;
+    gap: 3px;
+    padding: 5px 2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .auth-wizard-step {
+    transition: none;
   }
 }

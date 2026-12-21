@@ -3,6 +3,7 @@ import Spinner from '../components/ui/Spinner';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Check, ChevronDown, Ellipsis, Layers, Plus, Tag } from 'lucide-react';
 import { useApp } from '../lib/store';
+import { isNonChineseLocale, pickLocale } from '../lib/appearance';
 import { messages } from '../lib/i18n';
 import { saveCategory, deleteCategory, classify, type Category } from '../lib/categories';
 import { browseFiles, emptyFileFilters } from '../lib/browse';
@@ -19,7 +20,7 @@ function useLibrary() {
     patch({ ...emptyFileFilters, category, currentFolderId: 'root' });
     if (document.querySelector('#modal-root:not(.hidden)')) closeModal();
   }
-  return { open, en: state.locale === 'en-US' };
+  return { open, en: isNonChineseLocale(state.locale) };
 }
 
 function CategoryEditor({
@@ -147,7 +148,7 @@ function CategoryEditor({
 
 export function ClassifyDialog({ ids }: { ids: string[] }) {
   const { state, categories, openModal, closeModal, refreshFiles, toast } = useApp();
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   const a = useAction();
   return (
     <Popup title={en ? 'Manage categories' : '管理分类'}>
@@ -227,7 +228,8 @@ export function Categories({ mobile = false }: { mobile?: boolean }) {
   const title = en ? 'Categories' : '分类';
   const create = en ? 'New category' : '新建分类';
   const more = en ? 'Manage category' : '管理分类';
-  const nav = messages[state.locale].nav;
+  const nav = pickLocale(state.locale, messages).nav;
+  const isCollapsed = folded && !rail;
   const pill =
     'md-nav-pill flex h-10 w-full min-w-0 items-center gap-3 px-3 text-[13px] font-medium';
   const button = 'md-btn-text grid h-8 w-8 shrink-0 place-items-center rounded-[9px]';
@@ -252,7 +254,10 @@ export function Categories({ mobile = false }: { mobile?: boolean }) {
             onClick={() => setFolded(!folded)}
           >
             {title}
-            <ChevronDown size={14} className={folded ? '-rotate-90' : ''} />
+            <ChevronDown
+              size={14}
+              className={`transition-transform duration-[250ms] ease-out ${folded ? '-rotate-90' : 'rotate-0'}`}
+            />
           </button>
           <button
             type="button"
@@ -268,8 +273,16 @@ export function Categories({ mobile = false }: { mobile?: boolean }) {
           </button>
         </div>
       )}
-      {(!folded || rail) && (
-        <>
+      <div
+        inert={isCollapsed}
+        aria-hidden={isCollapsed || undefined}
+        className="grid transition-[grid-template-rows,opacity] duration-[250ms] ease-out"
+        style={{
+          gridTemplateRows: isCollapsed ? '0fr' : '1fr',
+          opacity: isCollapsed ? 0 : 1,
+        }}
+      >
+        <div className="space-y-1 overflow-hidden">
           {systemCategories.map(([key, icon]) => (
             <button
               type="button"
@@ -382,8 +395,8 @@ export function Categories({ mobile = false }: { mobile?: boolean }) {
               {en ? 'Retry categories' : '重新加载分类'}
             </button>
           )}
-        </>
-      )}
+        </div>
+      </div>
     </section>
   );
 }
@@ -391,7 +404,7 @@ export function Categories({ mobile = false }: { mobile?: boolean }) {
 export function CategoryPicker() {
   const { state } = useApp();
   return (
-    <Popup title={state.locale === 'en-US' ? 'Browse files' : '浏览文件'}>
+    <Popup title={isNonChineseLocale(state.locale) ? 'Browse files' : '浏览文件'}>
       <div className="mp-scroll max-h-[60dvh] overflow-y-auto">
         <Categories mobile />
       </div>
@@ -401,7 +414,7 @@ export function CategoryPicker() {
 
 export function PickCategoryItems({ category }: { category: Category }) {
   const { state, categories, closeModal, refreshFiles } = useApp();
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   const [ids, setIds] = useState<Set<string>>(new Set());
   const pageSize = 25;
   const [query, setQuery] = useState({ text: '', page: 1 });

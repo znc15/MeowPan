@@ -6,8 +6,10 @@ import { useCallback, useEffect, useMemo } from 'react';
 import { api, ApiError, formatApiErrorMessage, type UploadResolution } from '../lib/api';
 import { findChildFolder, folderPath } from '../lib/browse';
 import { transferTiming } from '../lib/transferTiming';
+import { sendDesktopNotification } from '../lib/desktopNotify';
 import { useApp, type SetState } from '../lib/store';
 import type { Transfer } from '../lib/types';
+import { isNonChineseLocale } from '../lib/appearance';
 
 type ToastFn = (message: string, variant?: 'info' | 'error' | 'success') => void;
 
@@ -45,6 +47,10 @@ let runtime: UploadRuntime | null = null;
 let owner = '';
 const running = new Set<UploadRecord>();
 const uploadRecords = new Map<string, UploadRecord>();
+let batchDoneCount = 0;
+let batchFailedCount = 0;
+let lastDoneName = '';
+let lastFailedName = '';
 
 // Keep session and batch references in this tab. A reload still requires the user
 // to reselect the source file before sending any bytes.
@@ -101,6 +107,7 @@ function transition(ids: string[], status: Transfer['status'], patch?: Partial<T
             ...t,
             ...transferTiming(t, status, now),
             status,
+            inFlightBytes: 0,
             rate: undefined,
             errorMessage: undefined,
             errorCode: undefined,
@@ -166,6 +173,7 @@ async function release(id: string, record: UploadRecord) {
       cancelPending: false,
       progress: 0,
       confirmedBytes: 0,
+      inFlightBytes: 0,
       uploadId: undefined,
       upload: undefined,
       elapsedMs: undefined,
@@ -181,10 +189,13 @@ function finishTransfer(id: string, record: UploadRecord, nodeId?: string) {
   if (record.cancel === 'remove') removeTransfer(id);
   else {
     uploadRecords.delete(id);
+    batchDoneCount++;
+    lastDoneName = record.file?.name ?? '';
     transition([id], 'done', {
       nodeId,
       progress: 100,
       confirmedBytes: record.file?.size ?? 0,
+      inFlightBytes: 0,
       uploadId: undefined,
       cancelPending: false,
     });
@@ -231,21 +242,32 @@ async function runUpload(id: string, record: UploadRecord) {
             saveSession(record);
             patchTransfer(id, { uploadId });
           },
-          onProgress(confirmedBytes, totalBytes, speedBps, upload) {
+          onProgress(confirmedBytes, totalBytes, speedBps, upload, inFlightBytes) {
             if (signal.aborted) return;
+            const inFlight = Math.max(0, inFlightBytes ?? 0);
+            const liveBytes = totalBytes
+              ? Math.min(totalBytes, confirmedBytes + inFlight)
+              : confirmedBytes + inFlight;
             // The first receipt describes the parts already present before this attempt.
             baseline ??= { bytes: confirmedBytes, at: performance.now() };
             patchTransfer(id, {
               upload,
               confirmedBytes,
-              progress: totalBytes
-                ? Math.min(99, Math.round((confirmedBytes / totalBytes) * 100))
-                : 0,
-              rate: { bytes: confirmedBytes - baseline.bytes, startedAt: baseline.at, speedBps },
+              inFlightBytes: inFlight,
+              progress: totalBytes ? Math.min(99, Math.round((liveBytes / totalBytes) * 100)) : 0,
+              rate: {
+                bytes: Math.max(0, liveBytes - baseline.bytes),
+                startedAt: baseline.at,
+                speedBps,
+              },
             });
           },
           onCompleting() {
-            transition([id], 'completing');
+            transition([id], 'completing', {
+              inFlightBytes: 0,
+              confirmedBytes: record.file?.size ?? 0,
+              progress: 99,
+            });
           },
         })
       : { id: record.parentId };
@@ -262,11 +284,10 @@ async function runUpload(id: string, record: UploadRecord) {
         await classify(record.categoryId, [node.id]);
       } catch (e) {
         if (uploadRecords.has(id) && runtime) {
-          const message =
-            runtime.locale === 'en-US'
-              ? (record.file ? 'File uploaded' : 'Folder created') +
-                ', but adding it to the category failed: '
-              : (record.file ? '文件已上传' : '已创建文件夹') + '，加入分类失败：';
+          const message = isNonChineseLocale(runtime.locale)
+            ? (record.file ? 'File uploaded' : 'Folder created') +
+              ', but adding it to the category failed: '
+            : (record.file ? '文件已上传' : '已创建文件夹') + '，加入分类失败：';
           runtime.toast(message + formatError(runtime.locale, e), 'error');
         }
       }
@@ -306,6 +327,8 @@ async function runUpload(id: string, record: UploadRecord) {
       }
     }
     record.retryOnReconnect = err instanceof TypeError;
+    batchFailedCount++;
+    lastFailedName = record.file?.name ?? '';
     transition([id], 'failed', {
       conflict: record.conflict,
       errorCode:
@@ -334,6 +357,48 @@ function pump() {
       if (!running.delete(record)) return;
       pump();
       if (!running.size && runtime && navigator.onLine) {
+        const done = batchDoneCount;
+        const failed = batchFailedCount;
+        const doneName = lastDoneName;
+        const failedName = lastFailedName;
+        batchDoneCount = 0;
+        batchFailedCount = 0;
+        lastDoneName = '';
+        lastFailedName = '';
+        if (done > 0 || failed > 0) {
+          const en = runtime.locale !== 'zh-CN' && runtime.locale !== 'zh-TW';
+          if (failed > 0 && done === 0) {
+            sendDesktopNotification({
+              title: en ? 'Upload failed' : '上传失败',
+              body:
+                failed === 1 && failedName
+                  ? failedName
+                  : en
+                    ? `${failed} upload${failed === 1 ? '' : 's'} failed`
+                    : `${failed} 个文件上传失败`,
+              tag: 'meowpan-upload-batch',
+            });
+          } else if (failed > 0) {
+            sendDesktopNotification({
+              title: en ? 'Upload batch finished with errors' : '上传任务已完成（含失败项）',
+              body: en
+                ? `${done} succeeded / ${failed} failed`
+                : `成功 ${done} 项 / 失败 ${failed} 项`,
+              tag: 'meowpan-upload-batch',
+            });
+          } else {
+            sendDesktopNotification({
+              title: en ? 'Upload complete' : '上传完成',
+              body:
+                done === 1 && doneName
+                  ? doneName
+                  : en
+                    ? `${done} file${done === 1 ? '' : 's'} uploaded`
+                    : `已完成 ${done} 个文件上传`,
+              tag: 'meowpan-upload-batch',
+            });
+          }
+        }
         void Promise.allSettled([
           runtime.refreshFiles(),
           runtime.refreshUser(),
@@ -480,7 +545,7 @@ export function retryUploads(ids: string[]) {
 export function retryUpload(id: string): boolean {
   if (!uploadRecords.has(id)) {
     runtime?.toast(
-      runtime.locale === 'en-US' ? 'Choose the source file again.' : '请重新选择源文件',
+      isNonChineseLocale(runtime.locale) ? 'Choose the source file again.' : '请重新选择源文件',
       'error',
     );
     return false;

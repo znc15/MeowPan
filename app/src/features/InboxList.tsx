@@ -24,6 +24,7 @@ import { useApp } from '../lib/store';
 import { Notice } from '../components/ui/Common';
 import Pagination from '../components/ui/Pagination';
 import Spinner from '../components/ui/Spinner';
+import { isNonChineseLocale } from '../lib/appearance';
 
 const path = '/api/v1/notifications';
 type Category = 'uploads' | 'tasks' | 'shares' | 'account' | 'membership' | 'delivery';
@@ -243,7 +244,7 @@ function useLocateUpload(close: () => void) {
       mounted.current = false;
     };
   }, []);
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   return useCallback(
     async (fileId: string) => {
       try {
@@ -303,7 +304,7 @@ function NotificationRow({
   const {
     state: { locale },
   } = useApp();
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const labels = reportLabels(en);
   const reportResults: Record<string, string> = { ...labels.statuses, ...labels.appeals };
   const failed = item.type.endsWith('.failed');
@@ -474,7 +475,7 @@ function BatchDetail({
   const {
     state: { locale },
   } = useApp();
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const locate = useLocateUpload(close);
   const list = usePagedNotifications(batchBase(batch.id), refresh);
   const [actionBusy, setActionBusy] = useState(false);
@@ -606,7 +607,7 @@ export default function InboxList({
     goNav,
     patch,
   } = useApp();
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const [category, setCategory] = useState<Category | ''>('');
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());

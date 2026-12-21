@@ -89,7 +89,8 @@ export function summarizeGroup(batchId: string, items: Transfer[]): TransferGrou
 
   for (const item of items) {
     if (!item.directory && item.size > 0) {
-      const confirmed = Math.min(item.size, Math.max(0, item.confirmedBytes ?? 0));
+      const liveInFlight = item.status === 'uploading' ? Math.max(0, item.inFlightBytes ?? 0) : 0;
+      const confirmed = Math.min(item.size, Math.max(0, (item.confirmedBytes ?? 0) + liveInFlight));
       totalBytes += item.size;
       confirmedBytes += confirmed;
       if (item.status !== 'done' && item.status !== 'canceled' && item.status !== 'failed') {
@@ -235,7 +236,7 @@ export function recentBatchSpeed(
   return delta / Math.max(0.1, (now - baseline.at) / 1000);
 }
 
-export function groupSpeed(items: readonly Transfer[], now: number): number {
+export function groupSpeed(items: readonly Transfer[], _now?: number): number {
   let speed = 0;
   for (const item of items) {
     const rate = item.rate;
@@ -247,10 +248,11 @@ export function groupSpeed(items: readonly Transfer[], now: number): number {
       item.status !== 'downloading'
     )
       continue;
-    const remaining = item.size - (item.confirmedBytes ?? 0);
+    const live =
+      (item.confirmedBytes ?? 0) + (item.status === 'uploading' ? (item.inFlightBytes ?? 0) : 0);
+    const remaining = item.size - live;
     if (remaining <= 0) continue;
-    const elapsed = Math.max(0.1, (now - rate.startedAt) / 1000);
-    speed += Math.min(rate.speedBps, rate.bytes / elapsed);
+    speed += rate.speedBps;
   }
   return speed;
 }

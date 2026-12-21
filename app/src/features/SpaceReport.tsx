@@ -31,6 +31,7 @@ import { Notice, Popup } from '../components/ui/Common';
 import Pagination from '../components/ui/Pagination';
 import Spinner from '../components/ui/Spinner';
 import './space-report.css';
+import { isNonChineseLocale } from '../lib/appearance';
 
 interface SpaceTypeUsage {
   file_type: string;
@@ -117,18 +118,36 @@ const TYPE_LABELS: Record<string, { zh: string; en: string }> = {
 };
 
 const SIZE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB', 'PB', 'EB'];
-const NUMBER_FMT: Record<Locale, Intl.NumberFormat> = {
-  'zh-CN': new Intl.NumberFormat('zh-CN'),
-  'en-US': new Intl.NumberFormat('en-US'),
-};
-const SIZE_FMT: Record<Locale, Intl.NumberFormat> = {
-  'zh-CN': new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 }),
-  'en-US': new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 }),
-};
-const PCT_FMT: Record<Locale, Intl.NumberFormat> = {
-  'zh-CN': new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 }),
-  'en-US': new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 }),
-};
+const NUMBER_FMT_MAP = new Map<Locale, Intl.NumberFormat>();
+const SIZE_FMT_MAP = new Map<Locale, Intl.NumberFormat>();
+const PCT_FMT_MAP = new Map<Locale, Intl.NumberFormat>();
+function numFmt(locale: Locale) {
+  let f = NUMBER_FMT_MAP.get(locale);
+  if (!f) {
+    f = new Intl.NumberFormat(locale);
+    NUMBER_FMT_MAP.set(locale, f);
+  }
+  return f;
+}
+function sizeFmt(locale: Locale) {
+  let f = SIZE_FMT_MAP.get(locale);
+  if (!f) {
+    f = new Intl.NumberFormat(locale, { maximumFractionDigits: 2 });
+    SIZE_FMT_MAP.set(locale, f);
+  }
+  return f;
+}
+function pctFmt(locale: Locale) {
+  let f = PCT_FMT_MAP.get(locale);
+  if (!f) {
+    f = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
+    PCT_FMT_MAP.set(locale, f);
+  }
+  return f;
+}
+const PCT_FMT = new Proxy({} as Record<Locale, Intl.NumberFormat>, {
+  get: (_t, prop) => pctFmt(prop as Locale),
+});
 
 function toBytes(raw: string | number | undefined | null): number {
   const value = Number(raw);
@@ -142,12 +161,12 @@ function formatSize(raw: string | number | undefined | null, locale: Locale): st
     value /= 1000;
     unit += 1;
   }
-  return `${SIZE_FMT[locale].format(value)} ${SIZE_UNITS[unit]}`;
+  return `${sizeFmt(locale).format(value)} ${SIZE_UNITS[unit]}`;
 }
 
 function countText(count: number, locale: Locale, en: boolean): string {
   const n = Number.isFinite(count) && count > 0 ? Math.trunc(count) : 0;
-  const formatted = NUMBER_FMT[locale].format(n);
+  const formatted = numFmt(locale).format(n);
   if (!en) return `${formatted} 个`;
   return `${formatted} ${n === 1 ? 'file' : 'files'}`;
 }
@@ -191,7 +210,7 @@ export default function SpaceReport() {
     refreshAfterTrash,
     refreshFiles,
   } = useApp();
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const [showBreakdown, setShowBreakdown] = useState(false);
   const [view, setView] = useState<View>('large');
   const [query, setQuery] = useState('');

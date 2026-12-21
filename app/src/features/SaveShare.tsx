@@ -5,6 +5,7 @@ import { api, ApiError, type CopyResult, type NodeDTO } from '../lib/api';
 import { getFileMeta } from '../lib/format';
 import { formatError } from '../lib/i18n/errors';
 import { useApp } from '../lib/store';
+import { isNonChineseLocale } from '../lib/appearance';
 
 interface Props {
   token: string;
@@ -26,7 +27,7 @@ export default function SaveShare({
   onLogin,
 }: Props) {
   const { state, patch, closeOverlay, goNav, refreshBootstrap, refreshJobs } = useApp();
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   const dialog = useRef<HTMLDialogElement>(null);
   const submitting = useRef(false);
   const [parent, setParent] = useState({ id: 'root', name: en ? 'My files' : '我的文件' });

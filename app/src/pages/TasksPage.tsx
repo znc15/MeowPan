@@ -13,16 +13,18 @@ import {
   type TaskBulkAction,
   type TaskBulkFailure,
 } from '../features/TaskBulk';
+import { CollectionError } from '../components/ui/Common';
 import Pagination from '../components/ui/Pagination';
 import Spinner from '../components/ui/Spinner';
 import { api, type JobDTO, type JobFilter, type JobPage } from '../lib/api';
 import { formatDateTime, messages } from '../lib/i18n';
 import { formatError } from '../lib/i18n/errors';
-import { bytes, taskNames } from '../lib/resources';
+import { bytes, taskNames, useKeepPrevious } from '../lib/resources';
 import { useApp } from '../lib/store';
 import { jobGroup as group, moveJobCount, newer, transferInfo } from '../lib/transferJob';
 import { useJobAction, type JobAction as Action } from '../lib/useJobAction';
 import './tasks-page.css';
+import { isNonChineseLocale } from '../lib/appearance';
 
 const JOB_STATUS_META = {
   queued: { zh: '排队中', en: 'Queued', cls: 'mp-status-info' },
@@ -423,7 +425,7 @@ function TaskHistory() {
   const { taskFilter, backendJobs } = state;
   const owner = state.user.id ?? '';
   const role = state.user.role;
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   const disconnected = state.jobsDisconnected;
   const [query, setQuery] = useState<Query>({ filter: taskFilter, page: 1 });
   // Creating a task from the dialog prepends it to the store. A stream snapshot
@@ -437,6 +439,8 @@ function TaskHistory() {
   const [version, refresh] = useReducer((n: number) => n + 1, 0);
   const [result, setResult] = useState<PageResult>();
   const history = result?.query === query ? result.data : undefined;
+  const lastHistory = useKeepPrevious(history, owner);
+  const activeHistory = history ?? lastHistory;
   const refreshing = result?.query !== query || result.version !== version;
   const error = !refreshing && result?.error ? formatError(state.locale, result.error) : '';
   const currentPage = useRef(1);
@@ -572,11 +576,13 @@ function TaskHistory() {
 
   const onAction = useJobAction(scheduleRefresh);
   const refreshLabel = refreshing ? (en ? 'Refreshing…' : '刷新中…') : en ? 'Refresh' : '刷新';
-  const counts = history?.counts ?? state.jobCounts;
-  const pageItems = history
-    ? taskFilter === 'all'
-      ? history.items
-      : history.items.filter((job) => group(job.status) === taskFilter)
+  const counts = activeHistory?.counts ?? state.jobCounts;
+  const pageItems = activeHistory
+    ? activeHistory === history
+      ? taskFilter === 'all'
+        ? activeHistory.items
+        : activeHistory.items.filter((job) => group(job.status) === taskFilter)
+      : activeHistory.items
     : [];
   const pageSelectable = pageItems.filter((job) => taskBulkSelectable(job, owner, role));
   const pageSelected = pageSelectable.filter((job) => selected.has(job.id)).length;
@@ -757,6 +763,13 @@ function TaskHistory() {
       if (alive.current) setRetryingId(undefined);
     }
   };
+  if (!activeHistory) {
+    if (error) {
+      return <CollectionError centered error={error} retry={refresh} />;
+    }
+    return <Spinner centered />;
+  }
+
   return (
     <div className="mp-tasks">
       <div className="mp-task-tools">
@@ -821,73 +834,80 @@ function TaskHistory() {
           {error}
         </div>
       )}
-      {!history ? (
-        !error && <Spinner />
-      ) : history.counts.all === 0 ? (
-        <div className="mp-empty">{en ? 'No tasks yet' : '暂无任务'}</div>
-      ) : (
-        <>
-          {(history.total > 0 || selectedJobs.length > 0) && (
-            <TaskBulkBar
-              en={en}
-              pageSelectable={pageSelectable.length}
-              pageSelected={pageSelected}
-              selectedCount={selectedJobs.length}
-              counts={actionCounts}
-              busy={bulkBusy}
-              onSelectPage={selectPage}
-              onAction={handleBulkAction}
-              onClear={clearSelection}
-            />
-          )}
-          {failures.length > 0 && (
-            <TaskBulkFailures
-              locale={state.locale}
-              failures={failures}
-              retryingId={retryingId}
-              busy={!!bulkBusy}
-              onRetry={(failure) => void retryFailure(failure)}
-              onDismiss={() => setFailures([])}
-            />
-          )}
-          {history.total === 0 ? (
-            <div className="mp-empty">
-              <div>{en ? 'No matching tasks' : '没有匹配的任务'}</div>
-              <button
-                type="button"
-                onClick={() => set('taskFilter', 'all')}
-                className="mp-tonal mt-3"
-              >
-                {en ? 'Clear filter' : '清除筛选'}
-              </button>
-            </div>
-          ) : (
-            <>
-              {pageItems.map((job) => (
-                <TaskRow
-                  key={job.id}
-                  job={job}
-                  en={en}
-                  owner={owner}
-                  role={role}
-                  selected={selected.has(job.id)}
-                  selectable={taskBulkSelectable(job, owner, role)}
-                  locked={!!bulkBusy}
-                  onSelect={toggleSelect}
-                  onAction={onAction}
-                />
-              ))}
-              <Pagination
-                page={history.page}
-                pages={history.total_pages}
-                total={history.total}
-                disabled={refreshing}
-                onChange={(page) => setQuery({ ...query, page })}
+      <div
+        aria-busy={!history}
+        className={
+          !history
+            ? 'pointer-events-none opacity-60 transition-opacity duration-200 ease-out motion-reduce:transition-none'
+            : undefined
+        }
+      >
+        {activeHistory.counts.all === 0 ? (
+          <div className="mp-empty">{en ? 'No tasks yet' : '暂无任务'}</div>
+        ) : (
+          <>
+            {(activeHistory.total > 0 || selectedJobs.length > 0) && (
+              <TaskBulkBar
+                en={en}
+                pageSelectable={pageSelectable.length}
+                pageSelected={pageSelected}
+                selectedCount={selectedJobs.length}
+                counts={actionCounts}
+                busy={bulkBusy}
+                onSelectPage={selectPage}
+                onAction={handleBulkAction}
+                onClear={clearSelection}
               />
-            </>
-          )}
-        </>
-      )}
+            )}
+            {failures.length > 0 && (
+              <TaskBulkFailures
+                locale={state.locale}
+                failures={failures}
+                retryingId={retryingId}
+                busy={!!bulkBusy}
+                onRetry={(failure) => void retryFailure(failure)}
+                onDismiss={() => setFailures([])}
+              />
+            )}
+            {activeHistory.total === 0 ? (
+              <div className="mp-empty">
+                <div>{en ? 'No matching tasks' : '没有匹配的任务'}</div>
+                <button
+                  type="button"
+                  onClick={() => set('taskFilter', 'all')}
+                  className="mp-tonal mt-3"
+                >
+                  {en ? 'Clear filter' : '清除筛选'}
+                </button>
+              </div>
+            ) : (
+              <>
+                {pageItems.map((job) => (
+                  <TaskRow
+                    key={job.id}
+                    job={job}
+                    en={en}
+                    owner={owner}
+                    role={role}
+                    selected={selected.has(job.id)}
+                    selectable={taskBulkSelectable(job, owner, role)}
+                    locked={!!bulkBusy}
+                    onSelect={toggleSelect}
+                    onAction={onAction}
+                  />
+                ))}
+                <Pagination
+                  page={activeHistory.page}
+                  pages={activeHistory.total_pages}
+                  total={activeHistory.total}
+                  disabled={refreshing}
+                  onChange={(page) => setQuery({ ...query, page })}
+                />
+              </>
+            )}
+          </>
+        )}
+      </div>
     </div>
   );
 }

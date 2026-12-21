@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Check, Copy, Mail, Webhook } from 'lucide-react';
+import { BellRing, Check, Copy, Mail, Webhook } from 'lucide-react';
 import { api, requestData, requestRaw } from '../lib/api';
+import { pickLocale } from '../lib/appearance';
+import {
+  getDesktopNotificationPermission,
+  requestDesktopNotificationPermission,
+  sendDesktopNotification,
+  type DesktopNotificationPermission,
+} from '../lib/desktopNotify';
 import { messages } from '../lib/i18n';
 import { formatError } from '../lib/i18n/errors';
 import { useApp } from '../lib/store';
@@ -25,11 +32,12 @@ type Topic = keyof typeof topicKeys;
 
 export default function NotificationSubscriptions({ lock }: { lock?: (locked: boolean) => void }) {
   const {
-    state: { locale, features },
+    state: { locale, features, desktopNotifications },
     set,
+    toast,
   } = useApp();
-  const en = locale === 'en-US';
-  const t = messages[locale];
+  const en = locale !== 'zh-CN' && locale !== 'zh-TW';
+  const t = pickLocale(locale, messages);
   const [data, setData] = useState<Subscriptions>();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
@@ -38,6 +46,9 @@ export default function NotificationSubscriptions({ lock }: { lock?: (locked: bo
   const [confirm, setConfirm] = useState<'rotate' | 'remove'>();
   const [copy, setCopy] = useState('');
   const [url, setUrl] = useState('');
+  const [permission, setPermission] = useState<DesktopNotificationPermission>(
+    getDesktopNotificationPermission,
+  );
   const section = useRef<HTMLDivElement>(null);
   const reload = useCallback(
     (signal?: AbortSignal) => {
@@ -103,6 +114,70 @@ export default function NotificationSubscriptions({ lock }: { lock?: (locked: bo
       set('notifications', (prev) => ({ ...prev, ...notifications }));
       setData({ ...data, topics });
     });
+
+  const toggleDesktopNotifications = (enabled: boolean) =>
+    run(async () => {
+      if (enabled) {
+        const perm =
+          permission === 'granted' ? 'granted' : await requestDesktopNotificationPermission();
+        setPermission(perm);
+        if (perm !== 'granted') {
+          set('desktopNotifications', false);
+          toast(
+            perm === 'denied'
+              ? en
+                ? 'Browser notifications are blocked in site settings'
+                : '浏览器已拦截通知权限，请在地址栏站点设置中允许'
+              : en
+                ? 'Desktop notification permission was not granted'
+                : '未授予桌面通知权限',
+            'error',
+          );
+          return;
+        }
+      }
+      set('desktopNotifications', enabled);
+      await api.auth.updateProfile({ preferences: { desktop_notifications: enabled } });
+      toast(
+        enabled
+          ? en
+            ? 'Desktop notifications enabled'
+            : '已开启桌面通知'
+          : en
+            ? 'Desktop notifications disabled'
+            : '已关闭桌面通知',
+        'success',
+      );
+    });
+
+  const sendTestDesktopNotification = () => {
+    const result = sendDesktopNotification({
+      title: en ? 'MeowPan desktop notification' : 'MeowPan 桌面通知测试',
+      body: en
+        ? 'Upload completions and inbox alerts will appear here.'
+        : '上传完成与新消息提醒将在此处弹出。',
+      tag: 'meowpan-test',
+      force: true,
+    });
+    if (result) {
+      toast(en ? 'Test notification sent' : '测试通知已发送', 'success');
+    } else {
+      setPermission(getDesktopNotificationPermission());
+      toast(
+        en ? 'Could not show desktop notification' : '无法发送桌面通知，请检查系统通知权限',
+        'error',
+      );
+    }
+  };
+
+  const permissionBadge =
+    permission === 'granted'
+      ? { cls: 'mp-status-success', text: en ? 'Allowed' : '已授权' }
+      : permission === 'denied'
+        ? { cls: 'mp-status-error', text: en ? 'Blocked' : '已拦截' }
+        : permission === 'unsupported'
+          ? { cls: 'mp-status-warn', text: en ? 'Unsupported' : '不支持' }
+          : { cls: 'mp-status-warn', text: en ? 'Not requested' : '未授权' };
   const send = () =>
     run(async () => {
       await requestRaw<void>(path + 'email/code', { method: 'POST' });
@@ -201,6 +276,49 @@ export default function NotificationSubscriptions({ lock }: { lock?: (locked: bo
               />
             </label>
           ))}
+      </fieldset>
+      <fieldset disabled={pending} className="mp-hairline-t min-w-0 pt-4">
+        <div className="mp-split">
+          <div className="min-w-0 flex-1">
+            <h3 className="flex flex-wrap items-center gap-2">
+              <BellRing size={16} />
+              <span>{en ? 'Desktop notifications' : 'Windows / 桌面通知'}</span>
+              <span className={`mp-pill ${permissionBadge.cls}`}>{permissionBadge.text}</span>
+            </h3>
+          </div>
+          {permission === 'unsupported' ? null : permission === 'granted' ? (
+            <input
+              type="checkbox"
+              className="md-switch shrink-0"
+              data-desktop-notify-toggle
+              aria-label={en ? 'Desktop notifications' : 'Windows / 桌面通知'}
+              checked={desktopNotifications}
+              onChange={(e) => void toggleDesktopNotifications(e.target.checked)}
+            />
+          ) : (
+            <button
+              type="button"
+              className="mp-tonal"
+              data-desktop-notify-enable
+              disabled={permission === 'denied'}
+              onClick={() => void toggleDesktopNotifications(true)}
+            >
+              {en ? 'Enable' : '一键开启'}
+            </button>
+          )}
+        </div>
+        {permission === 'granted' && (
+          <div className="mp-row mt-3">
+            <button
+              type="button"
+              className="mp-tonal"
+              data-desktop-notify-test
+              onClick={sendTestDesktopNotification}
+            >
+              {en ? 'Send test notification' : '发送测试通知'}
+            </button>
+          </div>
+        )}
       </fieldset>
       {(data.email_available || data.email_subscribed) && (
         <fieldset disabled={pending} className="mp-hairline-t min-w-0 pt-4">

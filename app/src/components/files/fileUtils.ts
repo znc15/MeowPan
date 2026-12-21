@@ -6,6 +6,7 @@ import { useApp } from '../../lib/store';
 import { formatError } from '../../lib/i18n/errors';
 import { FOLDER_COLORS } from '../../lib/fixtures';
 import type { FileItem } from '../../lib/types';
+import { isNonChineseLocale } from '../../lib/appearance';
 
 export function getFolderVisual(file: FileItem): { bg: string; text: string; emoji: string } {
   const color = FOLDER_COLORS.find((x) => x.id === file.folderColor) || FOLDER_COLORS[0];
@@ -22,7 +23,7 @@ export function useCopyTasks() {
     (message: string) => {
       toast(message, 'info', {
         owner: state.user.id,
-        label: state.locale === 'en-US' ? 'View tasks' : '查看任务',
+        label: isNonChineseLocale(state.locale) ? 'View tasks' : '查看任务',
         run: () => {
           patch({ taskFilter: 'all' });
           goNav('tasks');
@@ -38,7 +39,7 @@ export function useOperationFeedback() {
   const { state, refreshFiles, toast } = useApp();
   const owner = state.user.id;
   const locale = state.locale;
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   return useCallback(
     (message: string, operationId?: string, variant: 'success' | 'error' = 'success') => {
       if (!operationId) {
@@ -71,7 +72,7 @@ export function useOperationFeedback() {
 export function useFileActions() {
   const notify = useOperationFeedback();
   const { state, set, toast, refreshFiles, refreshAfterTrash, refreshUser, goNav } = useApp();
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   const owner = state.user.id;
   const { showQueue, notifySubmitted } = useCopyTasks();
   const duplicating = useRef(new Set<string>());

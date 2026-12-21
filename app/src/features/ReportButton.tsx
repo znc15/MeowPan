@@ -6,11 +6,12 @@ import { reportLabels } from '../lib/reports';
 import { useApp } from '../lib/store';
 import Select from '../components/ui/Select';
 import { CopyButton, Notice } from '../components/ui/Common';
+import { isNonChineseLocale } from '../lib/appearance';
 
 export default function ReportButton({ shareId }: { shareId: string }) {
   const ref = useRef<HTMLDialogElement>(null);
   const a = useAction();
-  const en = useApp().state.locale === 'en-US';
+  const en = isNonChineseLocale(useApp().state.locale);
   const { targets, reasons } = reportLabels(en);
   const title = en ? 'Report' : '举报';
   const target = en ? 'Report against' : '举报对象';

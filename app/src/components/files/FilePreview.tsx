@@ -21,6 +21,7 @@ import usePreviewNavigation from './usePreviewNavigation';
 import { useFileActions } from './fileUtils';
 import PreviewImage from './PreviewImage';
 import './file-preview.css';
+import { isNonChineseLocale } from '../../lib/appearance';
 
 function isAudio(file: FileItem) {
   return file.mediaKind === 'audio' || file.mimeType?.startsWith('audio/');
@@ -35,7 +36,7 @@ type Props = {
 export default function FilePreview({ file, onShare, onLinks }: Props) {
   const { state, closeModal } = useApp();
   const { downloadFile } = useFileActions();
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   const {
     current: active,
     select,
@@ -253,7 +254,7 @@ export default function FilePreview({ file, onShare, onLinks }: Props) {
 
 function PreviewBody({ file, onEdit }: { file: FileItem; onEdit: (text: string) => void }) {
   const { state } = useApp();
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   const [failure, setFailure] = useState<'load' | 'unsupported'>();
   const [attempt, retry] = useState(0);
   const url =

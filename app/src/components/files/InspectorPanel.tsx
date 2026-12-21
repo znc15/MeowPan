@@ -17,9 +17,11 @@ import { Notice, Popup } from '../ui/Common';
 import Pagination, { usePagination } from '../ui/Pagination';
 import Spinner from '../ui/Spinner';
 import { useApp } from '../../lib/store';
+import { isNonChineseLocale, pickLocale } from '../../lib/appearance';
 import { folderPath } from '../../lib/browse';
 import { messages } from '../../lib/i18n';
-import { formatBytes, getFileMeta } from '../../lib/format';
+import { formatBytes, getItemVisualMeta, isAudioFile, type FileMeta } from '../../lib/format';
+import type { FileItem } from '../../lib/types';
 import { FOLDER_COLORS, FOLDER_EMOJIS } from '../../lib/fixtures';
 import { Icon } from '../ui/Icon';
 import { getFolderVisual, useFileActions, useOperationFeedback } from './fileUtils';
@@ -85,15 +87,107 @@ async function copyText(value: string): Promise<boolean> {
   }
 }
 
+function mediaThumbnailUrl(file: Pick<FileItem, 'id' | 'version'>) {
+  return apiUrl(
+    '/api/v1/files/' +
+      encodeURIComponent(file.id) +
+      '/thumbnail?v=' +
+      encodeURIComponent(String(file.version ?? 1)),
+  );
+}
+
+function AudioCoverInspector({ file, meta }: { file: FileItem; meta: FileMeta }) {
+  const coverKey = `${file.id}:${file.version ?? 1}`;
+  const [cover, setCover] = useState<{ key: string; status: 'loaded' | 'error' } | null>(null);
+  const status = cover?.key === coverKey ? cover.status : 'loading';
+
+  const fallback = (
+    <div className="flex h-full w-full items-center justify-center bg-[var(--rx-purple-2)]">
+      <div
+        className={`flex h-16 w-16 items-center justify-center rounded-2xl border-[0.5px] border-[var(--rx-purple-6)] ${meta.bg} ${meta.text}`}
+      >
+        <Icon name="music" className="h-8 w-8" />
+      </div>
+    </div>
+  );
+
+  if (status === 'error') return fallback;
+
+  return (
+    <div className="relative h-full w-full">
+      {status !== 'loaded' && fallback}
+      <img
+        key={coverKey}
+        src={mediaThumbnailUrl(file)}
+        alt={file.name}
+        loading="lazy"
+        decoding="async"
+        draggable={false}
+        className={`absolute inset-0 h-full w-full object-contain transition-opacity duration-[200ms] ease-out motion-reduce:transition-none ${
+          status === 'loaded' ? 'opacity-100' : 'opacity-0'
+        }`}
+        onLoad={() => setCover({ key: coverKey, status: 'loaded' })}
+        onError={() => setCover({ key: coverKey, status: 'error' })}
+      />
+    </div>
+  );
+}
+
+function VideoCoverInspector({ file, meta }: { file: FileItem; meta: FileMeta }) {
+  const coverKey = `${file.id}:${file.version ?? 1}`;
+  const [cover, setCover] = useState<{ key: string; status: 'loaded' | 'error' } | null>(null);
+  const status = cover?.key === coverKey ? cover.status : 'loading';
+
+  const fallback = (
+    <div className="flex h-full w-full items-center justify-center">
+      <div
+        className={`flex h-16 w-16 items-center justify-center rounded-2xl ${meta.bg} ${meta.text}`}
+      >
+        <Icon name={meta.icon} className="h-8 w-8" />
+      </div>
+    </div>
+  );
+
+  if (status === 'error') return fallback;
+
+  return (
+    <div className="relative h-full w-full">
+      {status !== 'loaded' && fallback}
+      <img
+        key={coverKey}
+        src={mediaThumbnailUrl(file)}
+        alt={file.name}
+        loading="lazy"
+        decoding="async"
+        draggable={false}
+        className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-[200ms] ease-out motion-reduce:transition-none ${
+          status === 'loaded' ? 'opacity-100' : 'opacity-0'
+        }`}
+        onLoad={() => setCover({ key: coverKey, status: 'loaded' })}
+        onError={() => setCover({ key: coverKey, status: 'error' })}
+      />
+      {status === 'loaded' && (
+        <span
+          aria-hidden="true"
+          data-video-play-badge
+          className="pointer-events-none absolute left-2 top-2 z-[1] flex h-7 w-7 items-center justify-center rounded-full border-[0.5px] border-white/25 bg-black/60 text-white backdrop-blur-[2px]"
+        >
+          <Icon name="play" className="h-3.5 w-3.5 translate-x-[0.5px] fill-current" />
+        </span>
+      )}
+    </div>
+  );
+}
+
 export default function InspectorPanel() {
   const { downloadFile, downloadZip } = useFileActions();
   const { state, set, toast, openModal, refreshFiles } = useApp();
   const notify = useOperationFeedback();
   const isWide = useIsWide();
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   const locale = state.locale;
-  const t = messages[locale];
-  const copy = inspectorCopy[locale];
+  const t = pickLocale(locale, messages);
+  const copy = pickLocale(locale, inspectorCopy);
   const closeLabel = copy.closeDetails;
   const item = state.files.find((f) => f.id === state.inspectedId) || null;
   const inspectedId = state.inspectedId;
@@ -135,8 +229,8 @@ export default function InspectorPanel() {
             if (!current)
               setDetailError(
                 policy
-                  ? inspectorCopy[locale].versionChanged
-                  : inspectorCopy[locale].policyLoadError,
+                  ? pickLocale(locale, inspectorCopy).versionChanged
+                  : pickLocale(locale, inspectorCopy).policyLoadError,
               );
           }
         } catch (err) {
@@ -194,12 +288,12 @@ export default function InspectorPanel() {
 
   // ---- No-item / non-file-page overview -------------------------------------------------
   if (!item || !detailNav) {
-    const noData = messages[state.locale].noData;
+    const noData = t.noData;
     const totalSize = state.files.reduce((acc, f) => acc + (f.size || 0), 0);
     const pageName =
       state.nav === 'files' && state.currentFolderId !== 'root'
         ? folderPath(state.currentFolderId, state.filePage).at(-1)?.name
-        : messages[state.locale].nav[state.nav];
+        : t.nav[state.nav];
 
     const content = (
       <div data-inspector-overview>
@@ -282,7 +376,8 @@ export default function InspectorPanel() {
   }
 
   // ---- Selected file/folder detail ------------------------------------------------------
-  const meta = getFileMeta(item.type);
+  const meta = getItemVisualMeta(item);
+  const audio = item.type !== 'folder' && isAudioFile(item);
   const fv = item.type === 'folder' ? getFolderVisual(item) : null;
   const node = detail?.node;
   const tags = item.tags ?? [];
@@ -307,7 +402,11 @@ export default function InspectorPanel() {
     : locked
       ? copy.unlock
       : copy.lockFile;
-  const typeLabel = copy.typeLabels[zip ? 'zip' : item.type] ?? copy.typeLabels.file;
+  const typeLabel = audio
+    ? en
+      ? 'Audio'
+      : '音频'
+    : (copy.typeLabels[zip ? 'zip' : item.type] ?? copy.typeLabels.file);
 
   const versions = detail
     ? detail.versions.slice().sort((a, b) => b.version_no - a.version_no)
@@ -445,6 +544,14 @@ export default function InspectorPanel() {
               className="h-full w-full object-contain"
               fallback={fileIcon}
             />
+          </div>
+        ) : audio ? (
+          <div className="mp-inspector-image">
+            <AudioCoverInspector file={item} meta={meta} />
+          </div>
+        ) : item.type === 'video' ? (
+          <div className="mp-inspector-image">
+            <VideoCoverInspector file={item} meta={meta} />
           </div>
         ) : (
           fileIcon
@@ -840,7 +947,7 @@ export default function InspectorPanel() {
 
 function ActivityHistory({ initial }: { initial: FileDetail }) {
   const { state } = useApp();
-  const copy = inspectorCopy[state.locale];
+  const copy = pickLocale(state.locale, inspectorCopy);
   const [selection, setSelection] = useState<{ initial: FileDetail; data: FileDetailDTO }>();
   const history = selection?.initial === initial ? selection.data : initial;
   const action = useAction();
@@ -935,7 +1042,7 @@ const loadHistoryUsage = () =>
 
 function HistoryUsage() {
   const { state } = useApp();
-  const copy = inspectorCopy[state.locale];
+  const copy = pickLocale(state.locale, inspectorCopy);
   const usage = useResource(loadHistoryUsage);
   return (
     <div className="flex justify-between gap-2">
@@ -965,7 +1072,7 @@ function RetentionDialog({
   save: (next: number) => Promise<void>;
 }) {
   const { state, closeModal } = useApp();
-  const copy = inspectorCopy[state.locale];
+  const copy = pickLocale(state.locale, inspectorCopy);
   const [value, setValue] = useState(String(limit));
   const next = Number(value);
   const valid = value !== '' && Number.isInteger(next) && next >= 0 && next <= 100;
@@ -1040,7 +1147,7 @@ function RestoreConfirm({
   onConfirm: () => Promise<void>;
 }) {
   const { state, closeModal } = useApp();
-  const copy = inspectorCopy[state.locale];
+  const copy = pickLocale(state.locale, inspectorCopy);
   const action = useAction();
   return (
     <Popup title={title}>
@@ -1073,7 +1180,7 @@ function VersionHistory({
   reload: () => void;
 }) {
   const { state, openModal, refreshFiles, refreshUser, toast } = useApp();
-  const copy = inspectorCopy[state.locale];
+  const copy = pickLocale(state.locale, inspectorCopy);
   const { node, policy } = detail;
   const versionPage = usePagination(versions, 5, node.id);
   const base = '/api/v1/files/' + encodeURIComponent(node.id);
@@ -1224,7 +1331,7 @@ function AddMetaDialog({
   customMeta: Record<string, string>;
 }) {
   const { state, closeModal, toast, refreshFiles } = useApp();
-  const copy = inspectorCopy[state.locale];
+  const copy = pickLocale(state.locale, inspectorCopy);
   const [keyName, setKeyName] = useState('');
   const [value, setValue] = useState('');
   const [error, setError] = useState('');

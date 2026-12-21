@@ -2,6 +2,7 @@ import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { Fragment, useState } from 'react';
 import { useApp } from '../../lib/store';
 import './pagination.css';
+import { isNonChineseLocale } from '../../lib/appearance';
 
 export function usePagination<T>(items: readonly T[], pageSize = 10, resetKey?: string) {
   const total = items.length;
@@ -16,7 +17,7 @@ export function usePagination<T>(items: readonly T[], pageSize = 10, resetKey?: 
     page,
     pages,
     total,
-    setPage: (next: number) => setCurrent({ page: Math.min(pages, Math.max(1, next)), resetKey }),
+    setPage: (next: number) => setCurrent({ page: Math.max(1, next), resetKey }),
   };
 }
 
@@ -33,7 +34,7 @@ export default function Pagination({ page, pages, total, onChange, disabled }: P
     state: { locale },
   } = useApp();
   if (pages <= 1) return null;
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const prev = en ? 'Previous page' : '上一页';
   const next = en ? 'Next page' : '下一页';
   const start = Math.max(1, Math.min(page - 2, pages - 4));

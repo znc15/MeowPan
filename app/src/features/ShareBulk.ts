@@ -2,6 +2,7 @@ import { ApiError, requestData } from '../lib/api';
 import { formatDateTime, type Locale } from '../lib/i18n';
 import { formatError } from '../lib/i18n/errors';
 import type { Share } from '../lib/types';
+import { isNonChineseLocale } from '../lib/appearance';
 
 export const BULK_CONCURRENCY = 3;
 
@@ -52,7 +53,7 @@ export function isShareCopyable(share: Share, at: number): boolean {
 }
 
 export function bulkFailureMessage(locale: Locale, error: unknown): string {
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   if (error instanceof ApiError) {
     if (error.status === 404) {
       return en ? 'Link was revoked or no longer exists' : '分享已撤销或不存在';

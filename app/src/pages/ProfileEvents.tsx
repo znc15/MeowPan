@@ -5,6 +5,7 @@ import { useResource, when } from '../lib/resources';
 import Pagination from '../components/ui/Pagination';
 import FileHistoryDialog from '../features/FileHistoryDialog';
 import { ProfileEmpty, ProfileReadout } from './ProfileShared';
+import { isNonChineseLocale } from '../lib/appearance';
 
 const ACTIONS: Record<string, [string, string]> = {
   'auth.login': ['登录', 'Signed in'],
@@ -138,7 +139,7 @@ function errorLabel(code: string, en: boolean) {
 export function Events() {
   const { state, openModal } = useApp();
   const { locale } = state;
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const zh = {
     title: '个人动态',
     fileHistory: '文件操作记录',

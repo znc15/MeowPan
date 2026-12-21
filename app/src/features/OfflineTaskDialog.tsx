@@ -9,6 +9,7 @@ import Select from '../components/ui/Select';
 import { Popup, Notice } from '../components/ui/Common';
 import Spinner from '../components/ui/Spinner';
 import './offline-task.css';
+import { isNonChineseLocale } from '../lib/appearance';
 
 type Mode = 'drive' | 'node';
 
@@ -45,7 +46,7 @@ function NodePicker({
   const {
     state: { locale },
   } = useApp();
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const candidates = nodes.filter((n) => n.mode === mode);
   const picked = candidates.find((n) => n.id === choice);
   const online = candidates.filter((n) => n.health === 'online').length;
@@ -172,7 +173,7 @@ export default function OfflineTaskDialog() {
   const [link, change] = useState('');
   const [torrent, setTorrent] = useState<File>();
   const [source, setSource] = useState('link');
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   const [choice, select] = useState('');
   const [destination, setDestination] = useState<Mode>();
   const [folder, setFolder] = useState(state.currentFolderId || 'root');

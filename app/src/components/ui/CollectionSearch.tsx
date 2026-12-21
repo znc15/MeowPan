@@ -1,6 +1,7 @@
 import { useRef } from 'react';
 import { Search, X } from 'lucide-react';
 import { useApp } from '../../lib/store';
+import { isNonChineseLocale } from '../../lib/appearance';
 
 export default function CollectionSearch({
   label,
@@ -45,7 +46,7 @@ export default function CollectionSearch({
           type="button"
           className="md-btn-text grid h-8 w-8 shrink-0 place-items-center rounded-full"
           disabled={disabled}
-          aria-label={state.locale === 'en-US' ? 'Clear search' : '清除搜索'}
+          aria-label={isNonChineseLocale(state.locale) ? 'Clear search' : '清除搜索'}
           onClick={clear}
         >
           <X size={16} />

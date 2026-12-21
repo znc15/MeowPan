@@ -6,12 +6,13 @@ import { useApp } from '../../lib/store';
 import { Icon } from '../ui/Icon';
 import { useCopyTasks, useOperationFeedback } from './fileUtils';
 import FolderPicker from './FolderPicker';
+import { isNonChineseLocale } from '../../lib/appearance';
 
 export function MoveDialog({ ids, copy = false }: { ids: string[]; copy?: boolean }) {
   const { state, set, closeModal, refreshFiles, refreshUser } = useApp();
   const notify = useOperationFeedback();
   const { showQueue, notifySubmitted } = useCopyTasks();
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   const [target, setTarget] = useState({ id: 'root', name: en ? 'My files' : '我的文件' });
   const [keepBoth, setKeepBoth] = useState(copy);
   // Refreshing after a partial success can replace the whole visible page.

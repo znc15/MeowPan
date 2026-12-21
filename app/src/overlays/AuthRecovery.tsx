@@ -1,12 +1,13 @@
-import { useRef, useState, type FormEvent } from 'react';
-import { ApiError, requestRaw } from '../lib/api';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { ApiError, api } from '../lib/api';
 import { Icon } from '../components/ui/Icon';
 import { authErrorText, localizedFieldErrors, type AuthCopy } from './AuthText';
 
 type FieldErrors = Record<string, string>;
 
 const labelClass = 'mb-1.5 block text-[12px] font-medium md-text-variant';
-const inputClass = 'md-container md-text h-12 w-full rounded-[12px] px-4 text-[15px] lg:h-11';
+const inputClass =
+  'md-container mp-hairline md-text h-12 w-full rounded-[12px] px-4 text-[15px] lg:h-11';
 const errorTextStyle = { color: 'var(--rx-red-11)' };
 const invalidInputStyle = { boxShadow: 'inset 0 0 0 1px var(--rx-red-8)' };
 const eyeButtonClass =
@@ -53,20 +54,96 @@ function ErrorBanner({ message }: { message: string }) {
 export function AuthResetRequest({
   copy,
   initialEmail,
+  smtpEnabled = true,
   onBack,
 }: {
   copy: AuthCopy;
   initialEmail: string;
+  smtpEnabled?: boolean;
   onBack: () => void;
 }) {
+  const en = copy.locale !== 'zh-CN';
   const [email, setEmail] = useState(initialEmail);
   const [sent, setSent] = useState(false);
+  const [done, setDone] = useState(false);
   const [lastEmail, setLastEmail] = useState('');
   const [resent, setResent] = useState(false);
+  const [cooldown, setCooldown] = useState(0);
   const [busy, setBusy] = useState(false);
   const [fieldError, setFieldError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const [code, setCode] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [codeFieldErrors, setCodeFieldErrors] = useState<FieldErrors>({});
+
   const emailRef = useRef<HTMLInputElement>(null);
+  const codeRef = useRef<HTMLInputElement>(null);
+  const passwordRef = useRef<HTMLInputElement>(null);
+  const confirmRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const timer = window.setInterval(() => {
+      setCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [cooldown]);
+
+  if (!smtpEnabled) {
+    return (
+      <div className="auth-recovery">
+        <div className="mb-5">
+          <h2
+            id="auth-heading"
+            className="text-[24px] font-bold tracking-tight md-text lg:text-[26px]"
+          >
+            {copy.recovery.requestTitle}
+          </h2>
+          <p id="auth-subheading" className="mt-1 text-[12px] md-text-variant">
+            {en ? 'Email recovery is not available yet.' : '当前站点尚未开启邮件找回服务'}
+          </p>
+        </div>
+        <div
+          role="status"
+          className="mp-status-warn mb-5 flex items-start gap-2.5 rounded-[12px] px-4 py-3.5 text-[13px] leading-relaxed"
+        >
+          <Icon name="alert-triangle" className="mt-0.5 h-4 w-4 shrink-0" />
+          <div className="min-w-0 space-y-1">
+            <div className="font-semibold">
+              {en ? 'SMTP mail is not configured' : '未配置 SMTP 邮件服务'}
+            </div>
+            <p className="text-[12px] opacity-90">
+              {en
+                ? 'Ask your site administrator to configure SMTP mail in Admin Settings, or reset your password directly from user management.'
+                : '请联系站点管理员在后台管理设置中配置 SMTP 邮件服务，或由管理员在用户管理中直接重置密码。'}
+            </p>
+          </div>
+        </div>
+        <button
+          id="auth-reset-back"
+          type="button"
+          autoFocus
+          onClick={onBack}
+          className="md-btn-filled md-ripple flex h-12 w-full items-center justify-center rounded-[12px] text-[15px] font-semibold lg:h-11"
+        >
+          {copy.recovery.backToLogin}
+        </button>
+      </div>
+    );
+  }
+
+  const clearCodeError = (key: string) => {
+    setCodeFieldErrors((prev) => {
+      if (!prev[key]) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  };
 
   const submitRequest = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -88,14 +165,13 @@ export function AuthResetRequest({
     setError(null);
     setFieldError(null);
     try {
-      await requestRaw<void>('/api/v1/auth/password-reset/request', {
-        method: 'POST',
-        body: { email: trimmed },
-      });
+      await api.auth.requestPasswordReset(trimmed);
       setEmail(trimmed);
       setLastEmail(trimmed);
       setResent(false);
+      setCooldown(60);
       setSent(true);
+      requestAnimationFrame(() => codeRef.current?.focus());
     } catch (err) {
       const fields = localizedFieldErrors(err, copy);
       if (fields.email) setFieldError(fields.email);
@@ -106,25 +182,109 @@ export function AuthResetRequest({
   };
 
   const resendRequest = async () => {
-    if (busy) return;
+    if (busy || cooldown > 0) return;
     const target = (lastEmail || email).trim();
     if (!target) return;
     setBusy(true);
     setError(null);
     setResent(false);
     try {
-      await requestRaw<void>('/api/v1/auth/password-reset/request', {
-        method: 'POST',
-        body: { email: target },
-      });
+      await api.auth.requestPasswordReset(target);
       setLastEmail(target);
       setResent(true);
+      setCooldown(60);
     } catch (err) {
       setError(authErrorText(err, copy));
     } finally {
       setBusy(false);
     }
   };
+
+  const submitInlineReset = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (busy) return;
+    setError(null);
+    const errors: FieldErrors = {};
+    if (code.trim().length !== 6) {
+      errors.code = en ? 'Enter the 6-digit verification code.' : '请输入 6 位邮箱验证码';
+    }
+    if (!newPassword) {
+      errors.password = copy.fieldErrors.newPasswordRequired;
+    } else if (Array.from(newPassword).length < 8) {
+      errors.password = copy.fieldErrors.passwordMin;
+    }
+    if (!confirmPassword) {
+      errors.confirm = copy.fieldErrors.confirmRequired;
+    } else if (confirmPassword !== newPassword) {
+      errors.confirm = copy.fieldErrors.confirmMismatch;
+    }
+    setCodeFieldErrors(errors);
+    if (Object.keys(errors).length > 0) {
+      if (errors.code) codeRef.current?.focus();
+      else if (errors.password) passwordRef.current?.focus();
+      else confirmRef.current?.focus();
+      return;
+    }
+
+    setBusy(true);
+    try {
+      await api.auth.confirmPasswordReset({
+        email: (lastEmail || email).trim(),
+        code: code.trim(),
+        new_password: newPassword,
+      });
+      setCode('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setDone(true);
+    } catch (err) {
+      const fields = localizedFieldErrors(err, copy);
+      if (fields.code || fields.verification_code || fields.password || fields.new_password) {
+        setCodeFieldErrors({
+          ...(fields.code || fields.verification_code
+            ? { code: fields.code || fields.verification_code }
+            : {}),
+          ...(fields.password || fields.new_password
+            ? { password: fields.password || fields.new_password }
+            : {}),
+        });
+      } else {
+        setError(authErrorText(err, copy));
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (done) {
+    return (
+      <div className="auth-recovery">
+        <div className="mb-5">
+          <div className="mp-status-success mb-3 inline-flex h-11 w-11 items-center justify-center rounded-full">
+            <Icon name="check-circle-2" className="h-5 w-5" />
+          </div>
+          <h2
+            id="auth-heading"
+            className="text-[24px] font-bold tracking-tight md-text lg:text-[26px]"
+          >
+            {copy.recovery.resetDoneTitle}
+          </h2>
+          <p id="auth-subheading" role="status" className="mt-1 text-[12px] md-text-variant">
+            {copy.recovery.resetDoneSubtitle}
+          </p>
+        </div>
+        <button
+          id="auth-reset-done-login"
+          type="button"
+          autoFocus
+          onClick={onBack}
+          className="md-btn-filled md-ripple flex h-12 w-full items-center justify-center rounded-[12px] text-[15px] font-semibold lg:h-11"
+        >
+          {copy.recovery.backToLogin}
+        </button>
+      </div>
+    );
+  }
 
   if (sent) {
     return (
@@ -137,41 +297,179 @@ export function AuthResetRequest({
             {copy.recovery.sentTitle}
           </h2>
           <p id="auth-subheading" className="mt-1 text-[12px] md-text-variant">
-            {copy.recovery.sentSubtitle}
+            {en
+              ? 'Enter the 6-digit code from your email below, or open the reset link directly.'
+              : '请查收邮件，直接打开重置链接或在下方输入 6 位验证码重设密码。'}
           </p>
         </div>
+
         <div
           role="status"
-          className="mp-status-info mb-5 flex items-start gap-2 rounded-[12px] px-3.5 py-3 text-[12px] font-medium"
+          className="mp-status-info mb-4 flex items-start gap-2 rounded-[12px] px-3.5 py-3 text-[12px] font-medium"
         >
           <Icon name="key-round" className="mt-0.5 h-4 w-4 shrink-0" />
           <span className="min-w-0 break-words">
             {copy.recovery.sentNotice(lastEmail || email)}
           </span>
         </div>
+
         {resent ? (
           <div
             role="status"
-            className="mp-status-success mb-5 flex items-start gap-2 rounded-[12px] px-3.5 py-3 text-[12px] font-medium"
+            className="mp-status-success mb-4 flex items-start gap-2 rounded-[12px] px-3.5 py-3 text-[12px] font-medium"
           >
             <Icon name="check-circle-2" className="mt-0.5 h-4 w-4 shrink-0" />
             <span className="min-w-0 break-words">{copy.recovery.resent}</span>
           </div>
         ) : null}
+
         {error ? <ErrorBanner message={error} /> : null}
-        <div className="auth-recovery-actions">
+
+        <form
+          id="auth-reset-code-form"
+          noValidate
+          className="space-y-3.5"
+          onSubmit={submitInlineReset}
+        >
+          <div>
+            <label htmlFor="auth-reset-code" className={labelClass}>
+              {en ? '6-digit verification code' : '6 位邮箱验证码'}
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                ref={codeRef}
+                id="auth-reset-code"
+                type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                maxLength={6}
+                placeholder="000000"
+                value={code}
+                onChange={(event) => {
+                  setCode(event.target.value.replace(/\D/g, '').slice(0, 6));
+                  clearCodeError('code');
+                  setError(null);
+                }}
+                aria-invalid={codeFieldErrors.code ? true : undefined}
+                className="md-container mp-hairline md-text h-11 min-w-0 flex-1 rounded-[12px] px-4 font-mono text-[15px] tracking-[0.2em]"
+                style={codeFieldErrors.code ? invalidInputStyle : undefined}
+              />
+              <button
+                id="auth-reset-resend"
+                type="button"
+                disabled={busy || cooldown > 0}
+                onClick={() => void resendRequest()}
+                className="md-btn-tonal md-ripple h-11 shrink-0 rounded-[12px] px-3.5 text-[12px] font-semibold disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {cooldown > 0
+                  ? `${cooldown}s`
+                  : busy
+                    ? copy.recovery.resending
+                    : copy.recovery.resend}
+              </button>
+            </div>
+            {codeFieldErrors.code ? (
+              <p role="alert" className="mt-1.5 text-[12px] font-medium" style={errorTextStyle}>
+                {codeFieldErrors.code}
+              </p>
+            ) : null}
+          </div>
+
+          <div>
+            <label htmlFor="auth-reset-inline-password" className={labelClass}>
+              {copy.recovery.newPassword}
+            </label>
+            <div className="relative">
+              <input
+                ref={passwordRef}
+                id="auth-reset-inline-password"
+                type={showNewPassword ? 'text' : 'password'}
+                autoComplete="new-password"
+                placeholder={copy.recovery.newPasswordPlaceholder}
+                value={newPassword}
+                onChange={(event) => {
+                  setNewPassword(event.target.value);
+                  clearCodeError('password');
+                  setError(null);
+                }}
+                aria-invalid={codeFieldErrors.password ? true : undefined}
+                className="md-container mp-hairline md-text h-11 w-full rounded-[12px] pr-11 pl-4 text-[15px]"
+                style={codeFieldErrors.password ? invalidInputStyle : undefined}
+              />
+              <button
+                type="button"
+                onClick={() => setShowNewPassword((v) => !v)}
+                className={eyeButtonClass}
+                aria-label={
+                  showNewPassword ? copy.recovery.hideNewPassword : copy.recovery.showNewPassword
+                }
+                aria-pressed={showNewPassword}
+              >
+                <Icon name={showNewPassword ? 'eye-off' : 'eye'} className="h-4 w-4" />
+              </button>
+            </div>
+            {codeFieldErrors.password ? (
+              <p role="alert" className="mt-1.5 text-[12px] font-medium" style={errorTextStyle}>
+                {codeFieldErrors.password}
+              </p>
+            ) : null}
+          </div>
+
+          <div>
+            <label htmlFor="auth-reset-inline-confirm" className={labelClass}>
+              {copy.recovery.confirmPassword}
+            </label>
+            <div className="relative">
+              <input
+                ref={confirmRef}
+                id="auth-reset-inline-confirm"
+                type={showConfirmPassword ? 'text' : 'password'}
+                autoComplete="new-password"
+                placeholder={copy.recovery.confirmPlaceholder}
+                value={confirmPassword}
+                onChange={(event) => {
+                  setConfirmPassword(event.target.value);
+                  clearCodeError('confirm');
+                  setError(null);
+                }}
+                aria-invalid={codeFieldErrors.confirm ? true : undefined}
+                className="md-container mp-hairline md-text h-11 w-full rounded-[12px] pr-11 pl-4 text-[15px]"
+                style={codeFieldErrors.confirm ? invalidInputStyle : undefined}
+              />
+              <button
+                type="button"
+                onClick={() => setShowConfirmPassword((v) => !v)}
+                className={eyeButtonClass}
+                aria-label={
+                  showConfirmPassword
+                    ? copy.recovery.hideConfirmPassword
+                    : copy.recovery.showConfirmPassword
+                }
+                aria-pressed={showConfirmPassword}
+              >
+                <Icon name={showConfirmPassword ? 'eye-off' : 'eye'} className="h-4 w-4" />
+              </button>
+            </div>
+            {codeFieldErrors.confirm ? (
+              <p role="alert" className="mt-1.5 text-[12px] font-medium" style={errorTextStyle}>
+                {codeFieldErrors.confirm}
+              </p>
+            ) : null}
+          </div>
+
           <button
-            id="auth-reset-resend"
-            type="button"
-            autoFocus
+            id="auth-reset-confirm-submit"
+            type="submit"
             disabled={busy}
             aria-busy={busy}
-            onClick={() => void resendRequest()}
-            className="md-btn-tonal md-ripple flex h-12 w-full items-center justify-center gap-2 rounded-[12px] text-[15px] font-semibold disabled:cursor-not-allowed disabled:opacity-60 lg:h-11"
+            className="md-btn-filled md-ripple mt-1 flex h-12 w-full items-center justify-center gap-2 rounded-[12px] text-[15px] font-semibold disabled:cursor-not-allowed disabled:opacity-60 lg:h-11"
           >
-            {busy ? <Spinner /> : <Icon name="refresh-cw" className="h-4 w-4" />}
-            <span>{busy ? copy.recovery.resending : copy.recovery.resend}</span>
+            {busy ? <Spinner /> : null}
+            <span>{busy ? copy.recovery.resetSubmitting : copy.recovery.resetSubmit}</span>
           </button>
+        </form>
+
+        <div className="auth-recovery-actions mt-3">
           <button
             id="auth-reset-change-email"
             type="button"
@@ -180,6 +478,10 @@ export function AuthResetRequest({
               setEmail(lastEmail || email);
               setSent(false);
               setResent(false);
+              setCode('');
+              setNewPassword('');
+              setConfirmPassword('');
+              setCodeFieldErrors({});
               setError(null);
               setFieldError(null);
             }}
@@ -334,10 +636,7 @@ export function AuthResetConfirm({
     }
     setBusy(true);
     try {
-      await requestRaw<void>('/api/v1/auth/password-reset/confirm', {
-        method: 'POST',
-        body: { token, password },
-      });
+      await api.auth.confirmPasswordReset({ token, new_password: password });
       setPassword('');
       setConfirm('');
       setDone(true);
@@ -460,7 +759,7 @@ export function AuthResetConfirm({
               }}
               aria-invalid={fieldErrors.password ? true : undefined}
               aria-describedby={fieldErrors.password ? 'auth-reset-pwd-error' : undefined}
-              className="md-container md-text h-12 w-full rounded-[12px] pr-11 pl-4 text-[15px] lg:h-11"
+              className="md-container mp-hairline md-text h-12 w-full rounded-[12px] pr-11 pl-4 text-[15px] lg:h-11"
               style={fieldErrors.password ? invalidInputStyle : undefined}
             />
             <button
@@ -506,7 +805,7 @@ export function AuthResetConfirm({
               }}
               aria-invalid={fieldErrors.confirm ? true : undefined}
               aria-describedby={fieldErrors.confirm ? 'auth-reset-confirm-error' : undefined}
-              className="md-container md-text h-12 w-full rounded-[12px] pr-11 pl-4 text-[15px] lg:h-11"
+              className="md-container mp-hairline md-text h-12 w-full rounded-[12px] pr-11 pl-4 text-[15px] lg:h-11"
               style={fieldErrors.confirm ? invalidInputStyle : undefined}
             />
             <button

@@ -19,6 +19,7 @@ import ShareCollectionPicker, {
   type Member,
 } from './ShareCollectionPicker';
 import './ShareCollection.css';
+import { isNonChineseLocale } from '../lib/appearance';
 
 export type ShareTarget =
   | { node_id: string; upload_only: true }
@@ -41,7 +42,7 @@ export function ViewSubmissions({ share }: { share: Share }) {
       className="md-btn-text mp-hairline flex shrink-0 items-center gap-1 rounded-[10px] px-3 py-1.5 text-[12px] font-semibold"
     >
       <Icon name="folder-input" className="h-3.5 w-3.5" />
-      {state.locale === 'en-US' ? 'View submissions' : '查看投稿'}
+      {isNonChineseLocale(state.locale) ? 'View submissions' : '查看投稿'}
     </button>
   );
 }
@@ -62,7 +63,7 @@ type FormProps =
 export function ShareForm(props: FormProps) {
   const { state, closeModal, refreshShares, toast } = useApp();
   const { locale, workspacePrefs: prefs } = state;
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const [items, setItems] = useState<Member[]>(() => {
     const files = props.edit ? props.edit.items : props.files;
     const parents = props.edit ? props.edit.parents : state.filePage?.parents;
@@ -408,7 +409,7 @@ export function EditShareCollection({ share }: { share: Share }) {
     closeModal,
     shareList,
   } = useApp();
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const [result, setResult] = useState<{ data: ShareCollectionDTO } | { error: unknown }>();
   const [version, setVersion] = useState(0);
   const reload = () => {

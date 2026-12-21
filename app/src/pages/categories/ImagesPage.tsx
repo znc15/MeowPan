@@ -35,7 +35,7 @@ export default function ImagesPage() {
     openFileMenu(file, rect.right, rect.bottom + 4);
   };
 
-  if (state.loadingFiles && state.files.length === 0) return <Spinner />;
+  if (state.loadingFiles && state.files.length === 0) return <Spinner centered />;
 
   if (state.filesError && state.files.length === 0) {
     return (

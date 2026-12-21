@@ -14,6 +14,7 @@ import FilesWorkspace from './pages/files/FilesWorkspace';
 import CommandPalette from './components/CommandPalette';
 import { NewFolderDialog } from './features/FileCreateDialogs';
 import { Icon } from './components/ui/Icon';
+import { isNonChineseLocale } from './lib/appearance';
 
 const InspectorPanel = lazy(() => import('./components/files/InspectorPanel'));
 const ImagesPage = lazy(() => import('./pages/categories/ImagesPage'));
@@ -72,7 +73,7 @@ export default function Workspace({
   const [dragging, setDragging] = useState(false);
   const [scanned, setScanned] = useState<number>();
   const reader = useRef<AbortController | null>(null);
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   const scanning = scanned !== undefined;
   const stopScan = () => reader.current?.abort();
   useEffect(() => {
@@ -175,13 +176,21 @@ export default function Workspace({
             onDrop={handleDrop}
           >
             <SheetHeader />
-            <div id="content-scroll" className="flex-1 overflow-y-auto px-4 pb-28 sm:px-5 lg:pb-24">
-              <div id="main-content">
+            <div
+              id="content-scroll"
+              className="relative flex-1 overflow-y-auto px-4 pb-28 sm:px-5 lg:pb-24"
+            >
+              {selectable && state.loadingFiles && state.files.length > 0 && (
                 <div
-                  key={`${state.nav}:${state.currentFolderId}:${state.viewMode}`}
-                  className={state.animateEntrance ? 'md-view-enter md-stagger' : ''}
+                  aria-hidden="true"
+                  className="pointer-events-none sticky top-0 z-20 -mx-4 mb-2 h-[2px] overflow-hidden sm:-mx-5"
                 >
-                  <Suspense fallback={<Spinner />}>
+                  <div className="md-progress-active h-full w-full" />
+                </div>
+              )}
+              <div id="main-content" className="flex min-h-full flex-col">
+                <div className="flex flex-1 flex-col">
+                  <Suspense fallback={<Spinner centered />}>
                     <PageBody />
                   </Suspense>
                 </div>

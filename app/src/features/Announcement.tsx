@@ -7,6 +7,7 @@ import { useResource, useAction } from '../lib/resources';
 import { Notice } from '../components/ui/Common';
 import Spinner from '../components/ui/Spinner';
 import Pagination from '../components/ui/Pagination';
+import { isNonChineseLocale } from '../lib/appearance';
 
 const base = '/api/v1/announcements';
 interface Bulletin {
@@ -65,7 +66,7 @@ export default function Announcement({
     return (
       <Prompt
         key={revision}
-        title={locale === 'en-US' ? 'Site announcement' : '站点公告'}
+        title={isNonChineseLocale(locale) ? 'Site announcement' : '站点公告'}
         content={message}
         dismiss={dismiss}
         confirm={() =>
@@ -102,7 +103,7 @@ function Prompt({
   const {
     state: { locale },
   } = useApp();
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const ref = useRef<HTMLDialogElement>(null);
   const action = useAction();
   useEffect(() => {
@@ -114,11 +115,14 @@ function Prompt({
   return (
     <dialog
       ref={ref}
-      className="md-dialog m-auto w-[min(92vw,440px)] rounded-[var(--md-radius-sheet)] p-0"
+      className="mp-dialog-anim mp-announce-dialog md-dialog mp-hairline m-auto w-[min(92vw,440px)] rounded-[var(--md-radius-sheet)] p-0"
       aria-labelledby="announcement-heading"
       onCancel={(e) => {
         e.preventDefault();
         dismiss();
+      }}
+      onClick={(e) => {
+        if (e.currentTarget === e.target && !action.busy) dismiss();
       }}
     >
       <div className="mp-popup">
@@ -158,7 +162,7 @@ export function AnnouncementList({ refresh, stamp }: { refresh: () => void; stam
   const {
     state: { locale },
   } = useApp();
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const [page, turn] = useState(1);
   const [expanded, expand] = useState<string>();
   const params = useMemo(() => ({ page, stamp }), [page, stamp]);
@@ -236,7 +240,7 @@ function AnnouncementRow({
   const {
     state: { locale },
   } = useApp();
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const action = useAction();
   const when =
     item.starts_at && item.starts_at > item.updated_at ? item.starts_at : item.updated_at;
@@ -272,37 +276,47 @@ function AnnouncementRow({
             <time dateTime={when}>{formatDateTime(locale, when)}</time>
           </span>
         </span>
-        <ChevronDown size={16} className={open ? 'rotate-180' : ''} />
+        <ChevronDown
+          size={16}
+          className={`shrink-0 transition-transform duration-[250ms] ease-out ${open ? 'rotate-180' : 'rotate-0'}`}
+        />
       </button>
-      {open && (
-        <div className="space-y-3 pb-4">
-          <p className="whitespace-pre-wrap leading-relaxed [overflow-wrap:anywhere]">
-            {item.content}
-          </p>
-          <Notice error={action.error} />
-          <div className="flex flex-wrap items-center justify-between gap-1">
-            <span className="mp-sub">
-              {item.ends_at && (en ? 'Ends ' : '截止 ') + formatDateTime(locale, item.ends_at)}
-            </span>
-            {item.read_at ? (
-              <span className="mp-sub inline-flex items-center gap-1">
-                <Check size={14} />
-                {en ? 'Read' : '已读'}
+      <div
+        inert={!open}
+        aria-hidden={!open || undefined}
+        className="mp-announce-collapse"
+        data-open={open ? 'true' : 'false'}
+      >
+        <div className="overflow-hidden">
+          <div className="space-y-3 pb-4">
+            <p className="whitespace-pre-wrap leading-relaxed [overflow-wrap:anywhere]">
+              {item.content}
+            </p>
+            <Notice error={action.error} />
+            <div className="flex flex-wrap items-center justify-between gap-1">
+              <span className="mp-sub">
+                {item.ends_at && (en ? 'Ends ' : '截止 ') + formatDateTime(locale, item.ends_at)}
               </span>
-            ) : (
-              <button
-                className="mp-tonal"
-                type="button"
-                disabled={action.busy}
-                onClick={() => void action.run(() => markRead(item), '', refresh)}
-              >
-                <Check size={16} />
-                {en ? 'Mark read' : '标为已读'}
-              </button>
-            )}
+              {item.read_at ? (
+                <span className="mp-sub inline-flex items-center gap-1">
+                  <Check size={14} />
+                  {en ? 'Read' : '已读'}
+                </span>
+              ) : (
+                <button
+                  className="mp-tonal"
+                  type="button"
+                  disabled={action.busy}
+                  onClick={() => void action.run(() => markRead(item), '', refresh)}
+                >
+                  <Check size={16} />
+                  {en ? 'Mark read' : '标为已读'}
+                </button>
+              )}
+            </div>
           </div>
         </div>
-      )}
+      </div>
     </article>
   );
 }

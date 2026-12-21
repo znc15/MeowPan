@@ -5,6 +5,7 @@ import { folderPageSize, folderPath, listChildFolders } from '../../lib/browse';
 import { formatError } from '../../lib/i18n/errors';
 import { useApp } from '../../lib/store';
 import { Icon } from '../ui/Icon';
+import { isNonChineseLocale } from '../../lib/appearance';
 
 interface FolderPickerProps {
   value: string;
@@ -24,7 +25,7 @@ export default function FolderPicker({
   name,
 }: FolderPickerProps) {
   const { locale, filePage } = useApp().state;
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const crumbs = useRef<HTMLDivElement>(null);
   const [request, setRequest] = useState(() => ({
     parent: value,

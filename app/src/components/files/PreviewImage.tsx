@@ -3,11 +3,12 @@ import { Maximize, Minus, Plus, RotateCw, Undo2 } from 'lucide-react';
 import type { FileItem } from '../../lib/types';
 import { useApp } from '../../lib/store';
 import Spinner from '../ui/Spinner';
+import { isNonChineseLocale } from '../../lib/appearance';
 
 type Props = { file: FileItem; url: string; onError: () => void };
 
 export default function PreviewImage({ file, url, onError }: Props) {
-  const en = useApp().state.locale === 'en-US';
+  const en = isNonChineseLocale(useApp().state.locale);
   const viewport = useRef<HTMLDivElement>(null);
   const drag = useRef<{ x: number; y: number } | null>(null);
   const [box, setBox] = useState({ width: 0, height: 0 });

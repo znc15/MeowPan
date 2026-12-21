@@ -175,6 +175,11 @@ export default function TransferDetails({ item: t, en }: { item: Transfer; en: b
         {policyId && !t.directory && (
           <Field label={en ? 'Storage' : '存储策略'}>{policy?.label || policyId}</Field>
         )}
+        {t.status === 'completing' && !download && (
+          <Field label={en ? 'Stage' : '当前阶段'}>
+            {en ? 'Syncing to storage...' : '正在同步至存储...'}
+          </Field>
+        )}
         {u && u.totalParts > 0 && (
           <Field label={en ? 'Upload route' : '上传方式'}>{routes[u.route]}</Field>
         )}

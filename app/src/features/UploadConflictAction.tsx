@@ -5,6 +5,7 @@ import { useApp } from '../lib/store';
 import type { UploadResolution } from '../lib/api';
 import type { Transfer } from '../lib/types';
 import { resolveUploadConflicts } from './upload';
+import { isNonChineseLocale } from '../lib/appearance';
 
 type Choice = UploadResolution['conflict'] | 'skip';
 
@@ -13,7 +14,7 @@ function ConflictDialog({ item, matches }: { item: Transfer; matches: Transfer[]
     state: { locale },
     closeModal,
   } = useApp();
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const [all, setAll] = useState(false);
   const [choice, setChoice] = useState<Choice>('keep_both');
   const targets = all ? matches : [item];
@@ -146,7 +147,7 @@ export default function UploadConflictAction({
     state: { locale },
     openModal,
   } = useApp();
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   return (
     <button
       type="button"

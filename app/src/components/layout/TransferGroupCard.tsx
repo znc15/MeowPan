@@ -115,8 +115,8 @@ function GroupRate({
   } else if (last && confirmedBytes > last.bytes && now > last.at) {
     setSamples(recordConfirmedSample(samples, confirmedBytes, now));
   }
-  const recent = recentBatchSpeed(samples, now);
-  const speed = recent > 0 ? recent : groupSpeed(items, now);
+  const live = groupSpeed(items, now);
+  const speed = live > 0 ? live : recentBatchSpeed(samples, now);
   if (speed <= 0 || remaining <= 0) return null;
   return (
     <span className="mp-transfer-group-rate tabular-nums" data-transfer-rate>
@@ -151,6 +151,10 @@ export default function TransferGroupCard({
   onRetry,
 }: Props) {
   const labels = english ? en : zh;
+  const syncing =
+    group.state === 'uploading' &&
+    group.items.some((item) => item.status === 'completing') &&
+    group.remainingBytes === 0;
   const progress = group.progress;
   const percent = Math.max(0, Math.min(100, progress ?? group.doneRatio));
   const ariaValue = Math.round(percent);
@@ -212,7 +216,7 @@ export default function TransferGroupCard({
         aria-valuetext={ariaText}
       >
         <div
-          className="h-full rounded-full"
+          className={`h-full rounded-full${syncing ? ' md-progress-active' : ''}`}
           style={{ width: `${percent}%`, backgroundColor: barColor(group.state) }}
         />
       </div>
@@ -227,7 +231,11 @@ export default function TransferGroupCard({
           <span className="mp-transfer-group-percent tabular-nums">{Math.round(percent)}%</span>
         ) : null}
       </div>
-      {group.state === 'uploading' && group.remainingBytes > 0 ? (
+      {syncing ? (
+        <span className="mp-transfer-group-rate text-[var(--rx-blue-11)]" data-transfer-rate>
+          {english ? 'Syncing to storage...' : '正在同步至存储...'}
+        </span>
+      ) : group.state === 'uploading' && group.remainingBytes > 0 ? (
         <GroupRate
           items={group.items}
           confirmedBytes={group.confirmedBytes}

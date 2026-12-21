@@ -1,4 +1,5 @@
 import type { Locale } from '../lib/i18n';
+import { isNonChineseLocale } from '../lib/appearance';
 
 export interface ApiDocsScope {
   name: string;
@@ -134,23 +135,100 @@ export interface ApiDocsCopy {
   };
 }
 
-export const TAG_LABELS: Record<string, Record<Locale, string>> = {
-  Bootstrap: { 'zh-CN': '启动配置', 'en-US': 'Bootstrap' },
-  Auth: { 'zh-CN': '认证与账号', 'en-US': 'Auth and accounts' },
-  Files: { 'zh-CN': '文件与目录', 'en-US': 'Files and folders' },
-  Uploads: { 'zh-CN': '上传', 'en-US': 'Uploads' },
-  Shares: { 'zh-CN': '分享与外链', 'en-US': 'Shares and links' },
-  Trash: { 'zh-CN': '回收站', 'en-US': 'Trash' },
-  OAuth: { 'zh-CN': 'OAuth 授权', 'en-US': 'OAuth' },
-  GoogleDrive: { 'zh-CN': '外部云盘连接', 'en-US': 'External drives' },
-  Jobs: { 'zh-CN': '异步任务', 'en-US': 'Jobs' },
-  Billing: { 'zh-CN': '计费与钱包', 'en-US': 'Billing' },
-  WebDAV: { 'zh-CN': 'WebDAV', 'en-US': 'WebDAV' },
-  Admin: { 'zh-CN': '管理员', 'en-US': 'Admin' },
+export const TAG_LABELS: Record<
+  string,
+  Partial<Record<Locale, string>> & { 'zh-CN': string; 'en-US': string }
+> = {
+  Bootstrap: {
+    'zh-CN': '启动配置',
+    'zh-TW': '啟動設定',
+    'en-US': 'Bootstrap',
+    'ja-JP': '起動設定',
+    'fr-FR': 'Démarrage',
+  },
+  Auth: {
+    'zh-CN': '认证与账号',
+    'zh-TW': '驗證與帳號',
+    'en-US': 'Auth and accounts',
+    'ja-JP': '認証とアカウント',
+    'fr-FR': 'Authentification et comptes',
+  },
+  Files: {
+    'zh-CN': '文件与目录',
+    'zh-TW': '檔案與資料夾',
+    'en-US': 'Files and folders',
+    'ja-JP': 'ファイルとフォルダ',
+    'fr-FR': 'Fichiers et dossiers',
+  },
+  Uploads: {
+    'zh-CN': '上传',
+    'zh-TW': '上傳',
+    'en-US': 'Uploads',
+    'ja-JP': 'アップロード',
+    'fr-FR': 'Téléversements',
+  },
+  Shares: {
+    'zh-CN': '分享与外链',
+    'zh-TW': '分享與連結',
+    'en-US': 'Shares and links',
+    'ja-JP': '共有とリンク',
+    'fr-FR': 'Partages et liens',
+  },
+  Trash: {
+    'zh-CN': '回收站',
+    'zh-TW': '資源回收筒',
+    'en-US': 'Trash',
+    'ja-JP': 'ゴミ箱',
+    'fr-FR': 'Corbeille',
+  },
+  OAuth: {
+    'zh-CN': 'OAuth 授权',
+    'zh-TW': 'OAuth 授權',
+    'en-US': 'OAuth',
+    'ja-JP': 'OAuth 認証',
+    'fr-FR': 'OAuth',
+  },
+  GoogleDrive: {
+    'zh-CN': '外部云盘连接',
+    'zh-TW': '外部雲端連線',
+    'en-US': 'External drives',
+    'ja-JP': '外部ドライブ連携',
+    'fr-FR': 'Stockages externes',
+  },
+  Jobs: {
+    'zh-CN': '异步任务',
+    'zh-TW': '背景工作',
+    'en-US': 'Jobs',
+    'ja-JP': 'バックグラウンドジョブ',
+    'fr-FR': 'Tâches',
+  },
+  Billing: {
+    'zh-CN': '计费与钱包',
+    'zh-TW': '計費與錢包',
+    'en-US': 'Billing',
+    'ja-JP': '課金とウォレット',
+    'fr-FR': 'Facturation',
+  },
+  WebDAV: {
+    'zh-CN': 'WebDAV',
+    'zh-TW': 'WebDAV',
+    'en-US': 'WebDAV',
+    'ja-JP': 'WebDAV',
+    'fr-FR': 'WebDAV',
+  },
+  Admin: {
+    'zh-CN': '管理员',
+    'zh-TW': '管理員',
+    'en-US': 'Admin',
+    'ja-JP': '管理者',
+    'fr-FR': 'Administration',
+  },
 };
 
 export function tagLabel(tag: string, locale: Locale): string {
-  return TAG_LABELS[tag]?.[locale] ?? tag;
+  const entry = TAG_LABELS[tag];
+  if (!entry) return tag;
+  return entry[locale] ?? (locale === 'zh-TW' ? entry['zh-CN'] : entry['en-US']);
 }
 
 function buildExamples(locale: Locale, baseUrl: string): ApiDocsExample[] {
@@ -178,7 +256,7 @@ curl -I "${baseUrl}/files/<file_id>/preview" \\
   -H 'If-Match: "<etag>"' \\
   -H "Content-Type: application/json" \\
   -d '{"display_name":"<new_name>"}'`;
-  if (locale === 'en-US') {
+  if (isNonChineseLocale(locale)) {
     return [
       {
         id: 'bearer',
@@ -302,7 +380,7 @@ const ZH: ApiDocsCopy = {
       '登录后使用 HttpOnly 会话 Cookie。POST、PUT、PATCH、DELETE 请求需携带 X-CSRF-Token，可从 GET /api/v1/bootstrap 或 GET /api/v1/auth/me 获取。',
     tokenTitle: '个人 API 令牌',
     tokenBody:
-      '请求头使用 Authorization: Bearer <personal_token>，无需 Cookie。令牌在个人中心或通过 POST /api/v1/auth/tokens 创建，完整值仅在创建响应返回一次。',
+      '请求头使用 Authorization: Bearer <personal_token>，无需 Cookie。令牌在个人设置或通过 POST /api/v1/auth/tokens 创建，完整值仅在创建响应返回一次。',
     scopeTitle: '个人令牌范围',
     scopeIntro:
       'folder_list 与 folder_read 创建时必须传入本人的非根目录 folder_id；read 与 write 保留既有范围且不传 folder_id。',
@@ -504,7 +582,7 @@ const EN: ApiDocsCopy = {
       'After signing in, requests use an HttpOnly session cookie. POST, PUT, PATCH, and DELETE require X-CSRF-Token from GET /api/v1/bootstrap or GET /api/v1/auth/me.',
     tokenTitle: 'Personal API token',
     tokenBody:
-      'Send Authorization: Bearer <personal_token>; no cookie is required. Create tokens in your profile or with POST /api/v1/auth/tokens. The full value is returned only once in the creation response.',
+      'Send Authorization: Bearer <personal_token>; no cookie is required. Create tokens in Personal settings or with POST /api/v1/auth/tokens. The full value is returned only once in the creation response.',
     scopeTitle: 'Personal token scopes',
     scopeIntro:
       'folder_list and folder_read require folder_id set to one of your own non-root folders at creation. read and write keep their existing scopes and must not include folder_id.',
@@ -701,5 +779,11 @@ const EN: ApiDocsCopy = {
 
 export const API_DOCS_COPY: Record<Locale, ApiDocsCopy> = {
   'zh-CN': ZH,
+  'zh-TW': ZH,
   'en-US': EN,
+  'ja-JP': EN,
+  'fr-FR': EN,
+  'de-DE': EN,
+  'ko-KR': EN,
+  'es-ES': EN,
 };

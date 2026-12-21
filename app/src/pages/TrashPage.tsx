@@ -7,9 +7,11 @@ import Pagination from '../components/ui/Pagination';
 import CollectionSearch from '../components/ui/CollectionSearch';
 import { api, ApiError, formatApiErrorMessage } from '../lib/api';
 import { formatBytes, getFileMeta } from '../lib/format';
+import { useKeepPrevious } from '../lib/resources';
 import { mapTrashDTO, useApp } from '../lib/store';
 import type { TrashItem } from '../lib/types';
 import './trash-page.css';
+import { isNonChineseLocale } from '../lib/appearance';
 
 function formatBytesSafe(bytes: number): string {
   return bytes > 0 ? formatBytes(bytes) : '0 B';
@@ -48,7 +50,7 @@ function RestoreResolverDialog({
   initialIssue: 'missing_parent' | 'conflict';
 }) {
   const { state, toast, closeModal, refreshFiles, refreshTrash, refreshUser } = useApp();
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   const [step, setStep] = useState<'missing_parent' | 'conflict'>(initialIssue);
   const [choice, setChoice] = useState<string>('root');
   const [busy, setBusy] = useState(false);
@@ -196,7 +198,7 @@ function RestoreResolverDialog({
 
 function PurgeDialog({ item }: { item: TrashItem }) {
   const { state, toast, closeModal, refreshTrash, refreshUser } = useApp();
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -284,7 +286,7 @@ function PurgeDialog({ item }: { item: TrashItem }) {
 
 function EmptyTrashDialog({ total, totalBytes }: { total: number; totalBytes: number }) {
   const { state, toast, closeModal, refreshTrash, refreshUser } = useApp();
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -370,9 +372,11 @@ export default function TrashPage() {
     trashList,
   } = useApp();
   const [restoringId, setRestoringId] = useState<string | null>(null);
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   const list = trashList.data;
-  const items = list?.items.map(mapTrashDTO) ?? [];
+  const lastList = useKeepPrevious(list ?? undefined, state.user.id);
+  const activeList = list ?? lastList ?? null;
+  const items = activeList?.items.map(mapTrashDTO) ?? [];
   const chosen = [...state.selectedIds];
   const selectedOnPage = items.filter((t) => state.selectedIds.has(t.id)).length;
   const toggleSelection = (targets: TrashItem[], checked: boolean) =>
@@ -384,8 +388,8 @@ export default function TrashPage() {
       }
       return next;
     });
-  const totalTrashSize = Number(list?.total_bytes);
-  const retentionDays = list?.retention_days;
+  const totalTrashSize = Number(activeList?.total_bytes);
+  const retentionDays = activeList?.retention_days;
 
   const handleRestore = async (item: TrashItem) => {
     setRestoringId(item.id);
@@ -411,6 +415,13 @@ export default function TrashPage() {
     }
   };
 
+  if (!activeList) {
+    if (trashList.error) {
+      return <CollectionError centered error={trashList.error} retry={trashList.refresh} />;
+    }
+    return <Spinner centered />;
+  }
+
   return (
     <div className="mp-trash-page">
       <div className="mb-3 flex">
@@ -423,11 +434,16 @@ export default function TrashPage() {
       </div>
       {trashList.error ? (
         <CollectionError error={trashList.error} retry={trashList.refresh} />
-      ) : !list ? (
-        <Spinner />
       ) : (
-        <>
-          {list.all_total > 0 && !state.trashSearch.trim() && (
+        <div
+          aria-busy={!list}
+          className={
+            !list
+              ? 'pointer-events-none opacity-60 transition-opacity duration-200 ease-out motion-reduce:transition-none'
+              : undefined
+          }
+        >
+          {activeList.all_total > 0 && !state.trashSearch.trim() && (
             <div className="md-container mb-2 flex flex-wrap items-center justify-between gap-3 rounded-[16px] p-4">
               <div className="flex items-center gap-3">
                 <div className="mp-status-error flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px]">
@@ -449,7 +465,9 @@ export default function TrashPage() {
                 id="empty-trash-btn"
                 disabled={!!restoringId}
                 onClick={() =>
-                  openModal(<EmptyTrashDialog total={list.all_total} totalBytes={totalTrashSize} />)
+                  openModal(
+                    <EmptyTrashDialog total={activeList.all_total} totalBytes={totalTrashSize} />,
+                  )
                 }
                 className="md-ripple ml-auto rounded-[10px] px-2 py-2 text-[12px] font-semibold text-[var(--rx-red-11)] hover:bg-[var(--rx-red-3)] disabled:opacity-50"
               >
@@ -457,7 +475,7 @@ export default function TrashPage() {
               </button>
             </div>
           )}
-          {(list.total > 0 || chosen.length > 0) && (
+          {(activeList.total > 0 || chosen.length > 0) && (
             <div className="mp-row mb-2 px-3.5">
               <label className="mr-auto inline-flex min-h-10 cursor-pointer items-center gap-3 text-[13px] font-semibold md-text">
                 <input
@@ -518,9 +536,9 @@ export default function TrashPage() {
             </div>
           )}
 
-          {list.total === 0 ? (
+          {activeList.total === 0 ? (
             <div className="md-container rounded-[16px] p-10 text-center text-[13px] md-text-variant">
-              {list.all_total === 0
+              {activeList.all_total === 0
                 ? en
                   ? 'Trash is empty'
                   : '回收站是空的'
@@ -597,10 +615,10 @@ export default function TrashPage() {
                 );
               })}
               <Pagination
-                page={list.page}
-                pages={list.total_pages}
-                total={list.total}
-                disabled={!!restoringId}
+                page={activeList.page}
+                pages={activeList.total_pages}
+                total={activeList.total}
+                disabled={!!restoringId || !list}
                 onChange={(next) => {
                   void trashList.refresh(next);
                   document.getElementById('content-scroll')?.scrollTo(0, 0);
@@ -608,7 +626,7 @@ export default function TrashPage() {
               />
             </div>
           )}
-        </>
+        </div>
       )}
     </div>
   );

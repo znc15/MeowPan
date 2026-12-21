@@ -7,6 +7,7 @@ import { messages } from '../lib/i18n';
 import { useAction } from '../lib/resources';
 import { useApp, type AppState } from '../lib/store';
 import { workspaceDefaults, type WorkspacePrefs } from '../lib/workspacePrefs';
+import { isNonChineseLocale } from '../lib/appearance';
 
 function Group({ icon, title, children }: { icon: ReactNode; title: string; children: ReactNode }) {
   return (
@@ -44,7 +45,7 @@ const filesKeys = [
 export default function WorkspaceSettings({ sharing }: { sharing: boolean }) {
   const { state, patch } = useApp();
   const { workspacePrefs: prefs, locale } = state;
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const t = messages[locale];
   const action = useAction();
   const fields = sharing ? sharingKeys : filesKeys;

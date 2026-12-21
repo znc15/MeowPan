@@ -7,7 +7,8 @@ import {
 } from 'react';
 import { Icon } from './ui/Icon';
 import Pagination from './ui/Pagination';
-import { getFileMeta } from '../lib/format';
+import { getItemVisualMeta } from '../lib/format';
+import { pickLocale } from '../lib/appearance';
 import { useApp } from '../lib/store';
 import { browseFiles, folderPath } from '../lib/browse';
 import { messages } from '../lib/i18n';
@@ -51,8 +52,8 @@ export default function CommandPalette() {
 function SearchDialog() {
   const { state, set, patch, toggleTheme, toast, openModal, goNav } = useApp();
   const { locale } = state;
-  const { nav, sidebar } = messages[locale];
-  const en = locale === 'en-US';
+  const { nav, sidebar } = pickLocale(locale, messages);
+  const en = locale !== 'zh-CN' && locale !== 'zh-TW';
   const label = en ? 'Search files, pages or actions' : '搜索文件、页面或操作';
   const clear = en ? 'Clear search' : '清除搜索';
   const dialog = useRef<HTMLDialogElement>(null);
@@ -101,7 +102,15 @@ function SearchDialog() {
             id: f.id,
             parent: f.parent_id || 'root',
             folder: f.kind === 'folder',
-            icon: f.kind === 'folder' ? 'folder' : getFileMeta(f.file_type).icon,
+            icon:
+              f.kind === 'folder'
+                ? 'folder'
+                : getItemVisualMeta({
+                    type: f.file_type,
+                    mediaKind: f.media_kind,
+                    mimeType: f.mime_type,
+                    name: f.display_name,
+                  }).icon,
             label: f.display_name,
             sub: folderPath(f.parent_id, page)
               .map((p) => (p.id === 'root' ? nav.files : p.name))
@@ -145,11 +154,10 @@ function SearchDialog() {
     addPage('billing', 'crown', en ? 'Plans and storage' : '会员与容量扩容');
   addPage('trash', 'trash-2', en ? 'Restore or delete' : '还原或清理文件');
   addPage(
-    'profile',
-    'user-round',
-    en ? 'Security, API tokens and WebDAV' : '账号安全、API Token 与 WebDAV',
+    'settings',
+    'sliders-horizontal',
+    en ? 'Account, security, storage and appearance' : '账户、安全、WebDAV、存储与外观',
   );
-  addPage('settings', 'sliders-horizontal', en ? 'Storage and appearance' : '存储策略与外观');
   if (state.user.role === 'admin') addPage('admin', 'shield', en ? 'Administration' : '管理员视图');
 
   const actions: PaletteItem[] = [
@@ -281,7 +289,7 @@ function SearchDialog() {
       ref={dialog}
       id="command-palette"
       aria-modal="true"
-      className="md-dialog md-text mx-auto mb-auto mt-[6dvh] w-[calc(100%_-_24px)] max-w-lg overflow-hidden rounded-[var(--md-radius-sheet)] p-0 backdrop:bg-black/45 sm:mt-[14dvh]"
+      className="mp-dialog-anim md-dialog md-text mp-hairline mx-auto mb-auto mt-[6dvh] w-[calc(100%_-_24px)] max-w-lg overflow-hidden rounded-[var(--md-radius-sheet)] p-0 sm:mt-[14dvh]"
       aria-label={en ? 'Command palette' : '命令面板'}
       onClick={(e) => {
         if (e.target === e.currentTarget) close();
@@ -299,11 +307,11 @@ function SearchDialog() {
         }
       }}
     >
-      <div className="flex max-h-[80dvh] flex-col p-3 sm:p-4">
-        <div className="relative flex shrink-0 items-center">
+      <div className="flex max-h-[80dvh] flex-col">
+        <div className="mp-hairline-b relative flex shrink-0 items-center px-3 py-2.5 sm:px-4">
           <Icon
             name="search"
-            className="pointer-events-none absolute left-3.5 h-4 w-4 md-text-variant"
+            className="pointer-events-none ml-1 h-4 w-4 shrink-0 md-text-variant"
           />
           <input
             ref={input}
@@ -320,15 +328,15 @@ function SearchDialog() {
             value={query}
             onChange={(e) => changeQuery(e.target.value)}
             onKeyDown={handleInputKeyDown}
-            className={`md-container-high md-text md-ctrl h-11 min-w-0 flex-1 pl-10 text-[13px] ${query ? 'pr-[88px]' : 'pr-[52px]'}`}
+            className="md-text h-10 min-w-0 flex-1 bg-transparent px-3 text-[14px] focus:outline-none focus-visible:outline-none"
           />
-          <div className="absolute right-1 flex items-center">
+          <div className="flex shrink-0 items-center gap-1">
             {query && (
               <button
                 type="button"
                 aria-label={clear}
                 title={clear}
-                className="md-btn-text md-ctrl-sm grid h-9 w-9 place-items-center"
+                className="md-btn-text md-ctrl-sm grid h-8 w-8 place-items-center"
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => {
                   changeQuery('');
@@ -342,7 +350,7 @@ function SearchDialog() {
               type="button"
               aria-label={en ? 'Close' : '关闭'}
               onClick={close}
-              className="md-btn-text md-ctrl-sm grid h-9 w-11 place-items-center text-[12px]"
+              className="md-btn-text mp-hairline md-ctrl-sm grid h-7 min-w-9 place-items-center px-2 text-[12px] font-medium"
             >
               <span className="hidden sm:inline">Esc</span>
               <span className="sm:hidden">{en ? 'Close' : '关闭'}</span>
@@ -355,7 +363,7 @@ function SearchDialog() {
           role="listbox"
           aria-label={en ? 'Results' : '搜索结果'}
           aria-busy={!current}
-          className="mt-3 max-h-[55dvh] space-y-1 overflow-y-auto overscroll-contain pr-0.5"
+          className="mp-scroll max-h-[54dvh] space-y-1.5 overflow-y-auto overscroll-contain p-2.5 sm:p-3"
         >
           {groups.map((group) => (
             <div key={group.title} role="group" aria-label={group.title} className="space-y-1">
@@ -412,13 +420,13 @@ function SearchDialog() {
           ))}
         </div>
         {!current ? (
-          <div role="status" className="px-2 py-3 text-[13px] md-text-variant">
+          <div role="status" className="px-4 py-3 text-[13px] md-text-variant">
             {en ? 'Searching files…' : '正在查找文件…'}
           </div>
         ) : current.error ? (
           <div
             role="alert"
-            className="mp-status-error flex items-center justify-between gap-2 rounded-lg px-3 py-1 text-[13px]"
+            className="mp-status-error mx-3 mb-2 flex items-center justify-between gap-2 rounded-lg px-3 py-1 text-[13px]"
           >
             <span className="break-words min-w-0">{current.error}</span>
             <button
@@ -435,10 +443,17 @@ function SearchDialog() {
           </div>
         ) : null}
         {current && pages > 1 && (
-          <div className="mp-hairline-t -mb-2 mt-2 shrink-0">
+          <div className="mp-hairline-t shrink-0 px-3">
             <Pagination page={current.page} pages={pages} onChange={changePage} />
           </div>
         )}
+        <div className="mp-hairline-t hidden shrink-0 items-center justify-between px-4 py-2 text-[12px] md-text-variant sm:flex">
+          <div className="flex items-center gap-3">
+            <span>↑↓ {en ? 'Navigate' : '选择'}</span>
+            <span>Enter {en ? 'Open' : '打开'}</span>
+          </div>
+          <span>Esc {en ? 'Close' : '关闭'}</span>
+        </div>
       </div>
     </dialog>
   );

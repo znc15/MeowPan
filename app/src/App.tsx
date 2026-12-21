@@ -2,7 +2,7 @@ import { Component, lazy, Suspense, useEffect, type ReactNode } from 'react';
 import Spinner from './components/ui/Spinner';
 import { AppProvider, useApp } from './lib/store';
 import { installShotHook } from './lib/shot';
-import { installMaterialRipple } from './lib/motion';
+import { normalizeLocale, pickLocale } from './lib/appearance';
 import { AdminGate, AdminSkeleton } from './pages/admin/AdminGate';
 import { useUploadQueue } from './features/upload';
 import { watchDownloads } from './features/fileDownload';
@@ -29,8 +29,6 @@ function Shell() {
   useEffect(() => {
     document.body.dataset.ready = '1';
   }, []);
-
-  useEffect(() => installMaterialRipple(), []);
 
   useEffect(() => {
     // A pinned desktop inspector must not become a blocking mobile drawer.
@@ -69,11 +67,11 @@ function Shell() {
   return (
     <div id="app" className="md-shell flex h-screen w-screen overflow-hidden">
       {state.authenticated && state.overlay !== 'share' && state.overlay !== 'auth' && (
-        <Suspense fallback={<Spinner className="w-full" />}>
+        <Suspense fallback={<Spinner centered className="w-full" />}>
           <Workspace startUploads={startUploads} />
         </Suspense>
       )}
-      <Suspense fallback={<Spinner className="md-shell fixed inset-0 z-50" />}>
+      <Suspense fallback={<Spinner centered className="md-shell fixed inset-0 z-50" />}>
         {state.overlay === 'home' ? <HomeOverlay /> : null}
         {state.overlay === 'share' ? <ShareOverlay /> : null}
         {state.overlay === 'auth' ? <AuthOverlay /> : null}
@@ -85,21 +83,65 @@ function Shell() {
 }
 
 function LoadFailure({ connection = false }: { connection?: boolean }) {
-  const en = document.documentElement.lang === 'en-US';
+  const locale = normalizeLocale(document.documentElement.lang);
+  const copy = pickLocale(locale, {
+    'zh-CN': {
+      connTitle: '暂时无法连接网盘',
+      errTitle: '页面加载失败',
+      retry: '重新连接',
+      reload: '重新加载页面',
+    },
+    'zh-TW': {
+      connTitle: '暫時無法連線至雲端硬碟',
+      errTitle: '頁面載入失敗',
+      retry: '重新連線',
+      reload: '重新載入頁面',
+    },
+    'en-US': {
+      connTitle: 'Could not connect to the drive',
+      errTitle: 'Page could not load',
+      retry: 'Retry',
+      reload: 'Reload page',
+    },
+    'ja-JP': {
+      connTitle: 'ドライブに接続できませんでした',
+      errTitle: 'ページを読み込めませんでした',
+      retry: '再接続',
+      reload: 'ページを再読み込み',
+    },
+    'fr-FR': {
+      connTitle: 'Impossible de se connecter au lecteur',
+      errTitle: 'Impossible de charger la page',
+      retry: 'Réessayer',
+      reload: 'Recharger la page',
+    },
+    'de-DE': {
+      connTitle: 'Verbindung zum Speicher fehlgeschlagen',
+      errTitle: 'Seite konnte nicht geladen werden',
+      retry: 'Erneut verbinden',
+      reload: 'Seite neu laden',
+    },
+    'ko-KR': {
+      connTitle: '드라이브에 연결할 수 없습니다',
+      errTitle: '페이지를 불러올 수 없습니다',
+      retry: '다시 연결',
+      reload: '페이지 새로고침',
+    },
+    'es-ES': {
+      connTitle: 'No se pudo conectar con la unidad',
+      errTitle: 'No se pudo cargar la página',
+      retry: 'Reintentar',
+      reload: 'Recargar página',
+    },
+  });
   return (
     <main className="md-shell grid min-h-dvh place-items-center p-6">
       <div role="alert" className="grid justify-items-center gap-4 text-center">
         <h1 className="text-lg font-semibold md-text">
-          {connection
-            ? en
-              ? 'Could not connect to the drive'
-              : '暂时无法连接网盘'
-            : en
-              ? 'Page could not load'
-              : '页面加载失败'}
+          {connection ? copy.connTitle : copy.errTitle}
         </h1>
         <button type="button" className="mp-button" onClick={() => location.reload()}>
-          {connection ? (en ? 'Retry' : '重新连接') : en ? 'Reload page' : '重新加载页面'}
+          {connection ? copy.retry : copy.reload}
         </button>
       </div>
     </main>

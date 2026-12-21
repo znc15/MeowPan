@@ -5,6 +5,7 @@ import { Notice, Popup } from '../components/ui/Common';
 import CollectionSearch from '../components/ui/CollectionSearch';
 import Select from '../components/ui/Select';
 import Spinner from '../components/ui/Spinner';
+import { isNonChineseLocale } from '../lib/appearance';
 
 export function usePagedList<T>(
   items: T[] | undefined,
@@ -85,7 +86,7 @@ export function ProfileReadout<T>({
       <div className="mp-stack !gap-2">
         <Notice error={source.error} />
         <button type="button" className="mp-text self-start" onClick={source.reload}>
-          {state.locale === 'en-US' ? 'Reload' : '重新加载'}
+          {isNonChineseLocale(state.locale) ? 'Reload' : '重新加载'}
         </button>
       </div>
     );
@@ -126,7 +127,7 @@ export function ProfileConfirm({
   doneMessage?: string;
 }) {
   const { state, closeModal } = useApp();
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   const a = useAction();
   return (
     <Popup title={title}>

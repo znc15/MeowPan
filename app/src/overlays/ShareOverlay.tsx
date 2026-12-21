@@ -24,6 +24,7 @@ import { LanguageButton } from '../lib/i18n/AppearanceButtons';
 import { formatError } from '../lib/i18n/errors';
 import { useApp } from '../lib/store';
 import ShareDocument from './ShareDocument';
+import { isNonChineseLocale } from '../lib/appearance';
 
 const SaveShare = lazy(() => import('../features/SaveShare'));
 const DropUpload = lazy(() => import('../features/DropUpload'));
@@ -72,7 +73,7 @@ function isExpired(iso?: string | null): boolean {
 }
 
 function describeShareError(err: unknown, locale: Locale): string {
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   if (err instanceof ApiError) {
     if (err.status === 404 || err.code === 'RESOURCE_NOT_FOUND')
       return en ? 'This link is unavailable or has expired.' : '分享不存在、已过期或已被撤销';
@@ -107,7 +108,7 @@ function itemCount(count: number, en: boolean) {
 }
 
 function CollectionLabel({ count }: { count?: number }) {
-  const en = useApp().state.locale === 'en-US';
+  const en = isNonChineseLocale(useApp().state.locale);
   return (
     <span
       id="share-collection-label"
@@ -171,7 +172,7 @@ function ShareErrorCard({
   showRetry?: boolean;
 }) {
   const { state, openOverlay, closeOverlay } = useApp();
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   const goLogin = useShareLogin();
 
   return (
@@ -245,7 +246,7 @@ function UnlockCard({
   onUnlocked: (unlocked: PublicShareDTO) => void;
 }) {
   const { locale } = useApp().state;
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const [code, setCode] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [unlockError, setUnlockError] = useState<string | null>(null);
@@ -411,7 +412,7 @@ function PreviewPanel({
   target: PreviewTarget;
   canDownload: boolean;
 }) {
-  const en = useApp().state.locale === 'en-US';
+  const en = isNonChineseLocale(useApp().state.locale);
   const kind = previewKind(target);
   const url = api.shares.publicPreviewUrl(token, target.id);
   const [failed, setFailed] = useState(false);
@@ -501,7 +502,7 @@ function PreviewPanel({
 }
 
 function NoPreviewCard() {
-  const en = useApp().state.locale === 'en-US';
+  const en = isNonChineseLocale(useApp().state.locale);
   return (
     <div className="md-container flex h-64 flex-col items-center justify-center gap-3 rounded-[20px] p-6 text-center">
       <div className="flex h-16 w-16 items-center justify-center rounded-2xl md-container-high md-text-variant">
@@ -619,7 +620,7 @@ function FolderBrowser({
   onSelectFile: (node: SharedNode) => void;
 }) {
   const { locale } = useApp().state;
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const folder = trail.at(-1)?.node ?? data.node;
   const canList = can(folder, 'list');
   const { position, changeFilter, loading, error: loadError, list, refresh } = browser;
@@ -919,7 +920,7 @@ function FolderBrowser({
 
 function CopyShareLink({ token }: { token: string }) {
   const { state, toast } = useApp();
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   const copy = async () => {
     const url = new URL('/s/' + encodeURIComponent(token), window.location.origin);
     const focus = new URLSearchParams(window.location.search).get('node_id');
@@ -951,7 +952,7 @@ function UnlockedView({
   collectionPosition?: FolderPosition;
 }) {
   const { state } = useApp();
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   const downloadsEnabled = !state.authReady || state.features.download_enabled !== false;
   const allowDownload = downloadsEnabled && data.allow_download === true;
   const rootNode = data.node;
@@ -1167,7 +1168,7 @@ function UnlockedView({
 
 function ShareBody({ token }: { token: string }) {
   const { locale } = useApp().state;
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const [load, setLoad] = useState<LoadState>({
     token: '',
     status: 'loading',
@@ -1296,7 +1297,7 @@ function ShareBody({ token }: { token: string }) {
 export default function ShareOverlay() {
   const { state, set, closeOverlay, shareList } = useApp();
   const goLogin = useShareLogin();
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   const overlayRef = useRef<HTMLDivElement>(null);
   const guestToken = state.guestShareToken?.trim() ?? '';
   const ownerShare = state.activeShareOverlayId

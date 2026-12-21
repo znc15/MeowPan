@@ -349,3 +349,22 @@
     padding-inline: 6px;
   }
 }
+
+.mp-announce-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 250ms ease-out,
+    opacity 250ms ease-out;
+}
+.mp-announce-collapse[data-open='true'] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mp-announce-collapse {
+    transition: none;
+  }
+}

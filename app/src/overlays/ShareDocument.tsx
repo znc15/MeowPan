@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import Spinner from '../components/ui/Spinner';
 import { useApp } from '../lib/store';
+import { isNonChineseLocale } from '../lib/appearance';
 
 const textLimit = 256 * 1024;
 
@@ -13,7 +14,7 @@ interface Props {
 }
 
 export default function ShareDocument({ name, url, pdf, canDownload, onError }: Props) {
-  const en = useApp().state.locale === 'en-US';
+  const en = isNonChineseLocale(useApp().state.locale);
   const unsupported = pdf && navigator.pdfViewerEnabled === false;
   const [content, setContent] = useState<{ value: string; truncated?: boolean }>();
 

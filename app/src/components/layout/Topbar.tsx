@@ -1,19 +1,20 @@
 import ThemeButton from '../ui/ThemeButton';
 import Notifications from '../../features/Notifications';
 import { SavedSearches } from '../../features/SavedSearches';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Icon } from '../ui/Icon';
+import { apiUrl } from '../../lib/api';
+import { SUPPORTED_LOCALES, pickLocale } from '../../lib/appearance';
 import { useApp, type AppState } from '../../lib/store';
 import { getAdvancedFilters } from '../../lib/select';
 import FileFilterPanel from './FileFilterPanel';
 import { MobileCreatePanel } from '../../features/FileCreateDialogs';
 import { usePolicyHint } from '../../features/policyApi';
 import { messages } from '../../lib/i18n';
-import { LanguageButton } from '../../lib/i18n/AppearanceButtons';
 import { driverName } from '../../lib/i18n/errors';
 import './Topbar.css';
 
-type PopoverKey = 'search-filter' | 'policy' | 'palette' | 'account';
+type PopoverKey = 'search-filter' | 'policy' | 'palette' | 'locale' | 'account';
 
 const SEED_OPTIONS: Array<{ value: AppState['seed']; bgClass: string }> = [
   { value: 'blue', bgClass: 'bg-[#0b57d0]' },
@@ -30,8 +31,11 @@ const DENSITY_OPTIONS = ['comfortable', 'compact'] as const;
 export default function Topbar() {
   const { state, set, patch, toast, goNav, openModal, logout } = useApp();
   const { locale } = state;
-  const { topbar: bar, appearance, nav } = messages[locale];
-  const en = locale === 'en-US';
+  const { topbar: bar, appearance, nav } = pickLocale(locale, messages);
+  const en = locale !== 'zh-CN' && locale !== 'zh-TW';
+  const [avatarBrokenUrl, setAvatarBrokenUrl] = useState<string | null>(null);
+  const currentLocaleOption =
+    SUPPORTED_LOCALES.find((item) => item.code === locale) ?? SUPPORTED_LOCALES[0];
 
   useEffect(() => {
     const close = () => {
@@ -40,6 +44,7 @@ export default function Topbar() {
         active === 'search-filter' ||
         active === 'policy' ||
         active === 'palette' ||
+        active === 'locale' ||
         active === 'account'
       ) {
         set('activePopover', null);
@@ -169,11 +174,18 @@ export default function Topbar() {
             className={
               fileView
                 ? 'md-btn-text md-ctrl-sm absolute left-1 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center'
-                : 'md-container-high md-ctrl flex h-9 w-full items-center gap-2 px-3 text-[13px] md-text-variant sm:h-10'
+                : 'md-container-high mp-hairline md-ctrl flex h-9 w-full items-center gap-2 px-3 text-[13px] md-text-variant transition-colors duration-[250ms] ease-out hover:border-[var(--md-primary)] sm:h-10'
             }
           >
-            <Icon name="search" className="h-4 w-4" />
-            {!fileView && <span className="truncate">{commandLabel}</span>}
+            <Icon name="search" className="h-4 w-4 shrink-0" />
+            {!fileView && (
+              <>
+                <span className="min-w-0 flex-1 truncate text-left">{commandLabel}</span>
+                <kbd className="mp-hairline hidden shrink-0 rounded-[6px] px-1.5 py-0.5 font-mono text-[12px] leading-none md-text-variant sm:inline">
+                  Ctrl K
+                </kbd>
+              </>
+            )}
           </button>
           {fileView && (
             <>
@@ -185,7 +197,7 @@ export default function Topbar() {
                 aria-label={bar.search}
                 title={bar.search}
                 placeholder={en ? 'Search files' : '搜索文件'}
-                className={`md-container-high md-text md-ctrl h-9 sm:h-10 w-full pl-10 text-[13px] placeholder:opacity-70 ${filters.length ? 'pr-[84px]' : state.search ? 'pr-[72px]' : 'pr-10'}`}
+                className={`md-container-high mp-hairline md-text md-ctrl h-9 w-full pl-10 text-[13px] placeholder:opacity-70 transition-colors duration-[250ms] ease-out focus:border-[var(--md-primary)] focus:outline-none focus-visible:outline-none sm:h-10 ${filters.length ? 'pr-[84px]' : state.search ? 'pr-[72px]' : 'pr-10'}`}
                 value={state.search}
                 onChange={(e) => set('search', e.target.value)}
               />
@@ -579,11 +591,66 @@ export default function Topbar() {
 
         <Notifications />
 
-        <LanguageButton
-          locale={locale}
-          onChange={(next) => set('locale', next)}
-          className="md-btn-organic-sq md-container-high md-text md-ripple md-ctrl flex h-9 w-9 shrink-0 items-center justify-center sm:h-10 sm:w-10"
-        />
+        {/* 8-Language Dropdown Switcher */}
+        <div className="relative shrink-0">
+          <button
+            id="locale-dropdown-btn"
+            type="button"
+            className="md-btn-organic-sq md-container-high md-text md-ripple md-ctrl flex h-9 items-center justify-center gap-1 px-2 text-[12px] font-semibold sm:h-10 sm:px-2.5"
+            aria-label={`${appearance.language}: ${currentLocaleOption.nativeLabel}`}
+            title={`${appearance.language}: ${currentLocaleOption.nativeLabel}`}
+            aria-haspopup="listbox"
+            aria-controls="locale-dropdown-menu"
+            aria-expanded={state.activePopover === 'locale'}
+            onClick={(e) => {
+              e.stopPropagation();
+              togglePopover('locale');
+            }}
+          >
+            <Icon name="languages" className="h-4 w-4 shrink-0" />
+            <span className="hidden xl:inline">{currentLocaleOption.shortLabel}</span>
+          </button>
+          <div
+            id="locale-dropdown-menu"
+            role="listbox"
+            aria-label={appearance.language}
+            className={`md-dropdown-menu mp-hairline absolute right-0 top-11 z-50 w-48 overflow-y-auto overscroll-contain rounded-[16px] p-1.5 sm:top-12${
+              state.activePopover === 'locale' ? ' open' : ''
+            }`}
+            style={{ maxHeight: 'min(22rem, calc(100dvh - 84px))', transformOrigin: 'top right' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {SUPPORTED_LOCALES.map((item) => {
+              const active = item.code === locale;
+              return (
+                <button
+                  key={item.code}
+                  type="button"
+                  role="option"
+                  aria-selected={active}
+                  lang={item.htmlLang}
+                  data-set-locale={item.code}
+                  className={`md-btn-text md-ripple flex w-full items-center justify-between gap-2 rounded-[10px] px-3 py-2 text-left text-[13px] transition-colors duration-[250ms] ease-out ${
+                    active
+                      ? 'bg-[var(--md-secondary-container)] font-semibold text-[var(--md-on-secondary-container)]'
+                      : 'font-medium'
+                  }`}
+                  onClick={() => {
+                    set('locale', item.code);
+                    set('activePopover', null);
+                  }}
+                >
+                  <span className="truncate">{item.nativeLabel}</span>
+                  {active ? (
+                    <Icon name="check" className="h-4 w-4 shrink-0" />
+                  ) : (
+                    <span className="shrink-0 text-[12px] md-text-variant">{item.shortLabel}</span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
         <ThemeButton
           id="mobile-theme-toggle-btn"
           className="md-btn-organic-sq md-container-high md-text md-ripple md-ctrl flex h-9 w-9 shrink-0 items-center justify-center sm:hidden"
@@ -598,7 +665,7 @@ export default function Topbar() {
           <button
             id="account-btn"
             type="button"
-            className="md-avatar-organic relative flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center text-[13px] font-bold text-white shadow-sm active:scale-95"
+            className="md-avatar-organic relative flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden text-[13px] font-bold text-white shadow-sm active:scale-95 sm:h-10 sm:w-10"
             style={{ backgroundColor: state.user.avatarBg }}
             aria-label={bar.account}
             title={bar.account}
@@ -609,9 +676,18 @@ export default function Topbar() {
               togglePopover('account');
             }}
           >
-            <span id="header-avatar-text" className="leading-none select-none">
-              {state.user.avatarText}
-            </span>
+            {state.user.avatarUrl && avatarBrokenUrl !== state.user.avatarUrl ? (
+              <img
+                src={apiUrl(state.user.avatarUrl)}
+                alt={state.user.name}
+                className="h-full w-full rounded-full object-cover"
+                onError={() => setAvatarBrokenUrl(state.user.avatarUrl ?? null)}
+              />
+            ) : (
+              <span id="header-avatar-text" className="leading-none select-none">
+                {state.user.avatarText}
+              </span>
+            )}
             <span
               className="pointer-events-none absolute bottom-0 right-0 h-2 w-2 rounded-full border-[0.5px] border-[var(--md-surface)]"
               style={{ backgroundColor: 'var(--rx-green-9)' }}
@@ -619,28 +695,21 @@ export default function Topbar() {
           </button>
           <div
             id="account-menu"
-            className={`md-dropdown-menu absolute right-0 top-11 z-50 w-64 overscroll-contain rounded-[16px] p-1.5 sm:top-12${
+            className={`md-dropdown-menu mp-hairline absolute right-0 top-11 z-50 w-60 overscroll-contain rounded-[16px] p-1.5 sm:top-12${
               state.activePopover === 'account' ? ' open' : ''
             }`}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="space-y-0.5">
               <button
-                id="acc-go-profile"
-                data-nav="profile"
-                type="button"
-                className="md-btn-text md-ripple flex w-full items-center gap-2.5 rounded-[10px] px-3 py-2 text-[13px] font-medium"
-                onClick={() => goNav('profile')}
-              >
-                <Icon name="user-round" className="h-4 w-4" />
-                <span>{nav.profile}</span>
-              </button>
-              <button
                 id="acc-go-settings"
                 data-nav="settings"
                 type="button"
                 className="md-btn-text md-ripple flex w-full items-center gap-2.5 rounded-[10px] px-3 py-2 text-[13px] font-medium"
-                onClick={() => goNav('settings')}
+                onClick={() => {
+                  patch({ settingsTab: 'account', profileTab: 'overview' });
+                  goNav('settings');
+                }}
               >
                 <Icon name="sliders-horizontal" className="h-4 w-4" />
                 <span>{nav.settings}</span>

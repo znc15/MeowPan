@@ -20,6 +20,7 @@ import { Notice, Popup } from '../components/ui/Common';
 import Pagination from '../components/ui/Pagination';
 import Spinner from '../components/ui/Spinner';
 import './link-center.css';
+import { isNonChineseLocale } from '../lib/appearance';
 
 type LinkStatus = 'active' | 'expired' | 'exhausted' | 'revoked';
 type StatusFilter = 'all' | LinkStatus;
@@ -127,7 +128,7 @@ async function copyText(text: string): Promise<boolean> {
 export default function LinkCenter() {
   const { state, closeModal, goNav, patch, toast, refreshFiles } = useApp();
   const { locale, features } = state;
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
 
   const [query, setQuery] = useState('');
   const [appliedQuery, setAppliedQuery] = useState('');

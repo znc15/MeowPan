@@ -2,11 +2,14 @@ import Spinner from '../../components/ui/Spinner';
 import { selectionClass } from '../../lib/select';
 import {
   useRef,
+  useState,
   type CSSProperties,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent,
 } from 'react';
 import { Columns3 } from 'lucide-react';
+import { apiUrl } from '../../lib/api';
+import { isNonChineseLocale, pickLocale } from '../../lib/appearance';
 import { messages } from '../../lib/i18n';
 import { useApp } from '../../lib/store';
 import {
@@ -16,7 +19,7 @@ import {
   usePageSelection,
   useFolderDrop,
 } from '../../components/files/BrowseItems';
-import { formatBytes, getFileMeta } from '../../lib/format';
+import { formatBytes, getItemVisualMeta, isAudioFile, type FileMeta } from '../../lib/format';
 import type { FileItem } from '../../lib/types';
 import { Icon } from '../../components/ui/Icon';
 import { getFolderVisual, useFileActions } from '../../components/files/fileUtils';
@@ -29,7 +32,95 @@ import {
 import EmptyFileList from '../../components/files/EmptyFileList';
 import './files-workspace.css';
 
-type CustomStyle = CSSProperties & { '--i'?: number };
+function mediaThumbnailUrl(file: Pick<FileItem, 'id' | 'version'>) {
+  return apiUrl(
+    '/api/v1/files/' +
+      encodeURIComponent(file.id) +
+      '/thumbnail?v=' +
+      encodeURIComponent(String(file.version ?? 1)),
+  );
+}
+
+function AudioCoverPreview({ file, meta }: { file: FileItem; meta: FileMeta }) {
+  const coverKey = `${file.id}:${file.version ?? 1}`;
+  const [cover, setCover] = useState<{ key: string; status: 'loaded' | 'error' } | null>(null);
+  const status = cover?.key === coverKey ? cover.status : 'loading';
+
+  const fallback = (
+    <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 bg-[var(--rx-purple-2)]">
+      <div
+        className={`flex h-14 w-14 items-center justify-center rounded-2xl border-[0.5px] border-[var(--rx-purple-6)] ${meta.bg} ${meta.text}`}
+      >
+        <Icon name="music" className="h-7 w-7" />
+      </div>
+    </div>
+  );
+
+  if (status === 'error') return fallback;
+
+  return (
+    <div className="relative h-full w-full">
+      {status !== 'loaded' && fallback}
+      <img
+        key={coverKey}
+        src={mediaThumbnailUrl(file)}
+        alt={file.name}
+        loading="lazy"
+        decoding="async"
+        draggable={false}
+        className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-[200ms] ease-out motion-reduce:transition-none ${
+          status === 'loaded' ? 'opacity-100' : 'opacity-0'
+        }`}
+        onLoad={() => setCover({ key: coverKey, status: 'loaded' })}
+        onError={() => setCover({ key: coverKey, status: 'error' })}
+      />
+    </div>
+  );
+}
+
+function VideoCoverPreview({ file, meta }: { file: FileItem; meta: FileMeta }) {
+  const coverKey = `${file.id}:${file.version ?? 1}`;
+  const [cover, setCover] = useState<{ key: string; status: 'loaded' | 'error' } | null>(null);
+  const status = cover?.key === coverKey ? cover.status : 'loading';
+
+  const fallback = (
+    <div
+      className={`flex h-14 w-14 items-center justify-center rounded-2xl ${meta.bg} ${meta.text}`}
+    >
+      <Icon name={meta.icon} className="h-7 w-7" />
+    </div>
+  );
+
+  if (status === 'error') return fallback;
+
+  return (
+    <div className="relative flex h-full w-full items-center justify-center">
+      {status !== 'loaded' && fallback}
+      <img
+        key={coverKey}
+        src={mediaThumbnailUrl(file)}
+        alt={file.name}
+        loading="lazy"
+        decoding="async"
+        draggable={false}
+        className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-[200ms] ease-out motion-reduce:transition-none ${
+          status === 'loaded' ? 'opacity-100' : 'opacity-0'
+        }`}
+        onLoad={() => setCover({ key: coverKey, status: 'loaded' })}
+        onError={() => setCover({ key: coverKey, status: 'error' })}
+      />
+      {status === 'loaded' && (
+        <span
+          aria-hidden="true"
+          data-video-play-badge
+          className="pointer-events-none absolute left-2 top-2 z-[1] flex h-7 w-7 items-center justify-center rounded-full border-[0.5px] border-white/25 bg-black/60 text-white backdrop-blur-[2px]"
+        >
+          <Icon name="play" className="h-3.5 w-3.5 translate-x-[0.5px] fill-current" />
+        </span>
+      )}
+    </div>
+  );
+}
 
 export default function FilesWorkspace() {
   const { state, set, patch, openModal, refreshFiles } = useApp();
@@ -39,8 +130,8 @@ export default function FilesWorkspace() {
   const selection = usePageSelection();
   const drop = useFolderDrop();
   const pointer = useRef<'mouse' | 'tap' | 'menu'>('mouse');
-  const en = state.locale === 'en-US';
-  const sort = messages[state.locale].sort;
+  const en = isNonChineseLocale(state.locale);
+  const sort = pickLocale(state.locale, messages).sort;
   const more = en ? 'More actions' : '更多操作';
   const download = en ? 'Download' : '下载';
   const share = en ? 'Share' : '分享';
@@ -49,10 +140,6 @@ export default function FilesWorkspace() {
     file.starred ? (en ? 'Unstar' : '取消星标') : en ? 'Star' : '加星标';
   const itemCount = (count: number) =>
     en ? `${count} item${count === 1 ? '' : 's'}` : `${count} 项`;
-  const animCls =
-    state.animateEntrance && !state.filePage?.next_cursor && !state.filePage?.prev_cursor
-      ? 'md-stagger'
-      : '';
 
   const goIntoFolder = (folderId: string) => {
     patch({
@@ -100,11 +187,7 @@ export default function FilesWorkspace() {
         data-select-id={file.id}
         checked={checked}
         aria-label={`${en ? 'Select' : '选择'} ${file.name}`}
-        className={
-          state.viewMode === 'grid'
-            ? selectionClass(checked, state.selectedIds.size)
-            : 'md-checkbox'
-        }
+        className={selectionClass(checked, state.selectedIds.size)}
         onChange={(e) =>
           selection.toggle(file.id, e.target.checked, (e.nativeEvent as MouseEvent).shiftKey)
         }
@@ -132,7 +215,7 @@ export default function FilesWorkspace() {
   };
 
   if (state.loadingFiles && state.files.length === 0) {
-    return <Spinner />;
+    return <Spinner centered />;
   }
 
   if (state.filesError && state.files.length === 0) {
@@ -176,7 +259,6 @@ export default function FilesWorkspace() {
   if (state.viewMode === 'grid') {
     const folders = files.filter((f) => f.type === 'folder');
     const regularFiles = files.filter((f) => f.type !== 'folder');
-    const fileStart = folders.length;
 
     return (
       <div className="mp-file-grid" onClick={handleWorkspaceClick} aria-busy={state.loadingFiles}>
@@ -186,12 +268,11 @@ export default function FilesWorkspace() {
               {en ? 'Folders' : '文件夹'}
             </div>
             <div className="md-folders-grid">
-              {folders.map((f, idx) => {
+              {folders.map((f) => {
                 const isSelected = state.selectedIds.has(f.id);
                 const fv = getFolderVisual(f);
                 const subCount = state.filePage?.child_counts[f.id];
-                const cardStyle: CustomStyle = {
-                  '--i': Math.min(idx, 10),
+                const cardStyle: CSSProperties = {
                   padding: 'var(--md-card-pad)',
                 };
                 return (
@@ -204,7 +285,7 @@ export default function FilesWorkspace() {
                     role="group"
                     aria-label={`${f.name} ${en ? 'folder' : '文件夹'}`}
                     style={cardStyle}
-                    className={`md-block-card md-ripple ${animCls} group relative flex cursor-pointer items-center gap-3 pr-2 ${
+                    className={`md-block-card md-ripple group relative flex cursor-pointer items-center gap-3 pr-2 ${
                       isSelected ? 'selected' : ''
                     }`}
                     {...itemEvents(f)}
@@ -264,11 +345,11 @@ export default function FilesWorkspace() {
               {en ? 'Files' : '文件'}
             </div>
             <div className="md-files-grid">
-              {regularFiles.map((f, idx) => {
-                const meta = getFileMeta(f.type);
+              {regularFiles.map((f) => {
+                const meta = getItemVisualMeta(f);
+                const audio = isAudioFile(f);
                 const isSelected = state.selectedIds.has(f.id);
-                const cardStyle: CustomStyle = {
-                  '--i': Math.min(fileStart + idx, 10),
+                const cardStyle: CSSProperties = {
                   padding: 'var(--md-card-pad)',
                 };
                 const thumbStyle: CSSProperties = { height: 'var(--md-thumb-h)' };
@@ -282,7 +363,7 @@ export default function FilesWorkspace() {
                     role="group"
                     aria-label={en ? f.name : `${f.name} ${meta.label}`}
                     style={cardStyle}
-                    className={`md-block-card md-ripple ${animCls} group relative flex cursor-pointer flex-col overflow-hidden ${
+                    className={`md-block-card md-ripple group relative flex cursor-pointer flex-col overflow-hidden ${
                       isSelected ? 'selected' : ''
                     }`}
                     {...itemEvents(f)}
@@ -343,6 +424,10 @@ export default function FilesWorkspace() {
                             </div>
                           }
                         />
+                      ) : audio ? (
+                        <AudioCoverPreview file={f} meta={meta} />
+                      ) : f.type === 'video' ? (
+                        <VideoCoverPreview file={f} meta={meta} />
                       ) : f.type === 'code' && f.previewCode ? (
                         <pre className="h-full w-full overflow-hidden p-3 font-mono text-[12px] leading-relaxed md-text-variant opacity-80">
                           {f.previewCode.slice(0, 180)}
@@ -355,7 +440,7 @@ export default function FilesWorkspace() {
                         </div>
                       )}
                       <div
-                        className="md-sheet absolute bottom-2 right-2 hidden items-center gap-0.5 rounded-[10px] p-1 opacity-0 mp-hairline pointer-events-none transition-opacity duration-150 group-hover:pointer-events-auto group-focus-within:pointer-events-auto group-hover:opacity-100 group-focus-within:opacity-100 sm:flex"
+                        className="md-sheet absolute bottom-2 right-2 hidden items-center gap-0.5 rounded-[10px] p-1 opacity-0 mp-hairline pointer-events-none transition-opacity duration-[250ms] ease-out group-hover:pointer-events-auto focus-within:pointer-events-auto group-hover:opacity-100 focus-within:opacity-100 sm:flex"
                         data-no-open="true"
                       >
                         <button
@@ -463,7 +548,7 @@ export default function FilesWorkspace() {
     >
       <table className="mp-file-list w-full table-fixed border-collapse text-left text-[13px]">
         <thead data-no-open="true">
-          <tr className="mp-hairline-b text-[12px] font-semibold md-text-variant">
+          <tr className="group mp-hairline-b text-[12px] font-semibold md-text-variant">
             <th scope="col" className="w-11">
               <label className="mp-file-check" title={selectPage}>
                 <input
@@ -476,7 +561,10 @@ export default function FilesWorkspace() {
                         !allSelected && files.some((file) => state.selectedIds.has(file.id));
                   }}
                   aria-label={selectPage}
-                  className="md-checkbox"
+                  className={selectionClass(
+                    allSelected || state.selectedIds.size > 0,
+                    state.selectedIds.size,
+                  )}
                   onChange={(e) => {
                     const checked = e.target.checked;
                     set('selectedIds', (prev) => {
@@ -546,8 +634,8 @@ export default function FilesWorkspace() {
           </tr>
         </thead>
         <tbody className="divide-y-[0.5px] divide-[var(--md-outline-variant)]">
-          {files.map((f, idx) => {
-            const meta = getFileMeta(f.type);
+          {files.map((f) => {
+            const meta = getItemVisualMeta(f);
             const isSelected = state.selectedIds.has(f.id);
             const children = state.filePage?.child_counts[f.id];
             const size =
@@ -567,7 +655,6 @@ export default function FilesWorkspace() {
                     .map(([k, v]) => `${k}: ${v}`)
                     .join('  ')
                 : '';
-            const rowStyle: CustomStyle = { '--i': Math.min(idx, 10) };
             return (
               <tr
                 key={f.id}
@@ -576,8 +663,7 @@ export default function FilesWorkspace() {
                 {...(f.type === 'folder' ? drop(f.id) : {})}
                 tabIndex={0}
                 aria-label={en ? f.name : `${f.name} ${meta.label}`}
-                style={rowStyle}
-                className={`md-list-row ${animCls} group cursor-pointer ${isSelected ? 'selected' : ''}`}
+                className={`md-list-row group cursor-pointer ${isSelected ? 'selected' : ''}`}
                 {...itemEvents(f)}
                 onKeyDown={(e) => selection.keyDown(e, f, openItem)}
               >

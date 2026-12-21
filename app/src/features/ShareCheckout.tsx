@@ -6,12 +6,13 @@ import type { Methods, Purchase } from '../lib/billingPayments';
 import { money } from '../lib/resources';
 import { useApp } from '../lib/store';
 import { PaymentPanel, useCheckoutResource } from './CheckoutDialog';
+import { isNonChineseLocale } from '../lib/appearance';
 
 type Access = Methods & { paid: boolean; order?: Purchase; price_cents: number };
 type Props = { token: string; priceCents: number; onPaid: () => void };
 
 export default function ShareCheckout({ token, priceCents, onPaid }: Props) {
-  const en = useApp().state.locale === 'en-US';
+  const en = isNonChineseLocale(useApp().state.locale);
   const path = '/api/v1/public/shares/' + encodeURIComponent(token) + '/checkout';
   const load = useCallback(() => requestData<Access>(path), [path]);
   const source = useCheckoutResource(load);

@@ -2,6 +2,7 @@ import { CategoryPicker, PickCategoryItems } from '../../features/Categories';
 import { Fragment, useEffect } from 'react';
 import { Icon } from '../ui/Icon';
 import { useApp, type AppState } from '../../lib/store';
+import { pickLocale } from '../../lib/appearance';
 import { messages } from '../../lib/i18n';
 import {
   clearedFileFilters,
@@ -14,23 +15,66 @@ import { isFileSearch } from '../../lib/browse';
 import { useFolderDrop } from '../files/BrowseItems';
 import OfflineTaskDialog from '../../features/OfflineTaskDialog';
 
-const SETTINGS_TABS: Array<{ id: AppState['settingsTab']; icon: string }> = [
+type UnifiedSettingsTab =
+  | 'account'
+  | 'security'
+  | 'files'
+  | 'sharing'
+  | 'policies'
+  | 'notifications'
+  | 'appearance'
+  | 'events';
+
+const SETTINGS_TABS: Array<{ id: UnifiedSettingsTab; icon: string }> = [
+  { id: 'account', icon: 'user-round' },
+  { id: 'security', icon: 'shield-check' },
   { id: 'files', icon: 'folder' },
   { id: 'sharing', icon: 'share-2' },
-  { id: 'account', icon: 'user-cog' },
-  { id: 'notifications', icon: 'bell' },
   { id: 'policies', icon: 'database' },
+  { id: 'notifications', icon: 'bell' },
   { id: 'appearance', icon: 'palette' },
+  { id: 'events', icon: 'activity' },
 ];
 
+function resolveSettingsTab(state: AppState): UnifiedSettingsTab {
+  if (state.nav === 'profile') {
+    if (state.profileTab === 'security') return 'security';
+    if (state.profileTab === 'dav' || state.profileTab === 'tokens') return 'files';
+    if (state.profileTab === 'events') return 'events';
+    return 'account';
+  }
+  if (state.settingsTab === 'account') {
+    if (state.profileTab === 'security') return 'security';
+    if (state.profileTab === 'events') return 'events';
+  }
+  return state.settingsTab;
+}
+
 export default function SheetHeader() {
-  const { state, set, patch, openModal, refreshFiles, shareList, trashList } = useApp();
+  const { state, set, patch, goNav, openModal, refreshFiles, shareList, trashList } = useApp();
   const drop = useFolderDrop();
   const { locale } = state;
-  const { sort, tabs, topbar, sidebar } = messages[locale];
-  const en = locale === 'en-US';
+  const { sort, tabs, topbar, sidebar } = pickLocale(locale, messages);
+  const en = locale !== 'zh-CN' && locale !== 'zh-TW';
   const sortOpen = state.activePopover === 'sort';
   const offlineEnabled = state.features.offline_enabled;
+  const isSettingsNav = state.nav === 'settings' || state.nav === 'profile';
+  const activeSettingsTab = resolveSettingsTab(state);
+
+  const settingsTabLabel = (id: UnifiedSettingsTab): string => {
+    if (id === 'security') return en ? 'Security' : '安全与会话';
+    if (id === 'events') return en ? 'Activity' : '操作动态';
+    if (id === 'account') return en ? 'Account' : '账户资料';
+    return tabs[id];
+  };
+
+  const pickSettingsTab = (id: UnifiedSettingsTab) => {
+    if (state.nav === 'profile') goNav('settings');
+    if (id === 'security') patch({ settingsTab: 'account', profileTab: 'security' });
+    else if (id === 'events') patch({ settingsTab: 'account', profileTab: 'events' });
+    else patch({ settingsTab: id, profileTab: 'overview' });
+    document.getElementById('content-scroll')?.scrollTo(0, 0);
+  };
 
   useEffect(() => {
     const close = () => {
@@ -65,7 +109,7 @@ export default function SheetHeader() {
     document
       .querySelector('#tag-filter-bar .active[data-settings-tab]')
       ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  }, [state.nav, state.settingsTab, locale]);
+  }, [state.nav, activeSettingsTab, locale]);
   const path = getBreadcrumbPath(state);
   const nestedResults = path.length > 2 && path.at(-1)?.id === 'search';
   const countLabel =
@@ -126,10 +170,7 @@ export default function SheetHeader() {
   };
 
   const hasFilterStrip =
-    state.nav === 'files' ||
-    state.nav === 'docs' ||
-    state.nav === 'media' ||
-    state.nav === 'settings';
+    state.nav === 'files' || state.nav === 'docs' || state.nav === 'media' || isSettingsNav;
 
   return (
     <div className="shrink-0 px-3.5 pt-3.5 pb-2.5 sm:px-5 sm:pt-5 sm:pb-3">
@@ -323,9 +364,7 @@ export default function SheetHeader() {
         {hasFilterStrip ? (
           <div
             id="tag-filter-bar"
-            className={
-              state.nav === 'settings' ? 'mp-settings-tabs py-0.5' : 'mp-chip-strip py-0.5'
-            }
+            className={isSettingsNav ? 'mp-settings-tabs py-0.5' : 'mp-chip-strip py-0.5'}
           >
             {searching && (
               <div
@@ -419,9 +458,9 @@ export default function SheetHeader() {
                   );
                 })
               : null}
-            {state.nav === 'settings'
+            {isSettingsNav
               ? SETTINGS_TABS.map((tb) => {
-                  const active = state.settingsTab === tb.id;
+                  const active = activeSettingsTab === tb.id;
                   return (
                     <button
                       key={tb.id}
@@ -431,13 +470,10 @@ export default function SheetHeader() {
                       className={`md-chip md-ripple flex h-9 items-center gap-1.5 rounded-[10px] px-3 text-[12px] font-medium leading-none${
                         active ? ' active' : ''
                       }`}
-                      onClick={() => {
-                        set('settingsTab', tb.id);
-                        document.getElementById('content-scroll')?.scrollTo(0, 0);
-                      }}
+                      onClick={() => pickSettingsTab(tb.id)}
                     >
                       <Icon name={tb.icon} className="h-3.5 w-3.5 shrink-0" />
-                      {tabs[tb.id]}
+                      {settingsTabLabel(tb.id)}
                     </button>
                   );
                 })

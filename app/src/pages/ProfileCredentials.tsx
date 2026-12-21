@@ -14,6 +14,7 @@ import {
   ProfileTools,
   usePagedList,
 } from './ProfileShared';
+import { isNonChineseLocale } from '../lib/appearance';
 
 type TokenState = 'active' | 'expired' | 'revoked';
 
@@ -37,7 +38,7 @@ function Credential({
   username?: string;
 }) {
   const { state, closeModal } = useApp();
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   const zh = {
     tokenTitle: 'API Token 已创建',
     davTitle: 'WebDAV 账号已创建',
@@ -78,7 +79,7 @@ function Credential({
 export function Tokens() {
   const { state, openModal } = useApp();
   const { locale } = state;
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const zh = {
     createTitle: '创建 API Token',
     name: '名称',
@@ -495,7 +496,7 @@ export function Tokens() {
 export function Accounts() {
   const { state, openModal } = useApp();
   const { locale } = state;
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const zh = {
     addressTitle: 'WebDAV 挂载地址',
     accountsTitle: '挂载账号',
@@ -742,7 +743,7 @@ export function Accounts() {
 
 function DAVForm({ account, reload }: { account?: DAVAccount; reload: () => void }) {
   const { state, openModal, closeModal } = useApp();
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   const zh = {
     editTitle: '编辑 WebDAV 账号',
     newTitle: '新建 WebDAV 账号',

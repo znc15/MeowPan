@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { Upload, Share2 } from 'lucide-react';
 import { ApiError, requestData, requestRaw, type NodeDTO } from '../lib/api';
+import { isNonChineseLocale, normalizeLocale } from '../lib/appearance';
 import { formatError } from '../lib/i18n/errors';
 import { useApp } from '../lib/store';
 import { CopyValue, Notice } from '../components/ui/Common';
@@ -33,7 +34,7 @@ export default function ShareActions({
   changed: (action: 'upload' | 'change' | 'delete') => void;
 }) {
   const { state, toast, refreshShares } = useApp();
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>();
   const [mode, setMode] = useState<Mode>('');
@@ -63,7 +64,10 @@ export default function ShareActions({
   }
 
   function notify(zh: string, english: string, variant: 'info' | 'success' = 'info') {
-    toast(document.documentElement.lang === 'en-US' ? english : zh, variant);
+    toast(
+      isNonChineseLocale(normalizeLocale(document.documentElement.lang)) ? english : zh,
+      variant,
+    );
   }
 
   async function submit(picked?: File) {

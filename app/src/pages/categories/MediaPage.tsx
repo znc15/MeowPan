@@ -1,16 +1,85 @@
 import Spinner from '../../components/ui/Spinner';
 import { selectionClass } from '../../lib/select';
-import type { CSSProperties, MouseEvent as ReactMouseEvent } from 'react';
+import {
+  useState,
+  type CSSProperties,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+} from 'react';
 import { Icon } from '../../components/ui/Icon';
 import { PreviewDialog, ShareDialog, useFileContextMenu } from '../../components/files/FileDialogs';
 import { useFileActions } from '../../components/files/fileUtils';
-import { api } from '../../lib/api';
-import { formatBytes } from '../../lib/format';
+import { api, apiUrl } from '../../lib/api';
+import { formatBytes, isAudioFile } from '../../lib/format';
 import { BrowseName, FileLocation, usePageSelection } from '../../components/files/BrowseItems';
 import { useApp } from '../../lib/store';
 import type { FileItem } from '../../lib/types';
 import EmptyFileList from '../../components/files/EmptyFileList';
 import { categoryMessages, errorDetailText } from './locale';
+
+function mediaThumbnailUrl(file: Pick<FileItem, 'id' | 'version'>) {
+  return apiUrl(
+    '/api/v1/files/' +
+      encodeURIComponent(file.id) +
+      '/thumbnail?v=' +
+      encodeURIComponent(String(file.version ?? 1)),
+  );
+}
+
+function AudioMediaStage({
+  file,
+  header,
+  player,
+}: {
+  file: FileItem;
+  header: ReactNode;
+  player: ReactNode;
+}) {
+  const coverKey = `${file.id}:${file.version ?? 1}`;
+  const [cover, setCover] = useState<{ key: string; status: 'loaded' | 'error' } | null>(null);
+  const status = cover?.key === coverKey ? cover.status : 'loading';
+  const loaded = status === 'loaded';
+
+  return (
+    <div
+      className="md-card-inner relative flex aspect-video flex-col justify-between overflow-hidden p-3.5 text-white"
+      style={{ background: 'var(--rx-blue-12)', color: 'var(--rx-blue-2)' }}
+    >
+      {status !== 'error' && (
+        <img
+          key={coverKey}
+          src={mediaThumbnailUrl(file)}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          draggable={false}
+          className={`pointer-events-none absolute inset-0 h-full w-full object-cover transition-opacity duration-[200ms] ease-out motion-reduce:transition-none ${
+            loaded ? 'opacity-100' : 'opacity-0'
+          }`}
+          onLoad={() => setCover({ key: coverKey, status: 'loaded' })}
+          onError={() => setCover({ key: coverKey, status: 'error' })}
+        />
+      )}
+      {loaded && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/45 via-black/15 to-black/55"
+        />
+      )}
+      {header}
+      {!loaded ? (
+        <div className="relative z-10 flex items-center justify-center">
+          <div className="flex h-12 w-12 items-center justify-center rounded-[14px] bg-white/20 backdrop-blur-md">
+            <Icon name="music" className="h-6 w-6" />
+          </div>
+        </div>
+      ) : (
+        <div className="flex-1" />
+      )}
+      {player}
+    </div>
+  );
+}
 
 export default function MediaPage() {
   const { state, openModal, refreshFiles } = useApp();
@@ -32,7 +101,7 @@ export default function MediaPage() {
     openFileMenu(file, rect.right, rect.bottom + 4);
   };
 
-  if (state.loadingFiles && state.files.length === 0) return <Spinner />;
+  if (state.loadingFiles && state.files.length === 0) return <Spinner centered />;
 
   if (state.filesError && state.files.length === 0) {
     return (
@@ -60,10 +129,10 @@ export default function MediaPage() {
   return (
     <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
       {media.map((f, idx) => {
-        const isAudio = f.mediaKind === 'audio' || Boolean(f.mimeType?.startsWith('audio/'));
+        const isAudio = isAudioFile(f);
         const isSelected = state.selectedIds.has(f.id);
         const previewUrl = api.files.previewUrl(f.id);
-        const audioCover = 'var(--rx-blue-12)';
+        const thumbnailUrl = mediaThumbnailUrl(f);
         const controlsList = state.features.download_enabled ? undefined : 'nodownload';
         return (
           <div
@@ -88,65 +157,62 @@ export default function MediaPage() {
             onKeyDown={(e) => selection.keyDown(e, f, openPreview)}
           >
             {isAudio ? (
-              <div
-                className="md-card-inner relative flex aspect-video flex-col justify-between overflow-hidden p-3.5 text-white"
-                style={{ background: audioCover, color: 'var(--rx-blue-2)' }}
-              >
-                <div
-                  className="relative z-10 flex items-center justify-between"
-                  data-no-open="true"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <span className="shrink-0 rounded-[7px] bg-black/45 px-2.5 py-0.5 text-[12px] backdrop-blur-sm">
-                    {t.media.audio}
-                  </span>
-                  <div className="flex shrink-0 items-center gap-1">
-                    <label className="mp-check-wrap flex h-8 w-8 cursor-pointer items-center justify-center rounded-[8px] bg-black/55">
-                      <input
-                        type="checkbox"
-                        data-select-id={f.id}
-                        checked={isSelected}
-                        aria-label={t.media.select(f.name)}
-                        className={selectionClass(isSelected, state.selectedIds.size)}
-                        onClick={(e) => e.stopPropagation()}
-                        onChange={(e) =>
-                          selection.toggle(
-                            f.id,
-                            e.target.checked,
-                            (e.nativeEvent as MouseEvent).shiftKey,
-                          )
-                        }
-                      />
-                    </label>
-                    <button
-                      type="button"
-                      data-action="more"
-                      data-id={f.id}
-                      title={t.media.more}
-                      aria-label={t.media.more}
-                      onClick={(e) => openMoreMenu(e, f)}
-                      className="flex h-8 w-8 items-center justify-center rounded-[8px] bg-black/55 text-white hover:bg-black/70"
-                    >
-                      <Icon name="more-vertical" className="h-4 w-4" />
-                    </button>
+              <AudioMediaStage
+                file={f}
+                header={
+                  <div
+                    className="relative z-10 flex items-center justify-between"
+                    data-no-open="true"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <span className="shrink-0 rounded-[7px] bg-black/45 px-2.5 py-0.5 text-[12px] backdrop-blur-sm">
+                      {t.media.audio}
+                    </span>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <label className="mp-check-wrap flex h-8 w-8 cursor-pointer items-center justify-center rounded-[8px] bg-black/55">
+                        <input
+                          type="checkbox"
+                          data-select-id={f.id}
+                          checked={isSelected}
+                          aria-label={t.media.select(f.name)}
+                          className={selectionClass(isSelected, state.selectedIds.size)}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={(e) =>
+                            selection.toggle(
+                              f.id,
+                              e.target.checked,
+                              (e.nativeEvent as MouseEvent).shiftKey,
+                            )
+                          }
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        data-action="more"
+                        data-id={f.id}
+                        title={t.media.more}
+                        aria-label={t.media.more}
+                        onClick={(e) => openMoreMenu(e, f)}
+                        className="flex h-8 w-8 items-center justify-center rounded-[8px] bg-black/55 text-white hover:bg-black/70"
+                      >
+                        <Icon name="more-vertical" className="h-4 w-4" />
+                      </button>
+                    </div>
                   </div>
-                </div>
-                <div className="flex items-center justify-center">
-                  <div className="flex h-12 w-12 items-center justify-center rounded-[14px] bg-white/20 backdrop-blur-md">
-                    <Icon name="music" className="h-6 w-6" />
-                  </div>
-                </div>
-                <audio
-                  controls
-                  preload="none"
-                  src={previewUrl}
-                  data-no-open="true"
-                  aria-label={f.name}
-                  controlsList={controlsList}
-                  className="relative z-10 w-full"
-                  onClick={(e) => e.stopPropagation()}
-                />
-              </div>
+                }
+                player={
+                  <audio
+                    controls
+                    preload="none"
+                    src={previewUrl}
+                    data-no-open="true"
+                    aria-label={f.name}
+                    controlsList={controlsList}
+                    className="relative z-10 w-full"
+                    onClick={(e) => e.stopPropagation()}
+                  />
+                }
+              />
             ) : (
               <div
                 className="md-card-inner relative aspect-video overflow-hidden bg-black"
@@ -155,6 +221,7 @@ export default function MediaPage() {
                 <video
                   controls
                   preload="none"
+                  poster={thumbnailUrl}
                   src={previewUrl}
                   aria-label={f.name}
                   controlsList={controlsList}

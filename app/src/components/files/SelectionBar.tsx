@@ -10,6 +10,7 @@ import { MoveDialog, RenameDialog, ShareDialog } from './FileDialogs';
 import { useFileActions, useOperationFeedback } from './fileUtils';
 import { ArchiveDialog, isZip } from '../../features/FileApps';
 import './selection-bar.css';
+import { isNonChineseLocale } from '../../lib/appearance';
 
 export default function SelectionBar() {
   const { state, set, toast, openModal, refreshFiles } = useApp();
@@ -18,7 +19,7 @@ export default function SelectionBar() {
   const [busy, setBusy] = useState(false);
   const count = state.selectedIds.size;
   const visible = count > 0;
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
 
   const bar = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);

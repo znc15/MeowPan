@@ -9,13 +9,14 @@ import { reportLabels, type OwnerReport } from '../lib/reports';
 import { useResource } from '../lib/resources';
 import { useApp } from '../lib/store';
 import './share-appeals.css';
+import { isNonChineseLocale } from '../lib/appearance';
 
 const base = '/api/v1/reports';
 const load = (params: AdminQuery) => requestData<AdminPage<OwnerReport>>(base + query(params));
 
 export default function ShareAppeals({ reportId }: { reportId?: string }) {
   const { state, set } = useApp();
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   const [params, change] = useState({ page: 1, limit: 10, id: reportId });
   const source = useResource(load, params);
   useEffect(() => {
@@ -96,7 +97,7 @@ function RecordRow({
   const {
     state: { locale },
   } = useApp();
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const labels = reportLabels(en);
   const { appeal } = item;
   const [expanded, toggle] = useState(focused);
@@ -196,7 +197,7 @@ function AppealForm({
     state: { locale },
     toast,
   } = useApp();
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   return (

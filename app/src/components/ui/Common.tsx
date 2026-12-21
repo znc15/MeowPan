@@ -1,6 +1,7 @@
 import Spinner from './Spinner';
 import { useState, type ReactNode } from 'react';
 import { Check, Copy, X } from 'lucide-react';
+import { isNonChineseLocale, normalizeLocale } from '../../lib/appearance';
 import { useApp } from '../../lib/store';
 import { useAction } from '../../lib/resources';
 
@@ -29,7 +30,7 @@ export function Tabs<T extends string>({
   );
 }
 export function CopyButton({ text, label }: { text: string; label?: string }) {
-  const en = document.documentElement.lang === 'en-US';
+  const en = isNonChineseLocale(normalizeLocale(document.documentElement.lang));
   const [result, setResult] = useState<'idle' | 'copied' | 'failed'>('idle');
   const labels = {
     idle: label ?? (en ? 'Copy' : '复制'),
@@ -71,24 +72,34 @@ export function Notice({ error }: { error?: string }) {
     </div>
   ) : null;
 }
-export function CollectionError({ error, retry }: { error: string; retry: () => Promise<void> }) {
+export function CollectionError({
+  error,
+  retry,
+  centered = false,
+}: {
+  error: string;
+  retry: () => void | Promise<void>;
+  centered?: boolean;
+}) {
   const {
     state: { locale },
   } = useApp();
   const [busy, setBusy] = useState(false);
-  if (busy) return <Spinner />;
+  if (busy) return <Spinner centered={centered} />;
   return (
-    <div className="flex flex-col items-center gap-3 py-16">
+    <div
+      className={`flex flex-col items-center justify-center gap-3 ${centered ? 'flex-1 py-12' : 'py-16'}`}
+    >
       <Notice error={error} />
       <button
         type="button"
         className="mp-button"
         onClick={() => {
           setBusy(true);
-          void retry().finally(() => setBusy(false));
+          void Promise.resolve(retry()).finally(() => setBusy(false));
         }}
       >
-        {locale === 'en-US' ? 'Retry' : '重试'}
+        {isNonChineseLocale(locale) ? 'Retry' : '重试'}
       </button>
     </div>
   );
@@ -105,7 +116,7 @@ export function Popup({ title, children }: { title: string; children: ReactNode 
         <h2>{title}</h2>
         <button
           className="md-btn-text rounded-full p-2"
-          aria-label={locale === 'en-US' ? 'Close' : '关闭'}
+          aria-label={isNonChineseLocale(locale) ? 'Close' : '关闭'}
           type="button"
           onClick={closeModal}
         >
@@ -166,7 +177,9 @@ export function Readout<T>({
       <div>
         <Notice error={source.error} />
         <button className="mp-text" onClick={source.reload}>
-          {document.documentElement.lang === 'en-US' ? 'Reload' : '重新加载'}
+          {isNonChineseLocale(normalizeLocale(document.documentElement.lang))
+            ? 'Reload'
+            : '重新加载'}
         </button>
       </div>
     );

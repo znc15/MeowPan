@@ -7,6 +7,7 @@ import { formatError } from '../lib/i18n/errors';
 import { useApp } from '../lib/store';
 import ShareExpiry from './ShareExpiry';
 import './DropUpload.css';
+import { isNonChineseLocale } from '../lib/appearance';
 
 interface DropProps {
   token: string;
@@ -40,7 +41,7 @@ function submissionId() {
 }
 
 function describeError(error: unknown, locale: Locale) {
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   if (error instanceof ApiError) {
     if (error.status === 413 || error.message === '超过单文件大小上限')
       return en ? 'This file is too large.' : '文件超过大小上限';
@@ -66,7 +67,7 @@ export default function DropUpload({
   maxBytes,
 }: DropProps) {
   const { locale, authenticated, user } = useApp().state;
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const input = useRef<HTMLInputElement>(null);
   const queue = useRef<HTMLUListElement>(null);
   const active = useRef<AbortController | null>(null);

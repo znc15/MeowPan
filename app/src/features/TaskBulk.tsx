@@ -4,6 +4,7 @@ import { formatError } from '../lib/i18n/errors';
 import type { Locale } from '../lib/i18n';
 import { taskNames } from '../lib/resources';
 import { newer, transferInfo } from '../lib/transferJob';
+import { isNonChineseLocale } from '../lib/appearance';
 
 export type TaskBulkAction = 'pause' | 'retry' | 'cancel';
 type TaskBulkSupport = Record<TaskBulkAction, boolean>;
@@ -225,7 +226,7 @@ export function TaskBulkFailures({
   onRetry: (failure: TaskBulkFailure) => void;
   onDismiss: () => void;
 }) {
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   return (
     <section className="mp-task-failures" role="alert" data-task-failures>
       <div className="mp-task-failures-head">

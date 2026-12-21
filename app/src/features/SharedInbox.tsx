@@ -11,6 +11,7 @@ import { useApp } from '../lib/store';
 import type { UserProfile } from '../lib/types';
 import ShareExpiry from './ShareExpiry';
 import './SharedInbox.css';
+import { isNonChineseLocale } from '../lib/appearance';
 
 type Entry = {
   share_id: string;
@@ -131,7 +132,7 @@ function useOpenEntry() {
 
 function PinnedLinks() {
   const { locale } = useApp().state;
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const open = useOpenEntry();
   const { data, error, loading, setPage } = useIncoming('sidebar');
   const label = en ? 'Group defaults' : '默认分享';
@@ -231,7 +232,7 @@ export function DefaultShareLinks() {
 }
 
 export function SharedInbox() {
-  const en = useApp().state.locale === 'en-US';
+  const en = isNonChineseLocale(useApp().state.locale);
   const open = useOpenEntry();
   const { data, error, loading, view, setView, setPage } = useIncoming('inbox');
   const { q, kind, defaults } = view;

@@ -7,6 +7,7 @@ import { useApp } from '../lib/store';
 import type { Share } from '../lib/types';
 import { fetchShareCode } from './shareExtractCodeApi';
 import './share-extract-code.css';
+import { isNonChineseLocale } from '../lib/appearance';
 
 type CodeViewState =
   | { kind: 'idle' }
@@ -43,7 +44,7 @@ function copyFallback(text: string): boolean {
 }
 
 function formatCodeError(locale: Locale, error: unknown): { message: string; retryable: boolean } {
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   if (error instanceof ApiError) {
     if (error.status === 404 || error.code === 'RESOURCE_NOT_FOUND') {
       return {
@@ -86,7 +87,7 @@ export default function ShareExtractCode({
   onRefresh: () => void;
 }) {
   const { state, toast } = useApp();
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   const [view, setView] = useState<CodeViewState>({ kind: 'idle' });
   const abortRef = useRef<AbortController | null>(null);
   const reqSeqRef = useRef(0);

@@ -1,7 +1,18 @@
-import { lazy, Suspense, useEffect, useRef, type ChangeEvent } from 'react';
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+} from 'react';
+import { createPortal } from 'react-dom';
 import { Categories } from '../../features/Categories';
 import { Icon } from '../ui/Icon';
 import { useApp } from '../../lib/store';
+import { isNonChineseLocale, pickLocale } from '../../lib/appearance';
 import { emptyFileFilters } from '../../lib/browse';
 import { NewFolderDialog, NewMarkdownDialog } from '../../features/FileCreateDialogs';
 import OfflineTaskDialog from '../../features/OfflineTaskDialog';
@@ -14,10 +25,43 @@ const SpaceReport = lazy(() => import('../../features/SpaceReport'));
 export default function Sidebar({ startUploads }: { startUploads: (files: File[]) => void }) {
   const { state, set, patch, toast, goNav, openModal } = useApp();
   const { locale } = state;
-  const t = messages[locale];
+  const t = pickLocale(locale, messages);
   const side = t.sidebar;
   const newMenuOpen = state.activePopover === 'new-action';
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const newBtnRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [menuPos, setMenuPos] = useState<{ top: number; left: number }>({ top: 120, left: 16 });
+
+  const updateMenuPosition = useCallback(() => {
+    const btn = newBtnRef.current;
+    if (!btn) return;
+    const rect = btn.getBoundingClientRect();
+    const menuWidth = 256;
+    const menuHeight = menuRef.current?.offsetHeight || 290;
+    const pad = 12;
+    let left = state.railMode ? rect.right + 10 : rect.left;
+    let top = state.railMode ? rect.top : rect.bottom + 8;
+    if (left + menuWidth > window.innerWidth - pad) {
+      left = Math.max(pad, window.innerWidth - menuWidth - pad);
+    }
+    if (top + menuHeight > window.innerHeight - pad) {
+      top = Math.max(pad, window.innerHeight - menuHeight - pad);
+    }
+    setMenuPos({ top: Math.round(top), left: Math.round(Math.max(pad, left)) });
+  }, [state.railMode]);
+
+  useLayoutEffect(() => {
+    if (!newMenuOpen) return;
+    updateMenuPosition();
+    const onViewport = () => updateMenuPosition();
+    window.addEventListener('resize', onViewport);
+    window.addEventListener('scroll', onViewport, true);
+    return () => {
+      window.removeEventListener('resize', onViewport);
+      window.removeEventListener('scroll', onViewport, true);
+    };
+  }, [newMenuOpen, updateMenuPosition]);
 
   useEffect(() => {
     const close = () => {
@@ -115,6 +159,7 @@ export default function Sidebar({ startUploads }: { startUploads: (files: File[]
       {/* Rounded-Rect Extended FAB */}
       <div className="relative mb-3 px-0.5">
         <button
+          ref={newBtnRef}
           id="new-action-btn"
           type="button"
           className="md-fab md-ripple flex h-11 w-full items-center justify-center gap-2 px-4 text-[13px] font-semibold leading-none"
@@ -130,118 +175,133 @@ export default function Sidebar({ startUploads }: { startUploads: (files: File[]
           <Icon name="plus" className="h-[18px] w-[18px] shrink-0" />
           <span className="rail-hide whitespace-nowrap">{t.topbar.create}</span>
         </button>
-        <div
-          id="new-action-menu"
-          className={`md-dropdown-menu absolute left-0 z-50 w-64 rounded-[16px] p-1.5${newMenuOpen ? ' open' : ''}`}
-          style={{ top: '52px' }}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <button
-            id="menu-upload-file"
-            type="button"
-            className="md-btn-text md-ripple flex w-full items-center gap-3 rounded-[10px] px-3 py-2.5 text-left text-[13px]"
-            onClick={() => {
-              set('activePopover', null);
-              fileInputRef.current?.click();
+        {createPortal(
+          <div
+            ref={menuRef}
+            id="new-action-menu"
+            role="menu"
+            aria-hidden={!newMenuOpen}
+            className={`md-dropdown-menu mp-hairline fixed z-[120] w-64 rounded-[16px] p-1.5 transition-[opacity,transform,visibility] duration-[250ms] ease-out${newMenuOpen ? ' open' : ''}`}
+            style={{
+              top: menuPos.top,
+              left: menuPos.left,
+              transformOrigin: state.railMode ? 'top left' : 'top center',
             }}
+            onClick={(e) => e.stopPropagation()}
           >
-            <div
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px]"
-              style={{
-                backgroundColor: 'var(--md-primary-container)',
-                color: 'var(--md-on-primary-container)',
-              }}
-            >
-              <Icon name="upload" className="h-4 w-4" />
-            </div>
-            <div className="min-w-0">
-              <div className="font-semibold leading-tight md-text">{side.upload}</div>
-              <div className="mt-0.5 text-[12px] leading-tight md-text-variant">
-                {side.uploadHere}
-              </div>
-            </div>
-          </button>
-          <button
-            id="menu-upload-directory"
-            type="button"
-            className="md-btn-text md-ripple flex w-full items-center gap-3 rounded-[10px] px-3 py-2.5 text-left text-[13px]"
-            onClick={() => {
-              set('activePopover', null);
-              document.getElementById('hidden-directory-input')?.click();
-            }}
-          >
-            <div
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px]"
-              style={{
-                backgroundColor: 'var(--md-primary-container)',
-                color: 'var(--md-on-primary-container)',
-              }}
-            >
-              <Icon name="folder" className="h-4 w-4" />
-            </div>
-            <div className="min-w-0">
-              <div className="font-semibold leading-tight md-text">{side.directory}</div>
-              <div className="mt-0.5 text-[12px] leading-tight md-text-variant">
-                {side.preserve}
-              </div>
-            </div>
-          </button>
-          <button
-            id="menu-new-folder"
-            type="button"
-            className="md-btn-text md-ripple flex w-full items-center gap-3 rounded-[10px] px-3 py-2.5 text-left text-[13px]"
-            onClick={() => {
-              set('activePopover', null);
-              openModal(<NewFolderDialog />);
-            }}
-          >
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] bg-[var(--rx-amber-3)] text-[var(--rx-amber-11)]">
-              <Icon name="folder-plus" className="h-4 w-4" />
-            </div>
-            <div className="min-w-0">
-              <div className="font-semibold leading-tight md-text">{side.folder}</div>
-              <div className="mt-0.5 text-[12px] leading-tight md-text-variant">{side.here}</div>
-            </div>
-          </button>
-          <button
-            id="menu-new-markdown"
-            type="button"
-            className="md-btn-text md-ripple flex w-full items-center gap-3 rounded-[10px] px-3 py-2.5 text-left text-[13px]"
-            onClick={() => {
-              set('activePopover', null);
-              openModal(<NewMarkdownDialog />);
-            }}
-          >
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] md-container-high md-text-variant">
-              <Icon name="file-plus-2" className="h-4 w-4" />
-            </div>
-            <div className="min-w-0">
-              <div className="font-semibold leading-tight md-text">{side.markdown}</div>
-              <div className="mt-0.5 text-[12px] leading-tight md-text-variant">{side.edit}</div>
-            </div>
-          </button>
-          {offlineEnabled ? (
             <button
-              id="menu-offline-download"
+              id="menu-upload-file"
               type="button"
+              role="menuitem"
               className="md-btn-text md-ripple flex w-full items-center gap-3 rounded-[10px] px-3 py-2.5 text-left text-[13px]"
               onClick={() => {
                 set('activePopover', null);
-                openModal(<OfflineTaskDialog />);
+                fileInputRef.current?.click();
               }}
             >
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] bg-[var(--rx-green-3)] text-[var(--rx-green-11)]">
-                <Icon name="magnet" className="h-4 w-4" />
+              <div
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px]"
+                style={{
+                  backgroundColor: 'var(--md-primary-container)',
+                  color: 'var(--md-on-primary-container)',
+                }}
+              >
+                <Icon name="upload" className="h-4 w-4" />
               </div>
               <div className="min-w-0">
-                <div className="font-semibold leading-tight md-text">{side.offline}</div>
+                <div className="font-semibold leading-tight md-text">{side.upload}</div>
                 <div className="mt-0.5 text-[12px] leading-tight md-text-variant">
-                  HTTP / HTTPS / Magnet
+                  {side.uploadHere}
                 </div>
               </div>
             </button>
-          ) : null}
-        </div>
+            <button
+              id="menu-upload-directory"
+              type="button"
+              role="menuitem"
+              className="md-btn-text md-ripple flex w-full items-center gap-3 rounded-[10px] px-3 py-2.5 text-left text-[13px]"
+              onClick={() => {
+                set('activePopover', null);
+                document.getElementById('hidden-directory-input')?.click();
+              }}
+            >
+              <div
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px]"
+                style={{
+                  backgroundColor: 'var(--md-primary-container)',
+                  color: 'var(--md-on-primary-container)',
+                }}
+              >
+                <Icon name="folder" className="h-4 w-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="font-semibold leading-tight md-text">{side.directory}</div>
+                <div className="mt-0.5 text-[12px] leading-tight md-text-variant">
+                  {side.preserve}
+                </div>
+              </div>
+            </button>
+            <button
+              id="menu-new-folder"
+              type="button"
+              role="menuitem"
+              className="md-btn-text md-ripple flex w-full items-center gap-3 rounded-[10px] px-3 py-2.5 text-left text-[13px]"
+              onClick={() => {
+                set('activePopover', null);
+                openModal(<NewFolderDialog />);
+              }}
+            >
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] bg-[var(--rx-amber-3)] text-[var(--rx-amber-11)]">
+                <Icon name="folder-plus" className="h-4 w-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="font-semibold leading-tight md-text">{side.folder}</div>
+                <div className="mt-0.5 text-[12px] leading-tight md-text-variant">{side.here}</div>
+              </div>
+            </button>
+            <button
+              id="menu-new-markdown"
+              type="button"
+              role="menuitem"
+              className="md-btn-text md-ripple flex w-full items-center gap-3 rounded-[10px] px-3 py-2.5 text-left text-[13px]"
+              onClick={() => {
+                set('activePopover', null);
+                openModal(<NewMarkdownDialog />);
+              }}
+            >
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] md-container-high md-text-variant">
+                <Icon name="file-plus-2" className="h-4 w-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="font-semibold leading-tight md-text">{side.markdown}</div>
+                <div className="mt-0.5 text-[12px] leading-tight md-text-variant">{side.edit}</div>
+              </div>
+            </button>
+            {offlineEnabled ? (
+              <button
+                id="menu-offline-download"
+                type="button"
+                role="menuitem"
+                className="md-btn-text md-ripple flex w-full items-center gap-3 rounded-[10px] px-3 py-2.5 text-left text-[13px]"
+                onClick={() => {
+                  set('activePopover', null);
+                  openModal(<OfflineTaskDialog />);
+                }}
+              >
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] bg-[var(--rx-green-3)] text-[var(--rx-green-11)]">
+                  <Icon name="magnet" className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="font-semibold leading-tight md-text">{side.offline}</div>
+                  <div className="mt-0.5 text-[12px] leading-tight md-text-variant">
+                    HTTP / HTTPS / Magnet
+                  </div>
+                </div>
+              </button>
+            ) : null}
+          </div>,
+          document.body,
+        )}
         <input
           id="hidden-directory-input"
           type="file"
@@ -367,7 +427,7 @@ export default function Sidebar({ startUploads }: { startUploads: (files: File[]
           <button
             type="button"
             data-sidebar-space
-            aria-label={locale === 'en-US' ? 'Storage analysis' : '空间分析'}
+            aria-label={isNonChineseLocale(locale) ? 'Storage analysis' : '空间分析'}
             onClick={() =>
               openModal(
                 <Suspense fallback={<Spinner />}>
@@ -377,7 +437,7 @@ export default function Sidebar({ startUploads }: { startUploads: (files: File[]
             }
             className="flex items-center gap-1 text-[13px] font-semibold md-text hover:underline"
           >
-            {locale === 'en-US' ? 'Storage analysis' : '空间分析'}
+            {isNonChineseLocale(locale) ? 'Storage analysis' : '空间分析'}
             <Icon name="chevron-right" className="h-3.5 w-3.5" />
           </button>
           <span
@@ -432,8 +492,8 @@ export default function Sidebar({ startUploads }: { startUploads: (files: File[]
             type="button"
             className="md-btn-tonal md-ripple flex h-9 items-center justify-center gap-1 rounded-[10px] text-[12px] font-semibold leading-none"
             onClick={() => {
-              set('profileTab', 'dav');
-              goNav('profile');
+              set('settingsTab', 'files');
+              goNav('settings');
             }}
           >
             <Icon name="network" className="h-3.5 w-3.5" />

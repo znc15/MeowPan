@@ -16,9 +16,10 @@ import { money, useResource, when } from '../lib/resources';
 import { useApp } from '../lib/store';
 import { Popup, Notice, Readout, CopyButton } from '../components/ui/Common';
 import { paymentQr } from './paymentQr';
+import { isNonChineseLocale } from '../lib/appearance';
 
 function checkoutError(locale: Locale, error: unknown) {
-  if (locale === 'en-US' && error instanceof Error) {
+  if (isNonChineseLocale(locale) && error instanceof Error) {
     const translated = localizedBillingError(locale, error);
     if (translated) return translated;
   }
@@ -115,7 +116,7 @@ export function PaymentPanel({
   onPaid,
 }: PaymentProps) {
   const { locale } = useApp().state;
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const t = billingMessages[locale];
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>();

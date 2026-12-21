@@ -4,6 +4,7 @@ import { messages } from '../../lib/i18n';
 import { clearedFileFilters, getAdvancedFilters } from '../../lib/select';
 import { useApp } from '../../lib/store';
 import { Icon } from '../ui/Icon';
+import { isNonChineseLocale } from '../../lib/appearance';
 
 export default function EmptyFileList({
   onClick,
@@ -12,7 +13,7 @@ export default function EmptyFileList({
 }) {
   const { state, patch } = useApp();
   const { nav, locale } = state;
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const { topbar, sidebar } = messages[locale];
   const filtered =
     state.search.trim() !== '' ||

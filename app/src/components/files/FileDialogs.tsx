@@ -11,6 +11,7 @@ import { ShareForm, ViewSubmissions, type ShareTarget } from '../../features/Sha
 import type { FileItem, MenuItem, Share } from '../../lib/types';
 import { Icon } from '../ui/Icon';
 import { useFileActions, useOperationFeedback } from './fileUtils';
+import { isNonChineseLocale } from '../../lib/appearance';
 
 async function copyToClipboard(value: string): Promise<boolean> {
   try {
@@ -75,6 +76,7 @@ export function FileImagePreview({
       }
       alt={file.name}
       loading="lazy"
+      decoding="async"
       draggable={false}
       className={className}
       onError={() => setFailedId(imageId)}
@@ -104,7 +106,7 @@ export function ShareDialog(props: { file: FileItem } | { files: FileItem[] }) {
     closeModal,
     refreshCounts,
   } = useApp();
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const [usePwd, setUsePwd] = useState(defaults.share_code);
   const [pwd, setPwd] = useState('');
   const [expiry, setExpiry] = useState(String(defaults.share_days));
@@ -377,7 +379,7 @@ export function ShareDialog(props: { file: FileItem } | { files: FileItem[] }) {
 export function RenameDialog({ file }: { file: FileItem }) {
   const { state, closeModal, refreshFiles } = useApp();
   const notify = useOperationFeedback();
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   const [name, setName] = useState(file.name);
   const [error, setError] = useState('');
   const [conflict, setConflict] = useState<'name' | 'version' | null>(null);
@@ -504,7 +506,7 @@ export function useFileContextMenu() {
   const { state, set, patch, openMenu, openModal, goNav } = useApp();
   const canDownload = state.features.download_enabled;
   const canLink = canDownload && state.features.public_share_enabled !== false;
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   const { trashItems, duplicateFile, downloadFile, downloadZip } = useFileActions();
 
   return useCallback(

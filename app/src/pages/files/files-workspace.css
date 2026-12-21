@@ -164,6 +164,18 @@
 
 .mp-file-grid .md-files-grid .md-block-card {
   container: file-card / inline-size;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 220px;
+}
+
+.mp-file-grid .md-folders-grid .md-block-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 76px;
+}
+
+.mp-file-list tbody .md-list-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 56px;
 }
 
 @container file-card (width < 270px) {
@@ -172,7 +184,13 @@
   }
 }
 
-@media (any-pointer: coarse) {
+.group:focus-visible .mp-file-check .mp-select-item,
+.mp-file-check:has(:focus-visible) .mp-select-item {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: none) and (pointer: coarse) {
   .mp-file-grid :is(.md-files-grid, .md-folders-grid) {
     grid-template-columns: repeat(auto-fill, minmax(min(100%, 272px), 1fr));
   }
@@ -181,11 +199,6 @@
   .mp-file-grid [data-file-id] [data-action='more'] {
     width: 44px;
     height: 44px;
-  }
-
-  .mp-file-grid .mp-file-check input {
-    opacity: 1;
-    pointer-events: auto;
   }
 
   .mp-file-grid .md-block-card:hover {

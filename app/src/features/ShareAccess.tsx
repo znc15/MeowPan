@@ -11,6 +11,7 @@ import { useApp } from '../lib/store';
 import ShareRuleEditor, { labels, sameTarget, type Access, type Rule } from './ShareRuleEditor';
 import type { Target } from './ShareTargetPicker';
 import './ShareAccess.css';
+import { isNonChineseLocale } from '../lib/appearance';
 
 interface Props {
   id: string;
@@ -45,7 +46,7 @@ function AccessForm({
     state: { locale },
     toast,
   } = useApp();
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const { subjects, modes, action } = labels(en);
   const [rules, setRules] = useState(access.rules);
   const [editing, edit] = useState<Rule | 'new' | null>(null);
@@ -358,7 +359,7 @@ export default function ShareAccess({ id, ...props }: Props) {
         {(access) =>
           access.derived ? (
             <p>
-              {locale === 'en-US'
+              {isNonChineseLocale(locale)
                 ? 'Reshared links inherit read-only access from the original share.'
                 : '再分享链接沿用原分享的只读授权。'}
             </p>

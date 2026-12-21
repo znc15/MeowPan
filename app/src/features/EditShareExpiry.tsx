@@ -7,6 +7,7 @@ import { formatError } from '../lib/i18n/errors';
 import { useApp } from '../lib/store';
 import type { Share } from '../lib/types';
 import ShareExpiry from './ShareExpiry';
+import { isNonChineseLocale } from '../lib/appearance';
 
 function localMinute(date: Date) {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
@@ -14,7 +15,7 @@ function localMinute(date: Date) {
 
 export default function EditShareExpiry({ share }: { share: Share }) {
   const { state, closeModal, refreshShares, toast } = useApp();
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   const current = share.expiresAt ?? null;
   const [opened] = useState(() => Date.now());
   const renew = !!current && Date.parse(current) <= opened;

@@ -5,6 +5,7 @@ import Select from '../components/ui/Select';
 import { useApp } from '../lib/store';
 import type { Share } from '../lib/types';
 import { localMinuteValue, type BulkExpiryBody, type BulkJobView } from './ShareBulk';
+import { isNonChineseLocale } from '../lib/appearance';
 
 export function ShareBulkToolbar({
   selectedCount,
@@ -30,7 +31,7 @@ export function ShareBulkToolbar({
   onRevoke: () => void;
 }) {
   const { state } = useApp();
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   const all = selectableOnPage > 0 && selectedOnPage === selectableOnPage;
   return (
     <div id="share-bulk-bar" className="mp-share-bulk mb-3">
@@ -107,7 +108,7 @@ export function ShareBulkPanel({
   onRetry: () => void;
 }) {
   const { state } = useApp();
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   const percent = job.total ? Math.min(100, Math.round((job.done / job.total) * 100)) : 0;
   let status: string;
   if (job.running) {
@@ -226,7 +227,7 @@ export function ShareBulkExpiryDialog({
   onConfirm: (body: BulkExpiryBody) => void;
 }) {
   const { state, closeModal } = useApp();
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   const [opened] = useState(() => Date.now());
   const defaults = String(state.workspacePrefs.share_days);
   const [mode, setMode] = useState(['0', '1', '7', '30'].includes(defaults) ? defaults : '7');
@@ -340,7 +341,7 @@ export function ShareBulkRevokeDialog({
   onConfirm: () => void;
 }) {
   const { state, closeModal } = useApp();
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   return (
     <>
       <div className="flex items-center justify-between px-6 pt-5 pb-2">

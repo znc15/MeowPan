@@ -23,6 +23,7 @@ import { Icon } from '../ui/Icon';
 import Pagination, { usePagination } from '../ui/Pagination';
 import { useApp } from '../../lib/store';
 import { formatBytes } from '../../lib/format';
+import { pickLocale } from '../../lib/appearance';
 import { messages } from '../../lib/i18n';
 import type { JobDTO } from '../../lib/api';
 import { useJobAction } from '../../lib/useJobAction';
@@ -51,7 +52,7 @@ const zh = {
     queued: '排队中',
     uploading: '上传中',
     downloading: '下载中',
-    completing: '正在合并',
+    completing: '正在同步至存储...',
     paused: '已暂停',
     waiting: '等待网络',
     canceling: '正在取消',
@@ -123,7 +124,7 @@ const en: typeof zh = {
     queued: 'Queued',
     uploading: 'Uploading',
     downloading: 'Downloading',
-    completing: 'Finalizing',
+    completing: 'Syncing to storage...',
     paused: 'Paused',
     waiting: 'Offline',
     canceling: 'Canceling',
@@ -308,18 +309,12 @@ function LiveRate({
   remaining: number;
   english: boolean;
 }) {
-  // Between receipts the average falls as we wait. Only redraw the visible rate.
-  const [now, setNow] = useState(() => performance.now());
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(performance.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, []);
-  const elapsed = Math.max(0.1, (now - rate.startedAt) / 1000);
-  const speed = Math.min(rate.speedBps, rate.bytes / elapsed);
+  const speed = rate.speedBps;
+  if (speed <= 0) return null;
   return (
     <span className="flex gap-3 whitespace-nowrap">
       <span>{formatSize(speed)}/s</span>
-      <span>{remainingTime(remaining, speed, english)}</span>
+      {remaining > 0 ? <span>{remainingTime(remaining, speed, english)}</span> : null}
     </span>
   );
 }
@@ -502,11 +497,12 @@ export default function TransferWidget() {
   const multiple = ordered.length > 1;
   const mixed =
     visibleJobs.length > 0 || visibleTransfers.some((t) => t.archiveIds || t.downloadId);
-  const english = state.locale === 'en-US';
+  const english = state.locale !== 'zh-CN' && state.locale !== 'zh-TW';
   const labels = english ? en : zh;
   const actions = mixed ? labels.mixed : labels;
-  const queue = messages[state.locale].topbar.transfers;
-  const tasks = messages[state.locale].nav.tasks;
+  const i18n = pickLocale(state.locale, messages);
+  const queue = i18n.topbar.transfers;
+  const tasks = i18n.nav.tasks;
   const summary = queueSummary(state.transfers, jobs, labels, queue);
   const { pending, title, count } = summary;
   const visibleSummary =
@@ -622,7 +618,14 @@ export default function TransferWidget() {
       : english && t.errorCode
         ? ((isDownload ? downloadErrors : errors)[t.errorCode] ?? t.errorMessage)
         : t.errorMessage;
-    const remaining = t.size - (t.confirmedBytes ?? 0);
+    const liveBytes = isDone
+      ? t.size
+      : Math.min(
+          t.size,
+          (t.confirmedBytes ?? 0) + (t.status === 'uploading' ? (t.inFlightBytes ?? 0) : 0),
+        );
+    const remaining = Math.max(0, t.size - liveBytes);
+    const syncingToStorage = !isDownload && t.status === 'completing';
     return (
       <div
         key={t.id}
@@ -810,7 +813,7 @@ export default function TransferWidget() {
               aria-valuenow={t.progress}
             >
               <div
-                className="h-full rounded-full"
+                className={`h-full rounded-full${syncingToStorage ? ' md-progress-active' : ''}`}
                 style={{
                   width: `${Math.min(100, Math.max(0, t.progress))}%`,
                   backgroundColor: isDone
@@ -826,10 +829,19 @@ export default function TransferWidget() {
             <div className="mt-1.5 flex items-center justify-between gap-2 text-[12px] md-text-variant">
               <span className="tabular-nums flex flex-wrap gap-x-3 gap-y-1">
                 <span className="whitespace-nowrap">
-                  {formatSize(t.confirmedBytes ?? 0)} / {formatSize(t.size)}
+                  {formatSize(liveBytes)} / {formatSize(t.size)}
                 </span>
-                {!state.transferMinimized && t.rate && t.rate.speedBps > 0 && remaining > 0 && (
-                  <LiveRate rate={t.rate} remaining={remaining} english={english} />
+                {syncingToStorage ? (
+                  <span className="whitespace-nowrap text-[var(--rx-blue-11)]">
+                    {english ? 'Syncing to storage...' : '正在同步至存储...'}
+                  </span>
+                ) : (
+                  !state.transferMinimized &&
+                  t.rate &&
+                  t.rate.speedBps > 0 &&
+                  remaining > 0 && (
+                    <LiveRate rate={t.rate} remaining={remaining} english={english} />
+                  )
                 )}
               </span>
               <span className="tabular-nums shrink-0 font-mono font-semibold">
