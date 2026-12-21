@@ -70,6 +70,7 @@ paths:
                 name: { type: string }
                 verification_code:
                   { type: string, writeOnly: true, description: 邮箱验证开启时必填 }
+                captcha: { $ref: '#/components/schemas/CaptchaSubmission' }
       responses:
         '201':
           description: 注册并建立会话
@@ -5936,6 +5937,7 @@ paths:
               required: [email]
               properties:
                 email: { type: string, format: email }
+                captcha: { $ref: '#/components/schemas/CaptchaSubmission' }
       responses:
         '204': { description: 请求已受理 }
         default: { $ref: '#/components/responses/ErrorResponse' }
@@ -5975,6 +5977,7 @@ paths:
               required: [email]
               properties:
                 email: { type: string, format: email }
+                captcha: { $ref: '#/components/schemas/CaptchaSubmission' }
       responses:
         '204':
           description: 验证码已发送
@@ -5982,6 +5985,52 @@ paths:
         '403': { $ref: '#/components/responses/ErrorResponse' }
         '429': { $ref: '#/components/responses/ErrorResponse' }
         '502': { $ref: '#/components/responses/ErrorResponse' }
+  /admin/settings/captcha:
+    get:
+      operationId: adminGetCaptchaSettings
+      tags: [Admin]
+      summary: 获取多平台人机验证配置
+      security:
+        - sessionCookie: []
+      responses:
+        '200':
+          description: 当前人机验证配置（不含明文密钥）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/AdminCaptchaSettings' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+    put:
+      operationId: adminUpdateCaptchaSettings
+      tags: [Admin]
+      summary: 更新多平台人机验证配置
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AdminCaptchaSettingsUpdate' }
+      responses:
+        '200':
+          description: 更新后的人机验证配置
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/AdminCaptchaSettings' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
   /admin/settings/registration-domains:
     get:
       operationId: adminGetRegistrationDomains
@@ -8779,6 +8828,206 @@ paths:
         '400': { $ref: '#/components/responses/ErrorResponse' }
         '401': { $ref: '#/components/responses/ErrorResponse' }
         '403': { $ref: '#/components/responses/ErrorResponse' }
+  /admin/qbittorrent/{node_id}/status:
+    get:
+      operationId: adminQBittorrentStatus
+      tags: [Admin]
+      summary: 获取 qBittorrent 节点连接状态、版本、全局速率与任务计数
+      security:
+        - sessionCookie: []
+      parameters:
+        - { in: path, name: node_id, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: qBittorrent 节点状态
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/QBittorrentStatus' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+        '404': { $ref: '#/components/responses/ErrorResponse' }
+  /admin/qbittorrent/{node_id}/tasks:
+    get:
+      operationId: adminQBittorrentListTasks
+      tags: [Admin]
+      summary: 查询 qBittorrent 实时种子任务列表与状态计数
+      security:
+        - sessionCookie: []
+      parameters:
+        - { in: path, name: node_id, required: true, schema: { type: string } }
+        - {
+            in: query,
+            name: filter,
+            schema:
+              {
+                type: string,
+                enum: [all, downloading, seeding, completed, paused, errored],
+                default: all,
+              },
+          }
+      responses:
+        '200':
+          description: 种子任务列表与分类计数
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/QBittorrentTaskList' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+        '404': { $ref: '#/components/responses/ErrorResponse' }
+        '502': { $ref: '#/components/responses/ErrorResponse' }
+    post:
+      operationId: adminQBittorrentAddTask
+      tags: [Admin]
+      summary: 向 qBittorrent 提交磁力链、HTTP(S) 链接或 Base64 种子任务
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - { in: path, name: node_id, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/QBittorrentAddTaskRequest' }
+      responses:
+        '201':
+          description: 已提交任务
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        required: [ok]
+                        properties:
+                          ok: { type: boolean }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+        '404': { $ref: '#/components/responses/ErrorResponse' }
+        '502': { $ref: '#/components/responses/ErrorResponse' }
+  /admin/qbittorrent/{node_id}/tasks/{hash}/{action}:
+    post:
+      operationId: adminQBittorrentTaskAction
+      tags: [Admin]
+      summary: 控制指定 qBittorrent 种子任务（pause/resume/recheck/reannounce/remove）
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - { in: path, name: node_id, required: true, schema: { type: string } }
+        - {
+            in: path,
+            name: hash,
+            required: true,
+            schema: { type: string, pattern: '^[a-fA-F0-9]{40,64}$' },
+          }
+        - {
+            in: path,
+            name: action,
+            required: true,
+            schema: { type: string, enum: [pause, resume, recheck, reannounce, remove] },
+          }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                delete_files: { type: boolean, default: false, description: 仅 remove 操作生效 }
+      responses:
+        '200':
+          description: 操作已执行
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        required: [hash, action, ok]
+                        properties:
+                          hash: { type: string }
+                          action: { type: string }
+                          ok: { type: boolean }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+        '404': { $ref: '#/components/responses/ErrorResponse' }
+        '502': { $ref: '#/components/responses/ErrorResponse' }
+  /admin/qbittorrent/{node_id}/preferences:
+    get:
+      operationId: adminQBittorrentGetPreferences
+      tags: [Admin]
+      summary: 获取 qBittorrent 白名单运行参数
+      security:
+        - sessionCookie: []
+      parameters:
+        - { in: path, name: node_id, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 安全白名单内的 qBittorrent 运行参数
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/QBittorrentPreferences' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+        '404': { $ref: '#/components/responses/ErrorResponse' }
+        '502': { $ref: '#/components/responses/ErrorResponse' }
+    patch:
+      operationId: adminQBittorrentUpdatePreferences
+      tags: [Admin]
+      summary: 更新 qBittorrent 白名单运行参数
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - { in: path, name: node_id, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/QBittorrentPreferences' }
+      responses:
+        '200':
+          description: 更新后的 qBittorrent 白名单参数
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/QBittorrentPreferences' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+        '404': { $ref: '#/components/responses/ErrorResponse' }
+        '502': { $ref: '#/components/responses/ErrorResponse' }
 components:
   parameters:
     SharePage:
@@ -9037,6 +9286,193 @@ components:
         password: { type: string, writeOnly: true }
         remember_me: { type: boolean }
         totp_code: { type: string, pattern: '^[0-9]{6}$' }
+        captcha: { $ref: '#/components/schemas/CaptchaSubmission' }
+    CaptchaScenes:
+      type: object
+      required: [login, register, password_reset]
+      properties:
+        login: { type: boolean }
+        register: { type: boolean }
+        password_reset: { type: boolean }
+    CaptchaSubmission:
+      type: object
+      properties:
+        token: { type: string, writeOnly: true }
+        lot_number: { type: string, writeOnly: true }
+        captcha_output: { type: string, writeOnly: true }
+        pass_token: { type: string, writeOnly: true }
+        gen_time: { type: string, writeOnly: true }
+    PublicCaptchaConfig:
+      type: object
+      required: [provider, site_key, scenes, recaptcha_cn]
+      properties:
+        provider:
+          { type: string, enum: [none, turnstile, geetest, recaptcha, recaptcha_v3, hcaptcha] }
+        site_key: { type: string }
+        scenes: { $ref: '#/components/schemas/CaptchaScenes' }
+        recaptcha_cn: { type: boolean }
+    AdminCaptchaSettings:
+      type: object
+      required: [provider, site_key, secret_configured, scenes, recaptcha_cn, recaptcha_min_score]
+      properties:
+        provider:
+          { type: string, enum: [none, turnstile, geetest, recaptcha, recaptcha_v3, hcaptcha] }
+        site_key: { type: string }
+        secret_configured: { type: boolean }
+        scenes: { $ref: '#/components/schemas/CaptchaScenes' }
+        recaptcha_cn: { type: boolean }
+        recaptcha_min_score: { type: number, minimum: 0.1, maximum: 0.9 }
+    AdminCaptchaSettingsUpdate:
+      type: object
+      required: [provider, scenes]
+      properties:
+        provider:
+          { type: string, enum: [none, turnstile, geetest, recaptcha, recaptcha_v3, hcaptcha] }
+        site_key: { type: string, maxLength: 512 }
+        secret:
+          {
+            type: string,
+            writeOnly: true,
+            description: 保持同一平台时留空可沿用已保存密钥；切换平台时必填,
+          }
+        scenes: { $ref: '#/components/schemas/CaptchaScenes' }
+        recaptcha_cn: { type: boolean }
+        recaptcha_min_score: { type: number, minimum: 0.1, maximum: 0.9, default: 0.5 }
+    QBittorrentTaskCounts:
+      type: object
+      required: [all, downloading, seeding, completed, paused, errored]
+      properties:
+        all: { type: integer }
+        downloading: { type: integer }
+        seeding: { type: integer }
+        completed: { type: integer }
+        paused: { type: integer }
+        errored: { type: integer }
+    QBittorrentStatus:
+      type: object
+      required:
+        [
+          node_id,
+          node_name,
+          endpoint,
+          connected,
+          dht_nodes,
+          download_speed_bps,
+          upload_speed_bps,
+          session_downloaded_bytes,
+          session_uploaded_bytes,
+          download_limit_bps,
+          upload_limit_bps,
+          counts,
+        ]
+      properties:
+        node_id: { type: string }
+        node_name: { type: string }
+        endpoint: { type: string }
+        connected: { type: boolean }
+        version: { type: string }
+        api_version: { type: string }
+        connection_status: { type: string }
+        dht_nodes: { type: integer }
+        download_speed_bps: { type: string }
+        upload_speed_bps: { type: string }
+        session_downloaded_bytes: { type: string }
+        session_uploaded_bytes: { type: string }
+        download_limit_bps: { type: string }
+        upload_limit_bps: { type: string }
+        counts: { $ref: '#/components/schemas/QBittorrentTaskCounts' }
+        error: { type: string }
+    QBittorrentTask:
+      type: object
+      required:
+        [
+          hash,
+          name,
+          state,
+          progress,
+          size,
+          completed,
+          downloaded,
+          uploaded,
+          download_speed_bps,
+          upload_speed_bps,
+          num_seeds,
+          num_complete,
+          num_leechs,
+          num_incomplete,
+          ratio,
+          eta,
+          save_path,
+          category,
+          tags,
+          added_on,
+          completion_on,
+        ]
+      properties:
+        hash: { type: string }
+        name: { type: string }
+        state: { type: string, enum: [downloading, seeding, completed, paused, errored] }
+        progress: { type: number, minimum: 0, maximum: 1 }
+        size: { type: string }
+        completed: { type: string }
+        downloaded: { type: string }
+        uploaded: { type: string }
+        download_speed_bps: { type: string }
+        upload_speed_bps: { type: string }
+        num_seeds: { type: integer }
+        num_complete: { type: integer }
+        num_leechs: { type: integer }
+        num_incomplete: { type: integer }
+        ratio: { type: number }
+        eta: { type: integer }
+        save_path: { type: string }
+        category: { type: string }
+        tags: { type: string }
+        added_on: { type: integer }
+        completion_on: { type: integer }
+    QBittorrentTaskList:
+      type: object
+      required: [items, counts]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/QBittorrentTask' } }
+        counts: { $ref: '#/components/schemas/QBittorrentTaskCounts' }
+    QBittorrentAddTaskRequest:
+      type: object
+      properties:
+        uri: { type: string, description: 磁力链接或 HTTP(S) 下载地址 }
+        torrent:
+          { type: string, writeOnly: true, description: Base64 编码的 .torrent 文件（上限 8 MiB） }
+        savepath: { type: string }
+        category: { type: string }
+        tags: { type: string }
+        paused: { type: boolean }
+        dl_limit: { type: integer, minimum: 0 }
+        up_limit: { type: integer, minimum: 0 }
+    QBittorrentPreferences:
+      type: object
+      additionalProperties: false
+      properties:
+        save_path: { type: string }
+        listen_port: { type: integer, minimum: 1024, maximum: 65535 }
+        bittorrent_protocol: { type: integer, minimum: 0, maximum: 2 }
+        dht: { type: boolean }
+        pex: { type: boolean }
+        lsd: { type: boolean }
+        encryption: { type: integer, minimum: 0, maximum: 2 }
+        dl_limit: { type: integer, minimum: 0 }
+        up_limit: { type: integer, minimum: 0 }
+        max_connec: { type: integer, minimum: 0 }
+        max_connec_per_torrent: { type: integer, minimum: 0 }
+        max_uploads: { type: integer, minimum: 0 }
+        max_active_downloads: { type: integer, minimum: 0 }
+        max_active_uploads: { type: integer, minimum: 0 }
+        max_active_torrents: { type: integer, minimum: 0 }
+        max_ratio_enabled: { type: boolean }
+        max_ratio: { type: number, minimum: 0, maximum: 1000 }
+        max_seeding_time_enabled: { type: boolean }
+        max_seeding_time: { type: integer, minimum: 0 }
+        add_trackers_enabled: { type: boolean }
+        add_trackers: { type: string, maxLength: 65536 }
     StorageField:
       type: object
       required: [key, label, type]
@@ -10672,6 +11108,7 @@ components:
           site_subtitle,
           site_announcement,
           features,
+          captcha,
           needs_setup,
           web_mode,
           authenticated,
@@ -10682,6 +11119,7 @@ components:
         site_subtitle: { type: string }
         site_announcement: { type: string }
         features: { $ref: '#/components/schemas/Features' }
+        captcha: { $ref: '#/components/schemas/PublicCaptchaConfig' }
         needs_setup: { type: boolean }
         web_mode: { type: string }
         authenticated: { type: boolean }
