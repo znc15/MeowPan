@@ -96,6 +96,17 @@ func (s *Service) changeJob(r *http.Request, cancel bool) (any, error) {
 	return j, err
 }
 
+func (s *Service) deleteJob(r *http.Request) (any, error) {
+	ctx, id := r.Context(), r.PathValue("id")
+	if s.runner != nil {
+		s.runner.SettleOfflineJob(ctx, id)
+	}
+	err := s.mutate(r, "job.delete", "job", id, func(tx *db.Tx) error {
+		return jobs.DeleteTx(ctx, tx, id)
+	})
+	return nil, err
+}
+
 const (
 	storageWarningThresholdPercent  = 80
 	storageCriticalThresholdPercent = 90

@@ -9,7 +9,9 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/meowpan/server/internal/db"
@@ -89,31 +91,76 @@ func (r *Runner) importFiles(ctx context.Context, j *jobRow, p map[string]any, b
 	// The peer's manifest may arrive in a different order on retry.
 	res := b.result(p)
 	res.bytes(total, total)
+	res.Phase = "importing"
+	res.TotalFiles = len(list)
+	res.FilesTruncated = len(list) > maxOfflineFileProgress
+	fileIndex := make(map[string]int, min(len(list), maxOfflineFileProgress))
+	res.Files = make([]OfflineFileProgress, 0, min(len(list), maxOfflineFileProgress))
+	var alreadyImported int64
 	required := total
-	for _, f := range list {
+	for i, f := range list {
+		st := "pending"
+		comp := int64(0)
 		if id := saved[f.Name]; id != "" {
 			required -= f.Size
+			alreadyImported += f.Size
 			res.Saved++
 			if res.Node == "" {
 				res.Node = id
 			}
+			st = "saved"
+			comp = f.Size
+		}
+		if i < maxOfflineFileProgress {
+			fileIndex[f.Name] = len(res.Files)
+			res.Files = append(res.Files, OfflineFileProgress{
+				Name:      f.Name,
+				Size:      strconv.FormatInt(f.Size, 10),
+				Completed: strconv.FormatInt(comp, 10),
+				Status:    st,
+			})
 		}
 	}
+	res.ImportedBytes = strconv.FormatInt(alreadyImported, 10)
+	res.ImportSpeedBps = "0"
 	if required > free {
 		return errors.New("可用空间不足")
 	}
-	var offset int64
+	if res.Saved == len(list) {
+		res.Phase = "completed"
+		res.CurrentFile = ""
+		res.ImportSpeedBps = "0"
+		result, _ := json.Marshal(res)
+		if err := db.Changed(r.db.Exec(ctx, "UPDATE jobs SET result_json=?,status='succeeded',stage='completed',progress=100,lease_until=NULL,updated_at=? WHERE id=? AND status='running' AND attempt=?", string(result), domain.NowUTC(), j.ID, j.Attempt)); err != nil {
+			return err
+		}
+		r.broadcastJob(ctx, j.ID)
+		return nil
+	}
+	importedDone := alreadyImported
+	var newlyImported int64
+	importStart := time.Now()
 	last := 80
+	var lastPush time.Time
 	folders := map[string]string{".": parent}
 	for _, f := range list {
-		sizeBefore := offset
-		offset += f.Size
 		if saved[f.Name] != "" {
 			continue
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		res.Phase = "importing"
+		res.CurrentFile = f.Name
+		if idx, ok := fileIndex[f.Name]; ok {
+			res.Files[idx].Status = "importing"
+			res.Files[idx].Completed = "0"
+		}
+		startPct := max(last, 81+int(18*float64(importedDone)/float64(max(1, total))))
+		last = startPct
+		lastPush = time.Now()
+		_ = updateProgress(ctx, "store", startPct, &res)
+
 		dest := parent
 		prefix := "."
 		if folder := path.Dir(f.Name); folder != "." {
@@ -133,14 +180,30 @@ func (r *Runner) importFiles(ctx context.Context, j *jobRow, p map[string]any, b
 		if err != nil {
 			return errors.New("无法读取节点文件")
 		}
+		sizeBefore := importedDone
 		in := files.StreamWrite{User: j.UserID, Parent: dest, Policy: policy, Name: path.Base(f.Name), Size: f.Size, Max: limit, Source: "offline"}
 		in.Progress = func(stage string, n int64) error {
-			pct := 81 + int(18*float64(sizeBefore+n)/float64(max(1, total)))
-			if pct <= last {
+			imported := sizeBefore + n
+			pct := 81 + int(18*float64(imported)/float64(max(1, total)))
+			now := time.Now()
+			if pct <= last && now.Sub(lastPush) < time.Second {
 				return nil
 			}
-			last = pct
-			return UpdateProgress(ctx, "store", pct)
+			if pct > last {
+				last = pct
+			}
+			lastPush = now
+			elapsed := now.Sub(importStart).Seconds()
+			var speed int64
+			if elapsed > 0.001 {
+				speed = int64(float64(newlyImported+n) / elapsed)
+			}
+			res.ImportedBytes = strconv.FormatInt(imported, 10)
+			res.ImportSpeedBps = strconv.FormatInt(max(int64(0), speed), 10)
+			if idx, ok := fileIndex[f.Name]; ok {
+				res.Files[idx].Completed = strconv.FormatInt(min(f.Size, max(int64(0), n)), 10)
+			}
+			return updateProgress(ctx, "store", last, &res)
 		}
 		in.Finish = func(tx *db.Tx, node string) error {
 			if _, err := tx.Exec(ctx, "INSERT INTO offline_saved(job_id,relative_path,node_id) VALUES(?,?,?)", j.ID, f.Name, node); err != nil {
@@ -150,10 +213,21 @@ func (r *Runner) importFiles(ctx context.Context, j *jobRow, p map[string]any, b
 				res.Node = node
 			}
 			res.Saved++
-			result, _ := json.Marshal(res)
+			importedDone += f.Size
+			newlyImported += f.Size
+			res.ImportedBytes = strconv.FormatInt(importedDone, 10)
+			if idx, ok := fileIndex[f.Name]; ok {
+				res.Files[idx].Status = "saved"
+				res.Files[idx].Completed = res.Files[idx].Size
+			}
 			if res.Saved == len(list) {
+				res.Phase = "completed"
+				res.CurrentFile = ""
+				res.ImportSpeedBps = "0"
+				result, _ := json.Marshal(res)
 				return db.Changed(tx.Exec(ctx, "UPDATE jobs SET result_json=?,status='succeeded',stage='completed',progress=100,lease_until=NULL,updated_at=? WHERE id=? AND status='running' AND attempt=?", string(result), domain.NowUTC(), j.ID, j.Attempt))
 			}
+			result, _ := json.Marshal(res)
 			return db.Changed(tx.Exec(ctx, "UPDATE jobs SET result_json=?,updated_at=? WHERE id=? AND status='running' AND attempt=?", string(result), domain.NowUTC(), j.ID, j.Attempt))
 		}
 		_, err = r.offline.store.StoreStream(ctx, in, file)

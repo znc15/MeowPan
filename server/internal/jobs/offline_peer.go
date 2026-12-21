@@ -24,14 +24,22 @@ type btPeer struct {
 }
 
 type remoteFile struct {
-	Name string `json:"name"`
-	Size int64  `json:"size"`
+	Name      string `json:"name"`
+	Size      int64  `json:"size"`
+	Completed int64  `json:"completed,omitempty"`
 }
 
 type remoteStatus struct {
 	ID                    string
 	Done, Paused, Stopped bool
 	Total, Completed      int64
+	DownloadSpeed         int64
+	UploadSpeed           int64
+	Connections           int
+	NumSeeders            int
+	ErrorCode             string
+	ErrorMessage          string
+	MetaGIDs              []string
 	Files                 []remoteFile
 }
 
@@ -91,7 +99,8 @@ func (p *btPeer) rpc(ctx context.Context, method string, out any, args ...any) e
 		return errAria
 	}
 	if msg.Error != nil {
-		if method == "tellStatus" && strings.Contains(strings.ToLower(msg.Error.Message), "not found") {
+		if strings.Contains(strings.ToLower(msg.Error.Message), "not found") &&
+			(method == "tellStatus" || method == "forceRemove" || method == "removeDownloadResult") {
 			return errNoTask
 		}
 		return errAria
@@ -217,27 +226,66 @@ func (p *btPeer) status(ctx context.Context, run, id string) (remoteStatus, erro
 	if id == "" {
 		id = ariaID(run)
 	}
+	var metaGIDs []string
+	visited := map[string]bool{}
 	for {
-		var v struct {
-			Status, TotalLength, CompletedLength string
-			FollowedBy                           []string
-			Files                                []struct{ Path, Length, Selected string }
+		if visited[id] {
+			return remoteStatus{}, errAria
 		}
-		if e := p.rpc(ctx, "tellStatus", &v, id, []string{"status", "totalLength", "completedLength", "followedBy", "files"}); e != nil {
+		visited[id] = true
+		var v struct {
+			Status          string   `json:"status"`
+			TotalLength     string   `json:"totalLength"`
+			CompletedLength string   `json:"completedLength"`
+			DownloadSpeed   string   `json:"downloadSpeed"`
+			UploadSpeed     string   `json:"uploadSpeed"`
+			Connections     string   `json:"connections"`
+			NumSeeders      string   `json:"numSeeders"`
+			ErrorCode       string   `json:"errorCode"`
+			ErrorMessage    string   `json:"errorMessage"`
+			FollowedBy      []string `json:"followedBy"`
+			Files           []struct {
+				Path            string `json:"path"`
+				Length          string `json:"length"`
+				CompletedLength string `json:"completedLength"`
+				Selected        string `json:"selected"`
+			} `json:"files"`
+		}
+		if e := p.rpc(ctx, "tellStatus", &v, id, []string{
+			"status", "totalLength", "completedLength",
+			"downloadSpeed", "uploadSpeed", "connections", "numSeeders",
+			"errorCode", "errorMessage", "followedBy", "files",
+		}); e != nil {
 			return remoteStatus{}, e
 		}
-		if len(v.FollowedBy) > 0 && v.FollowedBy[0] != id {
+		if len(v.FollowedBy) > 0 && v.FollowedBy[0] != "" && v.FollowedBy[0] != id {
+			metaGIDs = append(metaGIDs, id)
 			id = v.FollowedBy[0]
 			continue
 		}
-		s := remoteStatus{ID: id, Paused: v.Status == "paused", Done: v.Status == "complete", Stopped: v.Status == "error" || v.Status == "removed"}
+		s := remoteStatus{
+			ID:           id,
+			Paused:       v.Status == "paused",
+			Done:         v.Status == "complete",
+			Stopped:      v.Status == "error" || v.Status == "removed",
+			ErrorCode:    v.ErrorCode,
+			ErrorMessage: v.ErrorMessage,
+			MetaGIDs:     metaGIDs,
+		}
 		if !s.Done && !s.Stopped && !s.Paused && v.Status != "waiting" && v.Status != "active" {
 			return s, errAria
 		}
 		s.Total, _ = strconv.ParseInt(v.TotalLength, 10, 64)
 		s.Completed, _ = strconv.ParseInt(v.CompletedLength, 10, 64)
+		s.DownloadSpeed, _ = strconv.ParseInt(v.DownloadSpeed, 10, 64)
+		s.UploadSpeed, _ = strconv.ParseInt(v.UploadSpeed, 10, 64)
+		s.Connections, _ = strconv.Atoi(v.Connections)
+		s.NumSeeders, _ = strconv.Atoi(v.NumSeeders)
+		prefix := ""
+		if d := p.dir(run); d != "" {
+			prefix = d + "/"
+		}
 		if s.Done && p.n.Mount != "" {
-			prefix := p.dir(run) + "/"
 			for _, f := range v.Files {
 				if f.Selected == "false" {
 					continue
@@ -250,7 +298,26 @@ func (p *btPeer) status(ctx context.Context, run, id string) (remoteStatus, erro
 				if e != nil {
 					return s, errAria
 				}
-				s.Files = append(s.Files, remoteFile{Name: strings.TrimPrefix(name, prefix), Size: size})
+				comp, _ := strconv.ParseInt(f.CompletedLength, 10, 64)
+				if comp == 0 && s.Done {
+					comp = size
+				}
+				s.Files = append(s.Files, remoteFile{Name: strings.TrimPrefix(name, prefix), Size: size, Completed: comp})
+			}
+		} else {
+			for _, f := range v.Files {
+				if f.Selected == "false" || strings.TrimSpace(f.Path) == "" {
+					continue
+				}
+				name := strings.ReplaceAll(f.Path, "\\", "/")
+				if prefix != "" && strings.HasPrefix(name, prefix) {
+					name = strings.TrimPrefix(name, prefix)
+				} else {
+					name = path.Base(name)
+				}
+				size, _ := strconv.ParseInt(f.Length, 10, 64)
+				comp, _ := strconv.ParseInt(f.CompletedLength, 10, 64)
+				s.Files = append(s.Files, remoteFile{Name: name, Size: size, Completed: comp})
 			}
 		}
 		return s, nil
@@ -270,6 +337,11 @@ func (p *btPeer) qbStatus(ctx context.Context, run string) (remoteStatus, error)
 		Size              int64
 		Completed         int64
 		Progress          float64
+		DLSpeed           int64 `json:"dlspeed"`
+		UPSpeed           int64 `json:"upspeed"`
+		NumLeechs         int   `json:"num_leechs"`
+		NumSeeds          int   `json:"num_seeds"`
+		NumComplete       int   `json:"num_complete"`
 	}
 	if json.Unmarshal(b, &list) != nil {
 		return s, errQB
@@ -293,6 +365,14 @@ func (p *btPeer) qbStatus(ctx context.Context, run string) (remoteStatus, error)
 	s.ID = v.Hash
 	s.Total = max(v.Total, v.Size)
 	s.Completed = v.Completed
+	s.DownloadSpeed = v.DLSpeed
+	s.UploadSpeed = v.UPSpeed
+	s.Connections = v.NumLeechs + v.NumSeeds
+	if v.NumSeeds > 0 {
+		s.NumSeeders = v.NumSeeds
+	} else {
+		s.NumSeeders = v.NumComplete
+	}
 	s.Paused = strings.HasPrefix(v.State, "paused") || strings.HasPrefix(v.State, "stopped")
 	s.Stopped = v.State == "error" || v.State == "missingFiles" || v.State == "unknown"
 	s.Done = !s.Stopped && v.Progress >= 1 && v.State != "moving" && !strings.HasPrefix(v.State, "checking")
@@ -311,10 +391,51 @@ func (p *btPeer) qbFiles(ctx context.Context, id string) ([]remoteFile, error) {
 	return list, nil
 }
 
+func (p *btPeer) ariaRemoveGID(ctx context.Context, gid string) error {
+	gid = strings.TrimSpace(gid)
+	if gid == "" {
+		return nil
+	}
+	var result string
+	errForce := p.rpc(ctx, "forceRemove", &result, gid)
+	// Always follow forceRemove with removeDownloadResult so removed/completed/errored
+	// GIDs do not remain stuck in Aria2's stopped queue.
+	errResult := p.rpc(ctx, "removeDownloadResult", &result, gid)
+	if errResult == nil || errors.Is(errResult, errNoTask) {
+		return nil
+	}
+	if errForce == nil {
+		return errResult
+	}
+	return errResult
+}
+
+func (p *btPeer) removeAriaAll(ctx context.Context, gids ...string) error {
+	seen := make(map[string]struct{}, len(gids))
+	var firstErr error
+	for _, gid := range gids {
+		gid = strings.TrimSpace(gid)
+		if gid == "" {
+			continue
+		}
+		if _, dup := seen[gid]; dup {
+			continue
+		}
+		seen[gid] = struct{}{}
+		if err := p.ariaRemoveGID(ctx, gid); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
 func (p *btPeer) control(ctx context.Context, id, action string) error {
 	if p.n.Engine == "aria2" {
+		if action == "remove" {
+			return p.ariaRemoveGID(ctx, id)
+		}
 		var result string
-		return p.rpc(ctx, map[string]string{"pause": "forcePause", "resume": "unpause", "remove": "forceRemove"}[action], &result, id)
+		return p.rpc(ctx, map[string]string{"pause": "forcePause", "resume": "unpause"}[action], &result, id)
 	}
 	values := url.Values{"hashes": {id}}
 	method := map[string]string{"pause": "stop", "resume": "start", "remove": "delete"}[action]

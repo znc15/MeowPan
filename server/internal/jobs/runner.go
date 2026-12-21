@@ -496,7 +496,7 @@ func (r *Runner) Start(ctx context.Context) {
 					r.executeJob(ctx, job)
 					if job.Kind == "offline_download" && ctx.Err() == nil && r.offline != nil {
 						if e := r.settleRun(ctx, job.ID); e != nil {
-							r.logger.Warn("offline cleanup pending", "job", job.ID)
+							r.logger.Warn("offline cleanup pending", "job", job.ID, "err", e)
 						}
 					}
 				})

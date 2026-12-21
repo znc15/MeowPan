@@ -85,6 +85,7 @@ func TestAllRoutesEnforceSessionRoleAndCSRF(t *testing.T) {
 		"POST policies/oauth/start",
 		"GET settings/oauth-login",
 		"PATCH settings/oauth-login/sample",
+		"DELETE settings/oauth-login/sample",
 
 		"GET users",
 		"POST users",
@@ -121,6 +122,7 @@ func TestAllRoutesEnforceSessionRoleAndCSRF(t *testing.T) {
 		"GET jobs",
 		"POST jobs/sample/retry",
 		"POST jobs/sample/cancel",
+		"DELETE jobs/sample",
 		"GET audit-logs",
 		"GET metrics",
 	}
@@ -517,4 +519,11 @@ func TestAdminCopyProgressAndRetry(t *testing.T) {
 		}
 	}
 	e.checkInt(4, "SELECT COUNT(*) FROM audit_logs WHERE action IN ('admin.job.retry','admin.job.cancel') AND actor_role='admin'")
+
+	// Active/queued job cannot be deleted (409), canceled/failed job can be deleted (204 + audited)
+	e.call("DELETE", "jobs/file_copy", "", 409, nil)
+	e.call("POST", "jobs/file_copy/cancel", "", 200, nil)
+	e.call("DELETE", "jobs/file_copy", "", 204, nil)
+	e.checkInt(0, "SELECT COUNT(*) FROM jobs WHERE id='file_copy'")
+	e.checkInt(1, "SELECT COUNT(*) FROM audit_logs WHERE action='admin.job.delete' AND target_id='file_copy'")
 }

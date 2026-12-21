@@ -1522,6 +1522,29 @@ paths:
       responses:
         '200':
           description: text/event-stream
+  /jobs/{id}:
+    delete:
+      operationId: deleteJob
+      tags: [Jobs]
+      summary: 删除已结束的异步任务（succeeded / failed / canceled）
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      security:
+        - sessionCookie: []
+          csrfToken: []
+        - bearerAuth: []
+      responses:
+        '204':
+          description: 已删除
+        '404':
+          $ref: '#/components/responses/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ErrorResponse'
+        default:
+          $ref: '#/components/responses/ErrorResponse'
   /jobs/{id}/retry:
     post:
       operationId: retryJob
@@ -2692,6 +2715,27 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
         '403':
           $ref: '#/components/responses/ErrorResponse'
+  /admin/jobs/{id}:
+    delete:
+      operationId: adminDeleteJob
+      tags: [Admin]
+      summary: 删除已结束的任务记录并清理离线下载残留
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '204':
+          description: 已删除
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ErrorResponse'
   /admin/jobs/{id}/retry:
     post:
       operationId: adminRetryJob
@@ -2892,7 +2936,7 @@ paths:
     patch:
       operationId: adminChangeLogin
       tags: [Admin]
-      summary: 更新登录配置，空密钥保留原值
+      summary: 更新或创建登录配置，空密钥保留原值
       security:
         - sessionCookie: []
           csrfToken: []
@@ -2905,7 +2949,7 @@ paths:
             schema:
               {
                 type: string,
-                description: 登录服务标识，支持 google / github / entra / qq / logto / oidc 及命名实例,
+                description: 登录服务标识，支持 google / github / entra / qq / logto / oidc / oauth2 / custom / miaomc / rainbow 及命名实例,
               },
           }
       requestBody:
@@ -2924,6 +2968,32 @@ paths:
                   - type: object
                     properties:
                       data: { $ref: '#/components/schemas/LoginProvider' }
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+    delete:
+      operationId: adminDeleteLogin
+      tags: [Admin]
+      summary: 删除自定义登录提供商及其绑定记录与授权状态
+      security:
+        - sessionCookie: []
+          csrfToken: []
+        - bearerAuth: []
+      parameters:
+        - {
+            in: path,
+            name: provider_key,
+            required: true,
+            schema: { type: string, description: 非内置自定义登录服务标识 },
+          }
+      responses:
+        '204':
+          description: 已删除
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/ErrorResponse'
         default:
           $ref: '#/components/responses/ErrorResponse'
   /jobs/offline:
@@ -8761,6 +8831,7 @@ components:
     LoginMapping:
       type: object
       properties:
+        subject_claim: { type: string }
         name_claim: { type: string }
         email_claim: { type: string }
         verified_claim: { type: string }
@@ -9000,9 +9071,31 @@ components:
         authorize_url: { type: string }
         callback_url: { type: string }
         state: { type: string }
+    MIAOMCHeaders:
+      type: object
+      properties:
+        app_id: { type: string }
+        nonce: { type: string }
+        signature: { type: string }
+        expired_at: { type: string }
+        introspect: { type: string }
     LoginChange:
       type: object
       properties:
+        protocol: { type: string, enum: [oidc, oauth2, miaomc, rainbow] }
+        base_url: { type: string }
+        auth_url: { type: string }
+        token_url: { type: string }
+        userinfo_url: { type: string }
+        jwks_url: { type: string }
+        scopes: { type: array, items: { type: string } }
+        pkce_enabled: { type: boolean }
+        basic_auth: { type: boolean }
+        rainbow_type: { type: string }
+        miaomc_headers: { $ref: '#/components/schemas/MIAOMCHeaders' }
+        require_email: { type: boolean }
+        trust_email: { type: boolean }
+        description: { type: string }
         issuer: { type: string }
         mapping: { $ref: '#/components/schemas/LoginMapping' }
         enabled: { type: boolean }
@@ -9014,11 +9107,24 @@ components:
       type: object
       properties:
         issuer: { type: string }
+        auth_url: { type: string }
+        token_url: { type: string }
+        userinfo_url: { type: string }
+        jwks_url: { type: string }
+        scopes: { type: array, items: { type: string } }
+        pkce_enabled: { type: boolean }
+        basic_auth: { type: boolean }
+        base_url: { type: string }
+        rainbow_type: { type: string }
+        miaomc_headers: { $ref: '#/components/schemas/MIAOMCHeaders' }
+        require_email: { type: boolean }
+        trust_email: { type: boolean }
+        custom: { type: boolean }
         mapping: { $ref: '#/components/schemas/LoginMapping' }
         provider_key:
           {
             type: string,
-            description: 登录服务标识，支持 google / github / entra / qq / logto / oidc 及命名实例,
+            description: 登录服务标识，支持 google / github / entra / qq / logto / oidc / oauth2 / custom / miaomc / rainbow 及命名实例,
           }
         display_name: { type: string }
         protocol: { type: string }
@@ -9050,6 +9156,14 @@ components:
             node_id: { type: string }
             parent_id: { type: string }
             display_name: { type: string }
+    OfflineFileProgress:
+      type: object
+      required: [name, size, completed, status]
+      properties:
+        name: { type: string }
+        size: { type: string, pattern: '^[0-9]+$' }
+        completed: { type: string, pattern: '^[0-9]+$' }
+        status: { type: string, enum: [pending, downloading, downloaded, importing, saved] }
     OfflineExecution:
       type: object
       properties:
@@ -9064,6 +9178,18 @@ components:
         saved_count: { type: integer, minimum: 0 }
         downloaded_bytes: { type: string, pattern: '^[0-9]+$' }
         total_bytes: { type: string, pattern: '^[0-9]+$', description: 总大小未知时省略 }
+        phase: { type: string, enum: [metadata, downloading, verifying, importing, completed] }
+        download_speed_bps: { type: string, pattern: '^[0-9]+$' }
+        upload_speed_bps: { type: string, pattern: '^[0-9]+$' }
+        connections: { type: integer, minimum: 0 }
+        num_seeders: { type: integer, minimum: 0 }
+        remote_error: { type: string }
+        total_files: { type: integer, minimum: 0 }
+        current_file: { type: string }
+        imported_bytes: { type: string, pattern: '^[0-9]+$' }
+        import_speed_bps: { type: string, pattern: '^[0-9]+$' }
+        files: { type: array, maxItems: 100, items: { $ref: '#/components/schemas/OfflineFileProgress' } }
+        files_truncated: { type: boolean }
     OfflineRequest:
       type: object
       oneOf: [{ required: [url] }, { required: [torrent_base64] }]
@@ -9946,6 +10072,10 @@ components:
         upload_mode:
           enum: [auto, proxy, null]
           description: auto 在驱动支持时允许浏览器直传；proxy 只允许服务器中转。
+        remark:
+          type: [string, 'null']
+          maxLength: 120
+          description: 存储备注，最长 120 个字符，传 null 或空字符串清除。
     Policy:
       type: object
       description: 管理列表含 file_count 和 allowed_mime_types。options 移除凭据字段。
@@ -9968,6 +10098,7 @@ components:
         id: { type: string }
         name: { type: string }
         label: { type: string }
+        remark: { type: string, maxLength: 120 }
         driver:
           {
             type: string,
@@ -10039,6 +10170,7 @@ components:
         id: { type: string }
         name: { type: string }
         label: { type: string }
+        remark: { type: string, maxLength: 120 }
         driver:
           {
             type: string,
@@ -10092,6 +10224,7 @@ components:
       properties:
         name: { type: string }
         label: { type: string }
+        remark: { type: string, maxLength: 120 }
         driver:
           {
             type: string,
@@ -10451,6 +10584,7 @@ components:
         description: { type: string }
         purpose: { type: string }
         protocol: { type: string }
+        rainbow_type: { type: string }
         enabled: { type: boolean }
     AdminProvider:
       type: object

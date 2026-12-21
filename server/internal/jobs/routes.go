@@ -67,6 +67,7 @@ func (r *Runner) RegisterRoutes(mux *http.ServeMux, authSvc domain.AuthService) 
 	mux.Handle("GET /api/v1/jobs", r.requireAuth(authSvc, r.handleListJobs))
 	mux.Handle("POST /api/v1/jobs/{id}/retry", r.requireCSRF(authSvc, r.jobAction("retry")))
 	mux.Handle("POST /api/v1/jobs/{id}/cancel", r.requireCSRF(authSvc, r.jobAction("cancel")))
+	mux.Handle("DELETE /api/v1/jobs/{id}", r.requireCSRF(authSvc, httpwrap.Endpoint(204, r.deleteJob)))
 	mux.Handle("GET /api/v1/jobs/stream", r.requireAuth(authSvc, r.handleStreamJobs))
 }
 
@@ -233,7 +234,7 @@ func ControlTx(ctx context.Context, tx *db.Tx, id, action string) error {
 			if !isCopyJob(kind) || status != domain.JobPaused {
 				set += ",progress=0"
 			}
-			if isCopyJob(kind) && status != domain.JobPaused {
+			if (isCopyJob(kind) || kind == "offline_download") && status != domain.JobPaused {
 				set += ",result_json='{}'"
 			}
 		}
@@ -245,10 +246,79 @@ func ControlTx(ctx context.Context, tx *db.Tx, id, action string) error {
 		domain.NowUTC(), id, status, attempt)); err != nil {
 		return err
 	}
+	if action == "retry" && kind == "offline_download" && status != domain.JobPaused {
+		if _, err := tx.Exec(ctx, "UPDATE offline_runs SET remote_id='',suspended=0 WHERE job_id=?", id); err != nil {
+			return err
+		}
+	}
 	if action == "cancel" && isCopyJob(kind) {
 		return files.DiscardCopyTx(ctx, tx, id)
 	}
 	return nil
+}
+
+// DeleteTx removes a terminal job and its associated offline/copy tracking rows.
+func DeleteTx(ctx context.Context, tx *db.Tx, id string) error {
+	p := domain.PrincipalFromContext(ctx)
+	if p == nil {
+		return domain.NewAPIError(401, domain.CodeSessionExpired, "请先登录", false)
+	}
+	var owner, kind, status string
+	if err := tx.QueryRow(ctx, "SELECT user_id,kind,status FROM jobs WHERE id=?", id).
+		Scan(&owner, &kind, &status); err != nil {
+		return err
+	}
+	resumable := kind == "offline_download" || isCopyJob(kind)
+	if p.Role == domain.RoleOperator && (!resumable || owner != p.UserID) {
+		return domain.NewAPIError(403, domain.CodePermissionDenied, "无权限执行此操作", false)
+	}
+	if owner != p.UserID && p.Role != domain.RoleAdmin {
+		return sql.ErrNoRows
+	}
+	if status == domain.JobQueued || status == domain.JobRunning || status == domain.JobPaused {
+		return domain.NewAPIError(409, domain.CodeVersionConflict, "进行中的任务请先取消后再删除", false)
+	}
+	for _, stmt := range []string{
+		"DELETE FROM offline_runs WHERE job_id=?",
+		"DELETE FROM offline_saved WHERE job_id=?",
+		"DELETE FROM offline_seeds WHERE job_id=?",
+		"DELETE FROM copy_stages WHERE job_id=?",
+		"DELETE FROM copy_plans WHERE job_id=?",
+	} {
+		if _, err := tx.Exec(ctx, stmt, id); err != nil {
+			return err
+		}
+	}
+	return db.Changed(tx.Exec(ctx, "DELETE FROM jobs WHERE id=? AND status IN ('succeeded','failed','canceled')", id))
+}
+
+func (r *Runner) deleteJob(req *http.Request) (any, error) {
+	ctx, id := req.Context(), req.PathValue("id")
+	p := domain.PrincipalFromContext(ctx)
+	if p == nil {
+		return nil, domain.NewAPIError(401, domain.CodeSessionExpired, "请先登录", false)
+	}
+	var owner, kind, status string
+	if err := r.db.QueryRow(ctx, "SELECT user_id,kind,status FROM jobs WHERE id=?", id).Scan(&owner, &kind, &status); err != nil {
+		return nil, err
+	}
+	resumable := kind == "offline_download" || isCopyJob(kind)
+	if p.Role == domain.RoleOperator && (!resumable || owner != p.UserID) {
+		return nil, domain.NewAPIError(403, domain.CodePermissionDenied, "无权限执行此操作", false)
+	}
+	if owner != p.UserID && p.Role != domain.RoleAdmin {
+		return nil, sql.ErrNoRows
+	}
+	if status == domain.JobQueued || status == domain.JobRunning || status == domain.JobPaused {
+		return nil, domain.NewAPIError(409, domain.CodeVersionConflict, "进行中的任务请先取消后再删除", false)
+	}
+	if kind == "offline_download" {
+		r.SettleOfflineJob(ctx, id)
+	}
+	err := r.db.WithTx(ctx, func(tx *db.Tx) error {
+		return DeleteTx(ctx, tx, id)
+	})
+	return nil, err
 }
 
 func (r *Runner) jobAction(action string) http.HandlerFunc {

@@ -27,13 +27,27 @@ func (s *Service) logins(r *http.Request) (any, error) {
 }
 
 type loginChange struct {
-	Issuer  *string          `json:"issuer"`
-	Mapping *db.LoginMapping `json:"mapping"`
-	Enabled *bool            `json:"enabled"`
-	Name    *string          `json:"display_name"`
-	ID      *string          `json:"client_id"`
-	Secret  string           `json:"client_secret"`
-	Tenant  *string          `json:"tenant_id"`
+	Protocol      *string           `json:"protocol"`
+	BaseURL       *string           `json:"base_url"`
+	AuthURL       *string           `json:"auth_url"`
+	TokenURL      *string           `json:"token_url"`
+	UserInfoURL   *string           `json:"userinfo_url"`
+	JWKSURL       *string           `json:"jwks_url"`
+	Scopes        []string          `json:"scopes"`
+	PKCEEnabled   *bool             `json:"pkce_enabled"`
+	BasicAuth     *bool             `json:"basic_auth"`
+	RainbowType   *string           `json:"rainbow_type"`
+	MIAOMCHeaders *db.MIAOMCHeaders `json:"miaomc_headers"`
+	RequireEmail  *bool             `json:"require_email"`
+	TrustEmail    *bool             `json:"trust_email"`
+	Description   *string           `json:"description"`
+	Issuer        *string           `json:"issuer"`
+	Mapping       *db.LoginMapping  `json:"mapping"`
+	Enabled       *bool             `json:"enabled"`
+	Name          *string           `json:"display_name"`
+	ID            *string           `json:"client_id"`
+	Secret        string            `json:"client_secret"`
+	Tenant        *string           `json:"tenant_id"`
 }
 
 func (s *Service) changeLogin(r *http.Request) (any, error) {
@@ -45,7 +59,10 @@ func (s *Service) changeLogin(r *http.Request) (any, error) {
 	if key != "google" && key != "entra" && key != "github" {
 		return s.saveInstance(r, key, req)
 	}
-	if req.Issuer != nil || req.Mapping != nil {
+	if req.Issuer != nil || req.Mapping != nil || req.Protocol != nil || req.BaseURL != nil ||
+		req.AuthURL != nil || req.TokenURL != nil || req.UserInfoURL != nil || req.JWKSURL != nil ||
+		req.Scopes != nil || req.PKCEEnabled != nil || req.BasicAuth != nil || req.RainbowType != nil ||
+		req.MIAOMCHeaders != nil {
 		return nil, invalid("provider_key", "内置服务使用固定配置")
 	}
 	var result db.Provider
@@ -58,6 +75,7 @@ func (s *Service) changeLogin(r *http.Request) (any, error) {
 			if p.ProviderKey == key {
 				apply(&p.Enabled, req.Enabled)
 				apply(&p.DisplayName, req.Name)
+				apply(&p.Description, req.Description)
 				if strings.TrimSpace(p.DisplayName) == "" {
 					return invalid("display_name", "请填写显示名称")
 				}

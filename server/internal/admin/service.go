@@ -120,6 +120,7 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/admin/trash/purge-expired", secure(respond(200, s.purgeExpired)))
 	mux.Handle("GET /api/v1/admin/settings/oauth-login", secure(respond(200, s.logins)))
 	mux.Handle("PATCH /api/v1/admin/settings/oauth-login/{provider_key}", secure(respond(200, s.changeLogin)))
+	mux.Handle("DELETE /api/v1/admin/settings/oauth-login/{provider_key}", secure(respond(204, s.deleteLogin)))
 	mux.Handle("GET /api/v1/admin/settings", secure(respond(200, s.getSettings)))
 	mux.Handle("PATCH /api/v1/admin/settings", secure(respond(200, s.updateSettings)))
 	mux.Handle("POST /api/v1/admin/settings/assets/{slot}", secure(s.HandleUploadSiteAsset))
@@ -129,6 +130,7 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/admin/jobs", secure(respond(200, s.listJobs)))
 	mux.Handle("POST /api/v1/admin/jobs/{id}/retry", secure(respond(200, s.retryJob)))
 	mux.Handle("POST /api/v1/admin/jobs/{id}/cancel", secure(respond(200, s.cancelJob)))
+	mux.Handle("DELETE /api/v1/admin/jobs/{id}", secure(respond(204, s.deleteJob)))
 	mux.Handle("GET /api/v1/admin/audit-logs", secure(s.handleAuditLogs))
 	mux.Handle("GET /api/v1/admin/metrics", secure(s.handleMetrics))
 }

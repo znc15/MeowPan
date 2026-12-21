@@ -186,6 +186,9 @@ func TestOfflineImportPeers(t *testing.T) {
 								return
 							}
 							fmt.Fprintf(w, `{"result":{"status":"complete","totalLength":"10","completedLength":"10","files":[{"path":"%s/dir/a.txt","length":"5"},{"path":"%s/dir/b.txt","length":"5"}]}}`, dir, dir)
+						case "aria2.forceRemove", "aria2.removeDownloadResult":
+							deleted = true
+							fmt.Fprintf(w, `{"result":"%v"}`, rpc.Params[1])
 						default:
 							t.Error(rpc.Method)
 						}
@@ -270,7 +273,7 @@ func TestOfflineImportPeers(t *testing.T) {
 				}
 				mu.Lock()
 				defer mu.Unlock()
-				if engine == "qbittorrent" && !deleted {
+				if !deleted {
 					t.Error("remote task retained")
 				}
 			})
@@ -500,6 +503,8 @@ func TestOfflineRestartPauseCancel(t *testing.T) {
 		case "aria2.forceRemove":
 			stops.Add(1)
 			fmt.Fprint(w, `{"result":"gid"}`)
+		case "aria2.removeDownloadResult":
+			fmt.Fprint(w, `{"result":"OK"}`)
 		default:
 			t.Error(rpc.Method)
 		}

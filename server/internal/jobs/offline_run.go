@@ -5,9 +5,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -20,18 +22,39 @@ type btRun struct {
 	Peer    *btPeer
 }
 
+const maxOfflineFileProgress = 100
+
+type OfflineFileProgress struct {
+	Name      string `json:"name"`
+	Size      string `json:"size"`
+	Completed string `json:"completed"`
+	Status    string `json:"status"` // pending | downloading | downloaded | importing | saved
+}
+
 type OfflineExecution struct {
-	ExecutorID    string `json:"executor_id"`
-	ExecutorName  string `json:"executor_name"`
-	Engine        string `json:"engine"`
-	Region        string `json:"region"`
-	Mode          string `json:"mode"`
-	Node          string `json:"node_id,omitempty"`
-	Saved         int    `json:"saved_count,omitempty"`
-	PreferredName string `json:"preferred_name,omitempty"`
-	Reassigned    bool   `json:"reassigned,omitempty"`
-	Downloaded    string `json:"downloaded_bytes,omitempty"`
-	Total         string `json:"total_bytes,omitempty"`
+	ExecutorID       string                `json:"executor_id"`
+	ExecutorName     string                `json:"executor_name"`
+	Engine           string                `json:"engine"`
+	Region           string                `json:"region"`
+	Mode             string                `json:"mode"`
+	Node             string                `json:"node_id,omitempty"`
+	Saved            int                   `json:"saved_count,omitempty"`
+	PreferredName    string                `json:"preferred_name,omitempty"`
+	Reassigned       bool                  `json:"reassigned,omitempty"`
+	Downloaded       string                `json:"downloaded_bytes,omitempty"`
+	Total            string                `json:"total_bytes,omitempty"`
+	Phase            string                `json:"phase,omitempty"`
+	DownloadSpeedBps string                `json:"download_speed_bps,omitempty"`
+	UploadSpeedBps   string                `json:"upload_speed_bps,omitempty"`
+	Connections      int                   `json:"connections,omitempty"`
+	NumSeeders       int                   `json:"num_seeders,omitempty"`
+	RemoteError      string                `json:"remote_error,omitempty"`
+	TotalFiles       int                   `json:"total_files,omitempty"`
+	CurrentFile      string                `json:"current_file,omitempty"`
+	ImportedBytes    string                `json:"imported_bytes,omitempty"`
+	ImportSpeedBps   string                `json:"import_speed_bps,omitempty"`
+	Files            []OfflineFileProgress `json:"files,omitempty"`
+	FilesTruncated   bool                  `json:"files_truncated,omitempty"`
 }
 
 func (b *btRun) result(p map[string]any) OfflineExecution {
@@ -57,6 +80,51 @@ func (e *OfflineExecution) bytes(done, total int64) {
 	e.Total = ""
 	if total >= 0 {
 		e.Total = strconv.FormatInt(total, 10)
+	}
+}
+
+func (e *OfflineExecution) applyRemoteStatus(s remoteStatus) {
+	e.DownloadSpeedBps = strconv.FormatInt(max(int64(0), s.DownloadSpeed), 10)
+	e.UploadSpeedBps = strconv.FormatInt(max(int64(0), s.UploadSpeed), 10)
+	e.Connections = max(0, s.Connections)
+	e.NumSeeders = max(0, s.NumSeeders)
+	if strings.TrimSpace(s.ErrorMessage) != "" {
+		e.RemoteError = SanitizeJobErrorMessage(s.ErrorMessage)
+	} else {
+		e.RemoteError = ""
+	}
+	switch {
+	case s.Done:
+		e.Phase = "verifying"
+	case s.Total <= 0 && len(s.Files) == 0:
+		e.Phase = "metadata"
+	case len(s.Files) == 1 && strings.HasPrefix(s.Files[0].Name, "[METADATA]"):
+		e.Phase = "metadata"
+	default:
+		e.Phase = "downloading"
+	}
+	e.TotalFiles = len(s.Files)
+	e.FilesTruncated = len(s.Files) > maxOfflineFileProgress
+	if len(s.Files) > 0 {
+		limit := min(len(s.Files), maxOfflineFileProgress)
+		files := make([]OfflineFileProgress, 0, limit)
+		for _, f := range s.Files[:limit] {
+			st := "pending"
+			if s.Done || (f.Size > 0 && f.Completed >= f.Size) {
+				st = "downloaded"
+			} else if f.Completed > 0 || s.DownloadSpeed > 0 {
+				st = "downloading"
+			}
+			files = append(files, OfflineFileProgress{
+				Name:      f.Name,
+				Size:      strconv.FormatInt(max(int64(0), f.Size), 10),
+				Completed: strconv.FormatInt(max(int64(0), f.Completed), 10),
+				Status:    st,
+			})
+		}
+		e.Files = files
+	} else {
+		e.Files = nil
 	}
 }
 
@@ -200,14 +268,38 @@ func (r *Runner) bitTorrent(ctx context.Context, j *jobRow, p map[string]any, ra
 		return errors.New("任务节点记录不可用")
 	}
 	execution := b.dispatchResult(j, p)
-	if !fresh && b.ID == "" {
-		s, err := b.Peer.status(ctx, b.Run, "")
-		if err == nil {
-			b.ID = s.ID
-		} else if errors.Is(err, errNoTask) {
+	if !fresh {
+		s, err := b.Peer.status(ctx, b.Run, b.ID)
+		if errors.Is(err, errNoTask) || (err == nil && s.Stopped) {
+			if b.Peer.n.Engine == "aria2" {
+				gids := make([]string, 0, 3+len(s.MetaGIDs))
+				gids = append(gids, s.ID, b.ID, ariaID(b.Run))
+				gids = append(gids, s.MetaGIDs...)
+				_ = b.Peer.removeAriaAll(ctx, gids...)
+			}
+			if b.Peer.n.Mount != "" {
+				if root, rerr := os.OpenRoot(b.Peer.n.Mount); rerr == nil {
+					_ = root.RemoveAll(b.Run)
+					_ = root.Close()
+				}
+			}
+			if _, derr := r.db.Exec(ctx, "DELETE FROM offline_runs WHERE run_id=?", b.Run); derr != nil {
+				return errors.New("清理旧下载记录失败")
+			}
+			n, cerr := r.chooseNode(ctx, nodes, preferred, mode)
+			if cerr != nil {
+				return cerr
+			}
+			b, e = r.startRun(ctx, j, n, p)
+			if e != nil {
+				return e
+			}
+			execution = b.dispatchResult(j, p)
 			fresh = true
-		} else {
+		} else if err != nil {
 			return err
+		} else if b.ID == "" {
+			b.ID = s.ID
 		}
 	}
 	if fresh {
@@ -227,7 +319,6 @@ func (r *Runner) bitTorrent(ctx context.Context, j *jobRow, p map[string]any, ra
 	}
 	last := -1
 	var lastUpdate time.Time
-	var lastBytes string
 	for tries := 0; ; tries++ {
 		s, err := b.Peer.status(ctx, b.Run, b.ID)
 		if err != nil {
@@ -241,8 +332,16 @@ func (r *Runner) bitTorrent(ctx context.Context, j *jobRow, p map[string]any, ra
 				if e = saveID(); e != nil {
 					return errors.New("下载任务状态已变更")
 				}
+				if b.Peer.n.Engine == "aria2" && len(s.MetaGIDs) > 0 {
+					_ = b.Peer.removeAriaAll(ctx, s.MetaGIDs...)
+				}
 			}
+			execution.applyRemoteStatus(s)
 			if s.Stopped {
+				_ = updateProgress(ctx, "fetch", max(2, last), &execution)
+				if execution.RemoteError != "" {
+					return fmt.Errorf("节点下载失败: %s", execution.RemoteError)
+				}
 				return errors.New("节点下载失败，请检查种子、磁盘或任务状态")
 			}
 			if s.Total > limit || s.Completed > limit {
@@ -256,6 +355,9 @@ func (r *Runner) bitTorrent(ctx context.Context, j *jobRow, p map[string]any, ra
 			execution.bytes(s.Completed, total)
 			if s.Done {
 				if mode == "node" {
+					execution.Phase = "completed"
+					execution.DownloadSpeedBps = "0"
+					execution.UploadSpeedBps = "0"
 					if e = updateProgress(ctx, "fetch", 99, &execution); e != nil {
 						return e
 					}
@@ -264,6 +366,7 @@ func (r *Runner) bitTorrent(ctx context.Context, j *jobRow, p map[string]any, ra
 					}
 					return nil
 				}
+				execution.Phase = "verifying"
 				if e = updateProgress(ctx, "verify", 80, &execution); e != nil {
 					return e
 				}
@@ -288,11 +391,11 @@ func (r *Runner) bitTorrent(ctx context.Context, j *jobRow, p map[string]any, ra
 			if s.Total > 0 {
 				progress = max(2, min(end, int(float64(end)*float64(s.Completed)/float64(s.Total))))
 			}
-			if progress != last || time.Since(lastUpdate) >= 5*time.Second && execution.Downloaded != lastBytes {
+			if progress != last || time.Since(lastUpdate) >= 1500*time.Millisecond {
 				if e = updateProgress(ctx, "fetch", progress, &execution); e != nil {
 					return errors.New("任务已停止")
 				}
-				last, lastBytes, lastUpdate = progress, execution.Downloaded, time.Now()
+				last, lastUpdate = progress, time.Now()
 			}
 		}
 		select {
@@ -347,7 +450,14 @@ func (r *Runner) settleRun(ctx context.Context, job string) error {
 			_, e = r.db.Exec(ctx, "UPDATE offline_runs SET suspended=1 WHERE run_id=?", b.Run)
 			return e
 		}
-		if err == nil && (peer.n.Engine == "qbittorrent" || !s.Done && !s.Stopped) {
+		if peer.n.Engine == "aria2" {
+			gids := make([]string, 0, 3+len(s.MetaGIDs))
+			gids = append(gids, s.ID, b.ID, ariaID(b.Run))
+			gids = append(gids, s.MetaGIDs...)
+			if e = peer.removeAriaAll(ctx, gids...); e != nil {
+				return e
+			}
+		} else if err == nil {
 			if e = peer.control(ctx, s.ID, "remove"); e != nil {
 				return e
 			}
@@ -358,7 +468,7 @@ func (r *Runner) settleRun(ctx context.Context, job string) error {
 				return errors.New("无法打开节点挂载目录")
 			}
 			defer root.Close()
-			if err = root.RemoveAll(b.Run); err != nil {
+			if err = root.RemoveAll(b.Run); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return errors.New("清理离线临时目录失败")
 			}
 		}
@@ -375,6 +485,23 @@ func (r *Runner) settleRun(ctx context.Context, job string) error {
 		_, err := tx.Exec(ctx, "DELETE FROM offline_runs WHERE run_id=?", b.Run)
 		return err
 	})
+}
+
+// SettleOfflineJob runs best-effort peer and temporary directory cleanup for a terminal offline download job.
+func (r *Runner) SettleOfflineJob(ctx context.Context, id string) {
+	if r == nil || r.db == nil || r.offline == nil {
+		return
+	}
+	var kind, status string
+	if err := r.db.QueryRow(ctx, "SELECT kind,status FROM jobs WHERE id=?", id).Scan(&kind, &status); err != nil {
+		return
+	}
+	if kind != "offline_download" || status == domain.JobQueued || status == domain.JobRunning || status == domain.JobPaused {
+		return
+	}
+	if err := r.settleRun(ctx, id); err != nil {
+		r.logger.Warn("offline cleanup before delete failed", "job", id, "err", err)
+	}
 }
 
 func (r *Runner) reconcileOffline(ctx context.Context) {
@@ -396,7 +523,7 @@ func (r *Runner) reconcileOffline(ctx context.Context) {
 			return
 		}
 		if err := r.settleRun(ctx, id); err != nil {
-			r.logger.Warn("offline cleanup pending", "job", id)
+			r.logger.Warn("offline cleanup pending", "job", id, "err", err)
 		}
 	}
 }
