@@ -34,10 +34,11 @@ const (
 )
 
 var (
-	titleTagPattern   = regexp.MustCompile(`(?is)<title>.*?</title>`)
-	htmlTagPattern    = regexp.MustCompile(`(?is)<(script|link)\b[^>]*>`)
-	htmlAttrPattern   = regexp.MustCompile(`(?is)\b([a-zA-Z0-9_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>` + "`" + `]+))`)
-	precompressExtSet = map[string]string{
+	titleTagPattern        = regexp.MustCompile(`(?is)<title>.*?</title>`)
+	htmlTagPattern         = regexp.MustCompile(`(?is)<(script|link)\b[^>]*>`)
+	htmlAttrPattern        = regexp.MustCompile(`(?is)\b([a-zA-Z0-9_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>` + "`" + `]+))`)
+	crossoriginAttrPattern = regexp.MustCompile(`(?i)\bcrossorigin(?:\s*=|\s|>|/)`)
+	precompressExtSet      = map[string]string{
 		".js":          "text/javascript; charset=utf-8",
 		".css":         "text/css; charset=utf-8",
 		".svg":         "image/svg+xml",
@@ -152,7 +153,11 @@ func extractPreloadLinks(raw []byte) string {
 			case "modulepreload":
 				addLink("<" + href + ">; rel=modulepreload; crossorigin")
 			case "stylesheet":
-				addLink("<" + href + ">; rel=preload; as=style")
+				entry := "<" + href + ">; rel=preload; as=style"
+				if crossoriginAttrPattern.MatchString(m[0]) {
+					entry += "; crossorigin"
+				}
+				addLink(entry)
 			}
 		}
 	}

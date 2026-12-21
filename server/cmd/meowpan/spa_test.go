@@ -132,7 +132,7 @@ func TestSPACachedIndexPreloadLinksPrecompressedAssetsAndObservability(t *testin
 	for _, want := range []string{
 		"</assets/index-abc123.js>; rel=modulepreload; crossorigin",
 		"</assets/vendor-def456.js>; rel=modulepreload; crossorigin",
-		"</assets/index-abc123.css>; rel=preload; as=style",
+		"</assets/index-abc123.css>; rel=preload; as=style; crossorigin",
 	} {
 		if !strings.Contains(linkHdr, want) {
 			t.Fatalf("Link header %q missing %q", linkHdr, want)
