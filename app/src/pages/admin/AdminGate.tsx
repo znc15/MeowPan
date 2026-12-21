@@ -4,6 +4,7 @@ import { useApp } from '../../lib/store';
 import Spinner from '../../components/ui/Spinner';
 import { LanguageButton } from '../../lib/i18n/AppearanceButtons';
 import ThemeButton from '../../components/ui/ThemeButton';
+import { isNonChineseLocale } from '../../lib/appearance';
 
 export function AdminSkeleton() {
   return (
@@ -14,7 +15,7 @@ export function AdminSkeleton() {
 }
 export function AdminGate({ children }: { children: ReactNode }) {
   const { state, goNav, set } = useApp();
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   if (!state.authReady || !state.authenticated) return <AdminSkeleton />;
   if (state.user.role !== 'admin')
     return (

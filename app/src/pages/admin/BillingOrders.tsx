@@ -12,9 +12,11 @@ import {
 import type { Locale } from '../../lib/i18n';
 import { useApp } from '../../lib/store';
 import { CopyButton } from '../../components/ui/Common';
+import Spinner from '../../components/ui/Spinner';
 import { cycleLabels, money, orderLabels, resourceError } from '../../lib/resources';
-import { admin, useQuery, useResource, when } from './data';
+import { admin, useKeepPrevious, useQuery, useResource, when } from './data';
 import { Action, Badge, ErrorBar, Modal, Reload, Results, SearchBox, Select, Table } from './ui';
+import { isNonChineseLocale } from '../../lib/appearance';
 
 const b = admin.billing;
 const ordersEndpoint = '/api/v1/admin/billing/orders';
@@ -103,7 +105,7 @@ function parseDownloadFilename(disposition: string | null) {
 }
 
 function formatOrderError(locale: Locale, err: unknown) {
-  if (locale === 'en-US' && err instanceof ApiError) {
+  if (isNonChineseLocale(locale) && err instanceof ApiError) {
     if (err.fieldErrors?.created_before) {
       return err.fieldErrors.created_before === '结束时间须晚于开始时间'
         ? 'Start date must be on or before the end date.'
@@ -130,7 +132,7 @@ function orderStatusTone(order: Purchase): 'info' | 'success' | 'warn' {
 }
 
 function OrderSummaryStrip({ summary, locale }: { summary: OrderSummary; locale: Locale }) {
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const statuses = en ? englishOrders : orderLabels;
   const paid = summary.by_status.paid ?? emptyStatusSummary;
   const refunded = summary.by_status.refunded ?? emptyStatusSummary;
@@ -205,6 +207,7 @@ function OrderSummaryStrip({ summary, locale }: { summary: OrderSummary; locale:
 export function Orders() {
   const filters = useQuery();
   const source = useResource(loadOrders, filters.params);
+  const initialOrders = useKeepPrevious(source.data);
   const [detail, setDetail] = useState<Purchase>();
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
@@ -217,7 +220,7 @@ export function Orders() {
     refreshBootstrap,
     refreshUser,
   } = useApp();
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const statuses = en ? englishOrders : orderLabels;
   const methods = en ? englishChannels : channels;
   const channelOptions = {
@@ -321,6 +324,11 @@ export function Orders() {
     source.reload();
     void refreshBootstrap();
     void refreshUser();
+  }
+
+  if (!initialOrders) {
+    if (source.error) return <ErrorBar message={source.error} retry={source.reload} />;
+    return <Spinner centered />;
   }
 
   return (
@@ -507,7 +515,7 @@ export function Orders() {
 
 function OrderActions({ order: o, done }: { order: Purchase; done: () => void }) {
   const { locale } = useApp().state;
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const pending = o.status === 'pending';
   if (!pending && o.status !== 'paid' && !o.refund_request) return <>—</>;
   const manual = !o.payment_method || o.payment_method === 'manual' || o.payment_method === 'mock';

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { api } from '../../lib/api';
-export { useAction, useResource, when, bytes, value } from '../../lib/resources';
+export { useAction, useKeepPrevious, useResource, when, bytes, value } from '../../lib/resources';
 export const admin = api.admin;
 export type Query = Record<string, string>;
 export function useQuery(initial: Query = {}) {

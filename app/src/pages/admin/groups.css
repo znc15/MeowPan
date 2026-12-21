@@ -1,0 +1,27 @@
+/* Group editor section rhythm: headings sit on a hairline, options flow in one grid. */
+
+.adm-groups .adm-group-policy {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.adm-groups .adm-group-policy > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.adm-form > h2.wide {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--md-on-surface);
+}
+.adm-form > h2.wide:not(.mp-hairline-t) {
+  grid-column: 1/-1;
+  margin-top: 2px;
+}
+.adm-form > h2.wide.mp-hairline-t {
+  margin-top: 6px;
+}

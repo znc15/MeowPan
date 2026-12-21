@@ -1,0 +1,629 @@
+/* Built-in Aria2 manager: control bar, daemon card, 6-KPI grid, tasks card, global options. */
+
+.aria2 {
+  display: grid;
+  gap: 16px;
+  container-type: inline-size;
+  min-width: 0;
+}
+
+.aria2-bar,
+.aria2-managed,
+.aria2-card,
+.aria2-options {
+  background: var(--sheet);
+  border: 0.5px solid var(--md-outline-variant);
+  border-radius: var(--radius);
+  min-width: 0;
+}
+
+.aria2-btn-compact {
+  min-height: 34px;
+  padding: 0 12px;
+  font-size: 12px;
+  gap: 6px;
+}
+
+/* 1. Top Control Bar */
+.aria2-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+}
+.aria2-bar-left,
+.aria2-bar-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.aria2-node-select {
+  min-width: 210px;
+  max-width: 100%;
+}
+.aria2-node-select .mp-select {
+  width: 100%;
+}
+.aria2-live {
+  gap: 8px;
+  font-size: 12px;
+  color: var(--md-on-surface-variant);
+}
+
+/* 2. Built-in Daemon Card */
+.aria2-managed {
+  overflow: hidden;
+}
+.aria2-managed-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+}
+.aria2-managed-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.aria2-managed-title > h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+.aria2-pid {
+  font-size: 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.aria2-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.aria2-managed-error {
+  margin: 0;
+  padding: 8px 18px;
+  font-size: 12px;
+  color: var(--rx-red-11);
+  background: var(--rx-red-2);
+  border-top: 0.5px solid var(--rx-red-6);
+  overflow-wrap: anywhere;
+}
+.aria2-facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px 20px;
+  margin: 0;
+  padding: 12px 18px;
+  background: var(--md-surface-container-low);
+}
+.aria2-facts > div {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+.aria2-facts dt {
+  font-size: 12px;
+  color: var(--muted);
+}
+.aria2-facts dd {
+  margin: 0;
+  font-size: 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  color: var(--md-on-surface);
+  overflow-wrap: anywhere;
+}
+
+/* 3. 6-KPI Metrics Grid */
+.aria2-metrics {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 10px;
+}
+.aria2-metrics > div {
+  display: grid;
+  align-content: space-between;
+  gap: 6px;
+  padding: 14px 16px;
+  background: var(--sheet);
+  border: 0.5px solid var(--md-outline-variant);
+  border-radius: var(--md-radius-inner);
+  min-width: 0;
+}
+.aria2-metrics small {
+  font-size: 12px;
+  color: var(--muted);
+}
+.aria2-metrics strong {
+  font-size: 18px;
+  line-height: 1.25;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* Shared Surface Card Header */
+.aria2-card,
+.aria2-options {
+  overflow: hidden;
+}
+.aria2-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 16px;
+}
+.aria2-card-head > h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+/* Segmented Filter Control (concentric radii: outer ctrl, 3px pad, inner ctrl - 3px) */
+.aria2-seg {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  background: var(--md-surface-container-low);
+  border: 0.5px solid var(--md-outline-variant);
+  border-radius: var(--md-radius-ctrl);
+  max-width: 100%;
+}
+.aria2-seg > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 11px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--md-on-surface-variant);
+  background: transparent;
+  border-radius: max(4px, calc(var(--md-radius-ctrl) - 3px));
+  transition:
+    background-color 250ms ease-out,
+    color 250ms ease-out;
+}
+.aria2-seg > button:hover:not([aria-pressed='true']) {
+  color: var(--md-on-surface);
+  background: var(--md-surface-container);
+}
+.aria2-seg > button[aria-pressed='true'] {
+  background: var(--sheet);
+  color: var(--md-primary);
+  font-weight: 600;
+  box-shadow: var(--md-elevation-1);
+}
+.aria2-seg-count {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.aria2-seg > button[aria-pressed='true'] .aria2-seg-count {
+  color: var(--md-primary);
+}
+.aria2-modal-seg {
+  margin-bottom: 16px;
+}
+
+/* 4. Tasks Table & Compact Empty State */
+.aria2-tasks {
+  overflow-x: auto;
+}
+.adm-tasks .aria2-tasks .adm-table table {
+  display: table;
+  table-layout: auto;
+  width: 100%;
+  min-width: 720px;
+}
+.adm-tasks .aria2-tasks .adm-table thead {
+  position: static;
+  width: auto;
+  height: auto;
+  overflow: visible;
+  clip-path: none;
+}
+.adm-tasks .aria2-tasks .adm-table tbody {
+  display: table-row-group;
+}
+.adm-tasks .aria2-tasks .adm-table tr {
+  display: table-row;
+  padding: 0;
+}
+.adm-tasks .aria2-tasks .adm-table tr td:nth-child(n) {
+  padding: 13px 15px;
+}
+.adm-tasks .aria2-tasks .adm-table tr td:first-child {
+  padding-left: 20px;
+}
+.adm-tasks .aria2-tasks .adm-table tr td:last-child {
+  padding-right: 20px;
+}
+.aria2-name > strong {
+  display: block;
+  max-width: 28ch;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.aria2-name > small {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.aria2-task-error {
+  color: var(--rx-red-11) !important;
+  overflow-wrap: anywhere;
+}
+.aria2-numbers {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.aria2-numbers > small {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.aria2-row-actions {
+  gap: 2px;
+  flex-wrap: nowrap;
+}
+
+.aria2-empty {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  padding: 36px 20px;
+  text-align: center;
+  color: var(--muted);
+}
+.aria2-empty > p {
+  margin: 0;
+  font-size: 14px;
+  color: var(--md-on-surface-variant);
+}
+.aria2-empty-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: var(--md-surface-container-low);
+  border: 0.5px solid var(--md-outline-variant);
+  color: var(--muted);
+}
+
+/* 5. Global Options Card */
+.aria2-options-body {
+  padding: 16px 18px;
+  display: grid;
+  gap: 12px;
+}
+.aria2-option-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px 18px;
+  width: 100%;
+}
+.aria2-option-grid > div {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  padding: 10px 12px;
+  background: var(--md-surface-container-low);
+  border: 0.5px solid var(--md-outline-variant);
+  border-radius: var(--md-radius-inner);
+  min-width: 0;
+}
+.aria2-option-wide {
+  grid-column: span 2;
+}
+.aria2-option-full {
+  grid-column: 1 / -1;
+}
+.aria2-option-grid small {
+  font-size: 12px;
+  color: var(--muted);
+}
+.aria2-option-grid strong {
+  font-size: 14px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.aria2-option-wide strong,
+.aria2-option-full strong {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+}
+
+/* 6. BT Tracker List & Editor */
+.aria2-tracker-section {
+  display: grid;
+  gap: 10px;
+  padding-top: 14px;
+  min-width: 0;
+}
+.aria2-tracker-head,
+.aria2-tracker-editor-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  min-width: 0;
+}
+.aria2-tracker-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.aria2-tracker-title > h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--md-on-surface);
+}
+.aria2-tracker-editor-head .aria2-tracker-title > span:first-child {
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--muted);
+}
+.aria2-tracker-count {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  padding: 0 8px;
+  font-size: 12px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  color: var(--md-on-surface-variant);
+  background: var(--md-surface-container-low);
+  border: 0.5px solid var(--md-outline-variant);
+  border-radius: var(--md-radius-ctrl-sm);
+}
+.aria2-tracker-list,
+.aria2-tracker-edit-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  background: var(--md-surface-container-low);
+  border: 0.5px solid var(--md-outline-variant);
+  border-radius: var(--md-radius-inner);
+  overflow: hidden;
+  min-width: 0;
+}
+.aria2-tracker-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 38px;
+  padding: 6px 8px 6px 12px;
+  min-width: 0;
+  transition: background-color 200ms ease-out;
+}
+.aria2-tracker-row + .aria2-tracker-row,
+.aria2-tracker-edit-row + .aria2-tracker-edit-row {
+  border-top: 0.5px solid var(--md-outline-variant);
+}
+.aria2-tracker-row:hover {
+  background: var(--md-surface-container);
+}
+.aria2-tracker-idx {
+  flex: none;
+  min-width: 24px;
+  font-size: 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  text-align: right;
+}
+.aria2-tracker-proto {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 52px;
+  height: 22px;
+  padding: 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  border-radius: max(4px, calc(var(--md-radius-inner) - 4px));
+  border: 0.5px solid transparent;
+}
+.aria2-tracker-proto[data-proto='udp'] {
+  background: var(--rx-blue-3);
+  color: var(--rx-blue-11);
+  border-color: var(--rx-blue-6);
+}
+.aria2-tracker-proto[data-proto='https'] {
+  background: var(--rx-green-3);
+  color: var(--rx-green-11);
+  border-color: var(--rx-green-6);
+}
+.aria2-tracker-proto[data-proto='http'] {
+  background: var(--rx-amber-3);
+  color: var(--rx-amber-11);
+  border-color: var(--rx-amber-6);
+}
+.aria2-tracker-proto[data-proto='wss'] {
+  background: var(--rx-purple-3);
+  color: var(--rx-purple-11);
+  border-color: var(--rx-purple-6);
+}
+.aria2-tracker-proto[data-proto='other'] {
+  background: var(--md-surface-container);
+  color: var(--md-on-surface-variant);
+  border-color: var(--md-outline-variant);
+}
+.aria2-tracker-url {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  color: var(--md-on-surface);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: text;
+}
+.adm .aria2-tracker-copy,
+.adm .aria2-tracker-remove {
+  width: 30px;
+  min-height: 30px;
+  border-radius: max(4px, calc(var(--md-radius-inner) - 3px));
+  color: var(--muted);
+}
+.adm .aria2-tracker-copy[data-copied='true'] {
+  color: var(--rx-green-11);
+}
+.adm .aria2-tracker-remove:hover:not(:disabled) {
+  color: var(--rx-red-11);
+  background: var(--rx-red-3);
+}
+.aria2-tracker-empty {
+  padding: 16px 14px;
+  font-size: 12px;
+  color: var(--muted);
+  text-align: center;
+  background: var(--md-surface-container-low);
+  border: 0.5px solid var(--md-outline-variant);
+  border-radius: var(--md-radius-inner);
+}
+.aria2-tracker-section .mp-pagination,
+.aria2-tracker-editor .mp-pagination {
+  padding-block: 4px 0;
+}
+
+.aria2-tracker-editor {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.aria2-tracker-mode > button {
+  min-height: 28px;
+  padding: 0 10px;
+}
+.aria2-tracker-add {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.adm .aria2-tracker-add > input {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  font-size: 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+.aria2-tracker-edit-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 6px 10px;
+  min-width: 0;
+}
+.adm .aria2-tracker-edit-row > input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 9px;
+  font-size: 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  background: var(--sheet);
+  border-radius: max(4px, calc(var(--md-radius-inner) - 3px));
+}
+.adm .aria2-tracker-bulk {
+  width: 100%;
+  min-height: 168px;
+  height: auto;
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.6;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  resize: vertical;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aria2-tracker-row {
+    transition: none;
+  }
+}
+
+/* Container-Responsive Breakpoints */
+@container (max-width: 900px) {
+  .aria2-metrics {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .aria2-facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .aria2-option-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container (max-width: 540px) {
+  .aria2-bar {
+    padding: 12px;
+  }
+  .aria2-bar-left,
+  .aria2-bar-right {
+    width: 100%;
+  }
+  .aria2-node-select {
+    flex: 1;
+    min-width: 0;
+  }
+  .aria2-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .aria2-facts {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 12px 14px;
+  }
+  .aria2-managed-head,
+  .aria2-card-head {
+    padding: 12px 14px;
+  }
+  .aria2-options-body {
+    padding: 12px 14px;
+  }
+  .aria2-option-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .aria2-option-wide {
+    grid-column: span 1;
+  }
+  .aria2-tracker-row {
+    align-items: flex-start;
+    padding: 8px 8px 8px 10px;
+  }
+  .aria2-tracker-url {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}

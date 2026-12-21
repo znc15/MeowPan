@@ -1,12 +1,14 @@
 import { useCallback, useState } from 'react';
 import { Folder, File, LockKeyhole } from 'lucide-react';
+import Spinner from '../../components/ui/Spinner';
 import type { AdminFile, FileDetail } from '../../lib/api';
 import { messages } from '../../lib/i18n';
 import { useApp } from '../../lib/store';
-import { admin, bytes, when, useQuery, useResource, value, changed } from './data';
+import { admin, bytes, when, useKeepPrevious, useQuery, useResource, value, changed } from './data';
 import { Check, Editor, Field, Input } from './forms';
 import {
   Action,
+  ErrorBar,
   Modal,
   Reload,
   Resource,
@@ -18,6 +20,7 @@ import {
   OwnerFilter,
 } from './ui';
 import './file-list.css';
+import { isNonChineseLocale } from '../../lib/appearance';
 
 export default function Files() {
   const {
@@ -26,7 +29,7 @@ export default function Files() {
     refreshUser,
     state: { locale },
   } = useApp();
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const types = en
     ? {
         folder: 'Folder',
@@ -55,7 +58,24 @@ export default function Files() {
   const filters = useQuery({ sort: 'updated_at', order: 'desc' });
   const policies = useResource(admin.listPolicies);
   const source = useResource(admin.listFiles, filters.params);
+  const policyList = useKeepPrevious(policies.data);
+  const initialFiles = useKeepPrevious(source.data);
   const [item, edit] = useState<AdminFile>();
+  if (!policyList && policies.error) {
+    return (
+      <ErrorBar
+        message={policies.error}
+        retry={() => {
+          policies.reload();
+          if (source.error) source.reload();
+        }}
+      />
+    );
+  }
+  if (!initialFiles && source.error) {
+    return <ErrorBar message={source.error} retry={source.reload} />;
+  }
+  if (!policyList || !initialFiles) return <Spinner centered />;
   function done() {
     source.reload();
     void refreshFiles();
@@ -67,16 +87,12 @@ export default function Files() {
       <div className="adm-tools">
         <SearchBox label={en ? 'Name or path' : '搜索文件或路径'} filters={filters} />
         <OwnerFilter filters={filters} />
-        <Resource source={policies}>
-          {(ps) => (
-            <Select
-              name="policy_id"
-              label={en ? 'All policies' : '全部策略'}
-              filters={filters}
-              items={Object.fromEntries(ps.map((p) => [p.id, p.label]))}
-            />
-          )}
-        </Resource>
+        <Select
+          name="policy_id"
+          label={en ? 'All policies' : '全部策略'}
+          filters={filters}
+          items={Object.fromEntries(policyList.map((p) => [p.id, p.label]))}
+        />
         <Select
           name="kind"
           filters={filters}
@@ -156,7 +172,7 @@ export default function Files() {
   );
 }
 function FileModal({ id, close, done }: { id: string; close: () => void; done: () => void }) {
-  const en = useApp().state.locale === 'en-US';
+  const en = isNonChineseLocale(useApp().state.locale);
   const load = useCallback(() => admin.getFile(id), [id]);
   const source = useResource(load);
   return (
@@ -167,7 +183,7 @@ function FileModal({ id, close, done }: { id: string; close: () => void; done: (
 }
 function FileForm({ f, close, done }: { f: FileDetail; close: () => void; done: () => void }) {
   const { locale } = useApp().state;
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const { noData } = messages[locale];
   const [folder, setFolder] = useState({
     id: f.parent_id,
@@ -256,7 +272,7 @@ function FolderPicker({
   pick: (dir: { id: string; path: string }) => void;
   close: () => void;
 }) {
-  const en = useApp().state.locale === 'en-US';
+  const en = isNonChineseLocale(useApp().state.locale);
   const filters = useQuery({ kind: 'folder', owner_id: file.owner_id, limit: '10' });
   const dirs = useResource(admin.listFiles, filters.params);
   return (

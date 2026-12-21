@@ -13,6 +13,7 @@ import type { Locale } from '../../lib/i18n';
 import { resourceError } from '../../lib/resources';
 import { useApp } from '../../lib/store';
 import { ErrorBar, Modal } from './ui';
+import { isEnglish } from './adminTheme';
 import { value } from './data';
 
 const fieldMessages: Record<string, string> = {
@@ -103,17 +104,16 @@ export function normalizeBytes(data: FormData, locale: Locale = 'zh-CN') {
     const raw = value(data, name);
     if (!raw) continue;
     if (!/^\d+(?:\.\d+)?$/.test(raw)) {
-      errors[name] = locale === 'en-US' ? 'Enter a non-negative number.' : '请输入非负数';
+      errors[name] = isEnglish(locale) ? 'Enter a non-negative number.' : '请输入非负数';
       continue;
     }
     const [whole, fraction = ''] = raw.split('.');
     const factor = 10n ** BigInt(fraction.length);
     const n = BigInt(whole + fraction) * units[unit as Unit];
     if (n % factor !== 0n || n / factor > 9223372036854775807n)
-      errors[name] =
-        locale === 'en-US'
-          ? 'Enter a whole number of bytes within the supported range.'
-          : '请填写有效的整数字节数';
+      errors[name] = isEnglish(locale)
+        ? 'Enter a whole number of bytes within the supported range.'
+        : '请填写有效的整数字节数';
     else data.set(name, String(n / factor));
   }
   return errors;
@@ -141,7 +141,7 @@ export function Editor({
     toast,
     state: { locale },
   } = useApp();
-  const en = locale === 'en-US';
+  const en = isEnglish(locale);
   const [busy, setBusy] = useState(false);
   const [fields, setFields] = useState<Record<string, string>>({});
   const [error, setError] = useState('');
@@ -263,10 +263,11 @@ export function Check({
   name,
   initial,
   disabled,
+  wide,
 }: { initial?: boolean; disabled?: boolean } & Props) {
   const error = useContext(Errors)[name];
   return (
-    <label className="adm-check">
+    <label className={'adm-check' + (wide ? ' wide' : '')}>
       <input
         name={name}
         defaultChecked={initial}
@@ -315,7 +316,7 @@ export function Size({
   onUnitChange?: () => void;
   required?: boolean;
 }) {
-  const en = useApp().state.locale === 'en-US';
+  const en = isEnglish(useApp().state.locale);
   const n = BigInt(initial || 0);
   const keys = Object.keys(units) as Unit[];
   const unit =

@@ -5,7 +5,6 @@ import {
   PanelLeftOpen,
   Menu,
   LogOut,
-  UserRound,
   Settings,
   ChevronDown,
   ArrowLeft,
@@ -14,7 +13,15 @@ import {
 } from 'lucide-react';
 import { useApp } from '../../lib/store';
 import ThemeButton from '../../components/ui/ThemeButton';
-import { groups, modules, route, type Section } from './adminTheme';
+import {
+  groupName,
+  groups,
+  isEnglish,
+  moduleName,
+  modules,
+  route,
+  type Section,
+} from './adminTheme';
 import { messages } from '../../lib/i18n';
 import { LanguageButton } from '../../lib/i18n/AppearanceButtons';
 import Spinner from '../../components/ui/Spinner';
@@ -47,7 +54,7 @@ function Navigation({
   close?: () => void;
 }) {
   const { state, goAdmin, goNav } = useApp();
-  const en = state.locale === 'en-US';
+  const en = isEnglish(state.locale);
   const activeLink = useRef<HTMLAnchorElement>(null);
   useEffect(() => {
     activeLink.current?.scrollIntoView({ block: 'nearest' });
@@ -89,7 +96,7 @@ function Navigation({
                     setFolded(hidden ? folded.filter((x) => x !== g.name) : [...folded, g.name])
                   }
                 >
-                  {en ? g.en : g.name}
+                  {groupName(g, state.locale)}
                   <ChevronDown size={15} />
                 </button>
               )}
@@ -97,7 +104,7 @@ function Navigation({
                 <div>
                   {g.items.map((key) => {
                     const { icon: Icon } = modules[key];
-                    const name = en ? modules[key].en : modules[key].name;
+                    const name = moduleName(key, state.locale);
                     return (
                       <a
                         key={key}
@@ -124,32 +131,36 @@ function Navigation({
           );
         })}
       </nav>
-      <button
-        className="adm-back mp-hairline-t"
-        aria-label={en ? 'Back to drive' : '返回网盘'}
-        title={en ? 'Back to drive' : '返回网盘'}
-        onClick={() => goNav('files')}
-      >
-        <ArrowLeft size={18} />
-        <span>{en ? 'Back to drive' : '返回网盘'}</span>
-      </button>
+      <div className="adm-sidebar-foot mp-hairline-t">
+        <button
+          type="button"
+          className="adm-back"
+          aria-label={en ? 'Back to drive' : '返回网盘'}
+          title={en ? 'Back to drive' : '返回网盘'}
+          onClick={() => goNav('files')}
+        >
+          <ArrowLeft size={18} />
+          <span>{en ? 'Back to drive' : '返回网盘'}</span>
+        </button>
+      </div>
     </aside>
   );
 }
 
 export default function AdminShell() {
   const { state, logout, goNav, set } = useApp();
-  const en = state.locale === 'en-US';
+  const en = isEnglish(state.locale);
   const [rail, setRail] = useState(false);
   const drawer = useRef<HTMLDialogElement>(null);
   const path = state.adminPath.split('?')[0].split('/')[2];
   const section = Object.hasOwn(modules, path) ? (path as Section) : 'overview';
   const { icon: Icon } = modules[section];
-  const name = en ? modules[section].en : modules[section].name;
+  const name = moduleName(section, state.locale);
   const Page = pages[section];
   const nav = messages[state.locale].nav;
   const group = groups.find((g) => g.items.includes(section));
-  const category = en ? group?.en : group?.name;
+  const category = group && groupName(group, state.locale);
+  const { avatarUrl, avatarText, avatarBg } = state.user;
   useEffect(() => {
     drawer.current?.close();
   }, [section]);
@@ -232,8 +243,13 @@ export default function AdminShell() {
             aria-label={en ? 'Account menu' : '账号菜单'}
             title={state.user.name}
             popoverTarget="admin-account-menu"
+            style={avatarUrl ? undefined : { background: avatarBg }}
           >
-            {state.user.avatarText}
+            {avatarUrl ? (
+              <img src={avatarUrl} alt="" width={36} height={36} decoding="async" />
+            ) : (
+              avatarText
+            )}
           </button>
           <div id="admin-account-menu" popover="auto" className="adm-account-menu">
             <div className="mp-hairline-b">
@@ -243,10 +259,6 @@ export default function AdminShell() {
             <button type="button" onClick={() => goNav('files')}>
               <ArrowLeft size={17} />
               {en ? 'Back to drive' : '返回网盘'}
-            </button>
-            <button type="button" onClick={() => goNav('profile')}>
-              <UserRound size={17} />
-              {nav.profile}
             </button>
             <button type="button" onClick={() => goNav('settings')}>
               <Settings size={17} />
@@ -264,14 +276,14 @@ export default function AdminShell() {
             </button>
           </div>
         </header>
-        <main key={section} className="adm-scroll" data-tone={section}>
+        <main className="adm-scroll" data-tone={section}>
           <div className="adm-page">
             <div className="adm-title">
               <Icon size={24} aria-hidden="true" />
               <h1>{name}</h1>
             </div>
-            <Suspense fallback={<Spinner label={en ? 'Loading' : '加载中'} className="flex-1" />}>
-              <Page key={state.adminPath} />
+            <Suspense fallback={<Spinner centered label={en ? 'Loading' : '加载中'} />}>
+              <Page />
             </Suspense>
           </div>
         </main>

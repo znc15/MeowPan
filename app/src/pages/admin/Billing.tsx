@@ -20,6 +20,7 @@ import { Action, Badge, Empty, Modal, PagedTable, Reload, Resource, Table } from
 import { Area, Check, Choice, Editor, Field, Input, Size } from './forms';
 import { Orders, englishChannels, pointsLabel } from './BillingOrders';
 import './billing.css';
+import { isNonChineseLocale } from '../../lib/appearance';
 
 const b = admin.billing;
 const tabs = {
@@ -37,7 +38,7 @@ const englishTabs: typeof tabs = {
   ledger: 'Reconciliation',
 };
 export default function Billing() {
-  const en = useApp().state.locale === 'en-US';
+  const en = isNonChineseLocale(useApp().state.locale);
   const [tab, choose] = useState<keyof typeof tabs>('plans');
   return (
     <>
@@ -84,7 +85,7 @@ function cents(f: FormData, k: string, en: boolean) {
   return n;
 }
 function Price({ label, name, initial }: { label: string; name: string; initial?: number }) {
-  const en = useApp().state.locale === 'en-US';
+  const en = isNonChineseLocale(useApp().state.locale);
   return (
     <Input
       name={name}
@@ -99,7 +100,7 @@ function Price({ label, name, initial }: { label: string; name: string; initial?
 }
 function Products({ plans }: { plans: boolean }) {
   const { locale } = useApp().state;
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const source = useResource<{ rows: Product[]; names: Record<string, string> }>(
     plans ? loadPlans : loadPacks,
   );
@@ -123,7 +124,7 @@ function Products({ plans }: { plans: boolean }) {
   const service = plans ? b.plans : b.packs;
   const Shape = plans ? Crown : HardDrive;
   return (
-    <Resource source={source} keepPrevious>
+    <Resource source={source} keepPrevious centered>
       {({ rows, names }) => {
         const plan = item && 'group_id' in item ? item : null,
           pack = item && 'price_cents' in item ? item : null;
@@ -355,7 +356,7 @@ const loadReport = (params: AdminQuery) =>
   requestData<Report>('/api/v1/admin/billing/reconciliation' + query(params));
 function Reconciliation() {
   const { locale } = useApp().state;
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const methods = en ? englishChannels : channels;
   const filters = useQuery({ page: '1' });
   const source = useResource(loadReport, filters.params);
@@ -366,7 +367,7 @@ function Reconciliation() {
     ? ['Orders to reconcile', 'Payment method', 'Transaction ID']
     : ['待核对订单', '渠道', '交易号'];
   return (
-    <Resource source={source} keepPrevious>
+    <Resource source={source} keepPrevious centered>
       {(r) => (
         <div className="adm-panel">
           <div className="adm-tools">
@@ -440,7 +441,7 @@ const englishTypes: typeof types = {
 const loadCodes = () => Promise.all([b.codes(), b.plans.list(), b.packs.list()]);
 function Codes() {
   const { locale } = useApp().state;
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const source = useResource(loadCodes);
   const [open, show] = useState(false);
   const [type, choose] = useState<RedeemCode['type']>('plan');
@@ -481,7 +482,7 @@ function Codes() {
           </footer>
         </Modal>
       )}
-      <Resource source={source} keepPrevious>
+      <Resource source={source} keepPrevious centered>
         {([rows, plans, packs]) => {
           const targets = (type === 'plan' ? plans : packs).filter((p) => p.enabled);
           const names = Object.fromEntries([...plans, ...packs].map((p) => [p.id, p.name]));

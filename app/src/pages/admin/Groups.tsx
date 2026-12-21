@@ -1,12 +1,15 @@
 import { useState } from 'react';
 import { Plus } from 'lucide-react';
 import type { AdminGroup, AdminPolicy } from '../../lib/api';
+import type { GroupOptions } from '../../lib/types';
 import Select from '../../components/ui/Select';
 import { useApp } from '../../lib/store';
 import { admin, bytes, changed, useResource, value } from './data';
-import { Check, Field, Editor, Input, PagedFields, Size } from './forms';
+import { Area, Check, Field, Editor, Input, PagedFields, Size } from './forms';
+import { isEnglish } from './adminTheme';
 import { Action, Badge, Empty, PagedTable, Resource } from './ui';
 import './accounts.css';
+import './groups.css';
 
 type RoutedGroup = AdminGroup & {
   policy_ids: string[];
@@ -22,6 +25,16 @@ const load = () =>
     admin.getSettings(),
   ]);
 
+function sectionLabels(en: boolean) {
+  return {
+    basic: en ? 'Basics and quota' : '基本信息与配额',
+    storage: en ? 'Storage policies' : '存储策略',
+    share: en ? 'Sharing' : '分享权限',
+    files: en ? 'File management' : '文件管理',
+    transfer: en ? 'Upload and download limits' : '上传与下载控制',
+  };
+}
+
 function PolicyFields({
   group,
   policies,
@@ -31,9 +44,9 @@ function PolicyFields({
   policies: AdminPolicy[];
   initial: string;
 }) {
-  const en = useApp().state.locale === 'en-US';
-  const defaultStorage = en ? 'Default storage' : '默认存储';
-  const regionLabel = en ? 'Region' : '分配区域';
+  const en = isEnglish(useApp().state.locale);
+  const defaultStorage = en ? 'Default storage' : '默认存储策略';
+  const regionLabel = en ? 'Allocation region' : '分配区域';
   const weight = en ? 'Weight' : '权重';
   const [selected, select] = useState(group?.policy_ids ?? [initial]);
   const [primary, setPrimary] = useState(initial);
@@ -44,7 +57,6 @@ function PolicyFields({
   const areas = [...new Set(active.map((p) => p.region).filter(Boolean))];
   return (
     <>
-      <h3 className="wide mp-hairline-t pt-4">{en ? 'Available storage' : '可用存储'}</h3>
       <PagedFields>
         {shown.map((p) => (
           <div key={p.id} className="wide flex items-center gap-3">
@@ -121,21 +133,104 @@ function PolicyFields({
           />
         </Field>
       )}
+      <Check
+        name="allow_policy_migration"
+        label={en ? 'Allow moving files between policies' : '允许存储策略转移'}
+        initial={group?.allow_policy_migration ?? true}
+      />
     </>
   );
 }
+
+/** Number options are omitted when blank so the backend keeps its default. */
+function NumberOption({
+  name,
+  label,
+  initial,
+  min = 0,
+  max = 2147483647,
+  hint,
+}: {
+  name: string;
+  label: string;
+  initial?: number;
+  min?: number;
+  max?: number;
+  hint?: string;
+}) {
+  return (
+    <Input
+      name={'opt:' + name}
+      label={label}
+      type="number"
+      min={min}
+      max={max}
+      step={1}
+      defaultValue={initial ?? ''}
+      placeholder={hint}
+    />
+  );
+}
+
+/**
+ * Collects every optional permission switch, numeric cap and extension list.
+ * Blank numerics are dropped so the backend keeps its own default.
+ */
+function groupOptions(data: FormData): GroupOptions {
+  const options: GroupOptions = {};
+  const numbers = {
+    'opt:max_share_count': 'max_share_count',
+    'opt:max_share_expiry_days': 'max_share_expiry_days',
+    'opt:max_walk_files': 'max_walk_files',
+    'opt:max_versions': 'max_versions',
+    'opt:direct_link_batch_limit': 'direct_link_batch_limit',
+    'opt:upload_speed_limit_kbps': 'upload_speed_limit_kbps',
+    'opt:max_concurrent_uploads': 'max_concurrent_uploads',
+  } as const;
+  for (const [field, key] of Object.entries(numbers)) {
+    const raw = value(data, field);
+    if (raw !== '') options[key] = Number(raw);
+  }
+  for (const key of ['allowed_extensions', 'blocked_extensions'] as const) {
+    const items = value(data, 'opt:' + key)
+      .split(/[\s,，]+/)
+      .map((item) => item.replace(/^\./, '').toLowerCase())
+      .filter(Boolean);
+    if (items.length) options[key] = [...new Set(items)];
+  }
+  const switches = {
+    'opt:allow_view_shares': 'allow_view_shares',
+    'opt:share_free_paid': 'share_free_paid',
+    'opt:allow_anonymous_write_share': 'allow_anonymous_write_share',
+    'opt:allow_archive_compress': 'allow_archive_compress',
+    'opt:allow_archive_extract': 'allow_archive_extract',
+    'opt:allow_select_offline_node': 'allow_select_offline_node',
+    'opt:server_archive_download': 'server_archive_download',
+    'opt:direct_link_enabled': 'direct_link_enabled',
+    'opt:direct_link_redirect': 'direct_link_redirect',
+    'opt:direct_link_reuse': 'direct_link_reuse',
+    'opt:allow_dir_direct_link': 'allow_dir_direct_link',
+    'opt:allow_advanced_delete': 'allow_advanced_delete',
+  } as const;
+  for (const [field, key] of Object.entries(switches)) options[key] = data.has(field);
+  const note = value(data, 'opt:custom_note');
+  if (note) options.custom_note = note;
+  return options;
+}
+
 export default function Groups() {
   const source = useResource(load);
   const {
     refreshBootstrap,
     state: { locale },
   } = useApp();
-  const en = locale === 'en-US';
+  const en = isEnglish(locale);
+  const s = sectionLabels(en);
   const permissions = {
     share_enabled: en ? 'Sharing' : '分享',
     drive_enabled: en ? 'Cloud drives' : '云盘连接',
     webdav_enabled: 'WebDAV',
-    allow_remote_download: en ? 'Remote download' : '远程下载',
+    allow_remote_download: en ? 'Remote download' : '离线下载',
     allow_policy_migration: en ? 'Storage migration' : '存储迁移',
   };
   const keys = Object.keys(permissions) as (keyof typeof permissions)[];
@@ -145,7 +240,7 @@ export default function Groups() {
   const quota = en ? 'Quota' : '配额';
   const fileLimit = en ? 'File limit' : '单文件上限';
   const speed = en ? 'Speed limit' : '限速';
-  const trash = en ? 'Trash retention' : '回收站';
+  const trash = en ? 'Trash' : '回收站';
   const grants = en ? 'Permissions' : '权限';
   const [editing, edit] = useState<RoutedGroup | null>();
   const done = () => {
@@ -153,7 +248,7 @@ export default function Groups() {
     void refreshBootstrap();
   };
   return (
-    <Resource source={source} keepPrevious>
+    <Resource source={source} keepPrevious centered>
       {([groups, policies, settings]) => (
         <>
           <div className="adm-actions">
@@ -189,6 +284,7 @@ export default function Groups() {
                         {settings.default_group_id === g.id && (
                           <small>{en ? 'Default signup group' : '注册默认组'}</small>
                         )}
+                        {g.options?.custom_note && <small>{g.options.custom_note}</small>}
                       </td>
                       <td data-label={members}>{g.member_count}</td>
                       <td data-label={policy}>
@@ -256,6 +352,8 @@ export default function Groups() {
               done={done}
               save={async (data) => {
                 const ids = data.getAll('policy_ids').map(String);
+                const options = groupOptions(data);
+
                 const body = {
                   policy_ids: ids,
                   allow_policy_migration: data.has('allow_policy_migration'),
@@ -273,28 +371,20 @@ export default function Groups() {
                   drive_enabled: data.has('drive_enabled'),
                   webdav_enabled: data.has('webdav_enabled'),
                   allow_remote_download: data.has('allow_remote_download'),
+                  options,
                 };
                 if (!editing) return admin.createGroup(body);
                 const patch = changed(editing, body);
-                if (Object.keys(patch).length) await admin.updateGroup(editing.id, patch);
+                return Object.keys(patch).length ? admin.updateGroup(editing.id, patch) : undefined;
               }}
             >
+              <h2 className="wide">{s.basic}</h2>
               <Input
                 label={en ? 'Group name' : '用户组名称'}
                 name="name"
                 defaultValue={editing?.name}
                 required
                 maxLength={120}
-              />
-              <Size
-                name="quota_limit_bytes"
-                label={en ? 'Storage quota' : '容量配额'}
-                initial={editing?.quota_limit_bytes ?? '50000000000'}
-              />
-              <Size
-                name="max_file_size_bytes"
-                label={en ? 'Max file size' : '单文件上限'}
-                initial={editing?.max_file_size_bytes ?? settings.max_upload_bytes}
               />
               <Input
                 name="speed_limit_kbps"
@@ -305,6 +395,16 @@ export default function Groups() {
                 required
                 defaultValue={editing?.speed_limit_kbps ?? 0}
               />
+              <Size
+                name="quota_limit_bytes"
+                label={en ? 'Initial capacity' : '初始容量'}
+                initial={editing?.quota_limit_bytes ?? '50000000000'}
+              />
+              <Size
+                name="max_file_size_bytes"
+                label={en ? 'Max file size' : '单文件上限'}
+                initial={editing?.max_file_size_bytes ?? settings.max_upload_bytes}
+              />
               <Input
                 name="trash_retention_days"
                 label={en ? 'Trash retention (days)' : '回收站保留天数'}
@@ -314,20 +414,160 @@ export default function Groups() {
                 required
                 defaultValue={editing?.trash_retention_days ?? settings.trash_retention_days}
               />
+              <Area
+                name="opt:custom_note"
+                label={en ? 'Internal note' : '自定义备注'}
+                initial={editing?.options?.custom_note}
+              />
+
+              <h2 className="wide mp-hairline-t">{s.storage}</h2>
               <PolicyFields
                 policies={policies}
                 group={editing}
                 initial={editing?.default_policy_id ?? settings.default_policy_id}
               />
-              <h3 className="wide mp-hairline-t pt-4">{grants}</h3>
-              {keys.map((k) => (
-                <Check
-                  name={k}
-                  label={permissions[k]}
-                  key={k}
-                  initial={editing?.[k] ?? k !== 'allow_policy_migration'}
-                />
-              ))}
+
+              <h2 className="wide mp-hairline-t">{s.share}</h2>
+              <Check
+                name="share_enabled"
+                label={en ? 'Create share links' : '创建分享链接'}
+                initial={editing?.share_enabled ?? true}
+              />
+              <Check
+                name="opt:allow_view_shares"
+                label={en ? 'Open shares from others' : '访问他人分享'}
+                initial={editing?.options?.allow_view_shares ?? true}
+              />
+              <Check
+                name="opt:share_free_paid"
+                label={en ? 'Free access to paid shares' : '免付费访问付费分享'}
+                initial={editing?.options?.share_free_paid ?? false}
+              />
+              <Check
+                name="opt:allow_anonymous_write_share"
+                label={en ? 'Anonymous uploads to write shares' : '允许匿名上传写权限分享'}
+                initial={editing?.options?.allow_anonymous_write_share ?? false}
+              />
+              <NumberOption
+                name="max_share_count"
+                label={en ? 'Max active shares' : '最大有效分享数'}
+                initial={editing?.options?.max_share_count}
+                hint={en ? 'Unlimited' : '不限'}
+              />
+              <NumberOption
+                name="max_share_expiry_days"
+                label={en ? 'Max share lifetime (days)' : '最长分享有效期（天）'}
+                initial={editing?.options?.max_share_expiry_days}
+                hint={en ? 'No limit' : '不限'}
+              />
+
+              <h2 className="wide mp-hairline-t">{s.files}</h2>
+              <Check
+                name="webdav_enabled"
+                label="WebDAV"
+                initial={editing?.webdav_enabled ?? false}
+              />
+              <Check
+                name="allow_remote_download"
+                label={en ? 'Offline download' : '离线下载'}
+                initial={editing?.allow_remote_download ?? false}
+              />
+              <Check
+                name="opt:allow_archive_compress"
+                label={en ? 'Online compression' : '在线压缩'}
+                initial={editing?.options?.allow_archive_compress ?? true}
+              />
+              <Check
+                name="opt:allow_archive_extract"
+                label={en ? 'Online extraction' : '在线解压'}
+                initial={editing?.options?.allow_archive_extract ?? true}
+              />
+              <Check
+                name="opt:allow_select_offline_node"
+                label={en ? 'Choose the offline download node' : '允许选择离线节点'}
+                initial={editing?.options?.allow_select_offline_node ?? false}
+              />
+              <NumberOption
+                name="max_walk_files"
+                label={en ? 'Max files per operation' : '最大遍历文件数'}
+                initial={editing?.options?.max_walk_files}
+                hint={en ? 'Server limit' : '服务端默认'}
+              />
+              <NumberOption
+                name="max_versions"
+                label={en ? 'Max version history per file' : '单文件最大历史版本数'}
+                initial={editing?.options?.max_versions}
+                min={0}
+                max={1000}
+                hint={en ? 'Server limit' : '服务端默认'}
+              />
+              <Check
+                name="opt:allow_advanced_delete"
+                label={en ? 'Advanced delete options' : '高级删除选项'}
+                initial={editing?.options?.allow_advanced_delete ?? false}
+              />
+
+              <h2 className="wide mp-hairline-t">{s.transfer}</h2>
+              <NumberOption
+                name="upload_speed_limit_kbps"
+                label={en ? 'Upload limit (kbps)' : '上传限速（kbps）'}
+                initial={editing?.options?.upload_speed_limit_kbps}
+                hint={en ? 'Use group default' : '沿用组默认'}
+              />
+              <NumberOption
+                name="max_concurrent_uploads"
+                label={en ? 'Max concurrent uploads' : '最大并发上传数'}
+                initial={editing?.options?.max_concurrent_uploads}
+                hint={en ? 'Server limit' : '服务端默认'}
+              />
+              <Check
+                name="opt:server_archive_download"
+                label={en ? 'Server-side ZIP downloads' : '服务端打包下载'}
+                initial={editing?.options?.server_archive_download ?? false}
+              />
+              <Check
+                name="opt:direct_link_enabled"
+                label={en ? 'Create direct links' : '获取直链'}
+                initial={editing?.options?.direct_link_enabled ?? false}
+              />
+              <Check
+                name="drive_enabled"
+                label={en ? 'Cloud drives' : '云盘连接'}
+                initial={editing?.drive_enabled ?? false}
+              />
+              <NumberOption
+                name="direct_link_batch_limit"
+                label={en ? 'Direct links per batch' : '批量直链上限'}
+                initial={editing?.options?.direct_link_batch_limit}
+                min={1}
+                max={1000}
+                hint="100"
+              />
+              <Check
+                name="opt:direct_link_redirect"
+                label={en ? 'Redirect direct links' : '重定向直链'}
+                initial={editing?.options?.direct_link_redirect ?? false}
+              />
+              <Check
+                name="opt:direct_link_reuse"
+                label={en ? 'Reuse existing direct links' : '重用已有直链'}
+                initial={editing?.options?.direct_link_reuse ?? false}
+              />
+              <Check
+                name="opt:allow_dir_direct_link"
+                label={en ? 'Direct links for folders' : '目录直链'}
+                initial={editing?.options?.allow_dir_direct_link ?? false}
+              />
+              <Area
+                name="opt:allowed_extensions"
+                label={en ? 'Allowed extensions' : '允许扩展名'}
+                initial={editing?.options?.allowed_extensions?.join(', ')}
+              />
+              <Area
+                name="opt:blocked_extensions"
+                label={en ? 'Blocked extensions' : '禁止扩展名'}
+                initial={editing?.options?.blocked_extensions?.join(', ')}
+              />
             </Editor>
           )}
         </>

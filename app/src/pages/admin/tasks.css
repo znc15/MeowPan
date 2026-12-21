@@ -1,7 +1,9 @@
 .adm-tasks {
-  display: grid;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
   gap: var(--gap);
-  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   container-type: inline-size;
 }
 

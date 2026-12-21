@@ -6,9 +6,10 @@ import { AlertCircle, ArrowRight, Inbox, RefreshCw, Search, X } from 'lucide-rea
 import { useApp } from '../../lib/store';
 import type { AdminPage } from '../../lib/api';
 import { type Filters, bytes, useAction, admin, useQuery, useResource } from './data';
+import { isEnglish } from './adminTheme';
 
 export function ErrorBar({ message, retry }: { message?: string; retry?: () => void }) {
-  const en = useApp().state.locale === 'en-US';
+  const en = isEnglish(useApp().state.locale);
   return message ? (
     <div className="adm-error mp-status-error" role="alert">
       <AlertCircle size={17} />
@@ -25,28 +26,36 @@ export function Resource<T>({
   source,
   children,
   keepPrevious = false,
+  centered = false,
 }: {
   source: { data?: T; error?: string; reload: () => void };
   children: (data: T) => ReactNode;
   keepPrevious?: boolean;
+  centered?: boolean;
 }) {
-  const [previous, setPrevious] = useState<T>();
-  if (keepPrevious && (source.data !== undefined || source.error) && source.data !== previous) {
-    setPrevious(() => source.data);
+  // Retain the last successful payload so filters, sorting and paging never blank the table.
+  const [cache, setCache] = useState<{ data?: T }>({});
+  if (keepPrevious && source.data !== undefined && source.data !== cache.data) {
+    setCache({ data: source.data });
   }
   if (source.error) return <ErrorBar message={source.error} retry={source.reload} />;
   const refreshing = source.data === undefined;
-  const data = refreshing && keepPrevious ? previous : source.data;
-  if (data === undefined) return <Spinner />;
+  const data = keepPrevious ? (source.data ?? cache.data) : source.data;
+  if (data === undefined) return <Spinner centered={centered} />;
   if (!keepPrevious) return children(data);
   return (
-    <div className="adm-results" inert={refreshing} aria-busy={refreshing}>
+    <div
+      className="adm-results"
+      inert={refreshing}
+      aria-busy={refreshing}
+      aria-live={refreshing ? 'off' : 'polite'}
+    >
       {children(data)}
     </div>
   );
 }
 export function Empty({ label }: { label?: string }) {
-  const en = useApp().state.locale === 'en-US';
+  const en = isEnglish(useApp().state.locale);
   return (
     <div className="adm-center adm-empty">
       <div className="adm-art">
@@ -129,13 +138,13 @@ export function Meter({ used, total }: { used: string; total: string }) {
       <progress
         value={pct}
         max={100}
-        aria-label={locale === 'en-US' ? 'Storage usage' : '容量用量'}
+        aria-label={isEnglish(locale) ? 'Storage usage' : '容量用量'}
       />
     </div>
   );
 }
 function PageJump({ max, onJump }: { max: number; onJump: (page: number) => void }) {
-  const en = useApp().state.locale === 'en-US';
+  const en = isEnglish(useApp().state.locale);
   const [value, setValue] = useState('');
   const page = Number(value);
   const valid = /^[0-9]+$/.test(value) && page >= 1 && page <= max;
@@ -171,7 +180,7 @@ function PageJump({ max, onJump }: { max: number; onJump: (page: number) => void
   );
 }
 function Pager({ page, filters }: { page: AdminPage<unknown>; filters: Filters }) {
-  const en = useApp().state.locale === 'en-US';
+  const en = isEnglish(useApp().state.locale);
   return (
     <div className="adm-pager mp-hairline-t">
       <span aria-live="polite">
@@ -218,11 +227,7 @@ export function Results<T extends AdminPage<unknown>>({
   }, [filters, last, pastEnd]);
   if (pastEnd) return <Spinner />;
   return (
-    <Resource
-      source={source}
-      keepPrevious
-      key={JSON.stringify({ ...filters.params, page: undefined })}
-    >
+    <Resource source={source} keepPrevious>
       {(page) => (
         <>
           {summary?.(page)}
@@ -234,7 +239,7 @@ export function Results<T extends AdminPage<unknown>>({
   );
 }
 export function Reload({ reload }: { reload: () => void }) {
-  const label = useApp().state.locale === 'en-US' ? 'Refresh' : '刷新';
+  const label = isEnglish(useApp().state.locale) ? 'Refresh' : '刷新';
   return (
     <button type="button" className="adm-icon" aria-label={label} title={label} onClick={reload}>
       <RefreshCw size={16} />
@@ -250,7 +255,7 @@ export function SearchBox({
   name?: string;
   label?: string;
 }) {
-  const en = useApp().state.locale === 'en-US';
+  const en = isEnglish(useApp().state.locale);
   return (
     <form
       className="adm-search"
@@ -300,7 +305,7 @@ export function Select({
   );
 }
 export function Sort({ filters, items }: { filters: Filters; items: Record<string, string> }) {
-  const en = useApp().state.locale === 'en-US';
+  const en = isEnglish(useApp().state.locale);
   return (
     <>
       <Select
@@ -358,7 +363,7 @@ export function Modal({
           <button
             className="adm-icon"
             type="button"
-            aria-label={locale === 'en-US' ? 'Close' : '关闭'}
+            aria-label={isEnglish(locale) ? 'Close' : '关闭'}
             disabled={busy}
             onClick={close}
           >
@@ -387,7 +392,7 @@ export function ConfirmDialog({
   message: string;
   close: () => void;
 }) {
-  const en = useApp().state.locale === 'en-US';
+  const en = isEnglish(useApp().state.locale);
   const { busy, error, run } = useAction();
   return (
     <Modal title={title} close={close} busy={busy}>
@@ -438,7 +443,7 @@ export function Action({
   message: string;
   disabled?: boolean;
 }) {
-  const en = useApp().state.locale === 'en-US';
+  const en = isEnglish(useApp().state.locale);
   const [open, setOpen] = useState(false);
   const { busy, error, run } = useAction();
   return (
@@ -468,7 +473,7 @@ export function Action({
 }
 
 export function OwnerFilter({ filters }: { filters: Filters }) {
-  const en = useApp().state.locale === 'en-US';
+  const en = isEnglish(useApp().state.locale);
   const [open, setOpen] = useState(false);
   const [label, setLabel] = useState('');
   return (
@@ -497,7 +502,7 @@ export function OwnerPicker({
   pick: (id: string, name: string) => void;
   self?: { id?: string; email: string };
 }) {
-  const en = useApp().state.locale === 'en-US';
+  const en = isEnglish(useApp().state.locale);
   const filters = useQuery(self ? { limit: '10', status: 'active' } : { limit: '10' });
   const users = useResource(admin.listUsers, filters.params);
   return (

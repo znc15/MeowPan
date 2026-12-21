@@ -143,7 +143,7 @@ await withTestDrive(async ({ page, db, vite, apiOrigin, errors }) => {
   assert.equal(await page.$eval('#storage-chunk_size_mib', (el) => el.getAttribute('min')), '1');
   assert.equal(await page.$eval('#storage-chunk_size_mib', (el) => el.getAttribute('max')), '1024');
   assert.equal(await page.$eval('#storage-parallel_parts', (el) => el.getAttribute('min')), '1');
-  assert.equal(await page.$eval('#storage-parallel_parts', (el) => el.getAttribute('max')), '6');
+  assert.equal(await page.$eval('#storage-parallel_parts', (el) => el.getAttribute('max')), '32');
   assert.equal(await page.$eval('#storage-session_ttl_hours', (el) => el.getAttribute('min')), '1');
   assert.equal(
     await page.$eval('#storage-session_ttl_hours', (el) => el.getAttribute('max')),
@@ -162,7 +162,7 @@ await withTestDrive(async ({ page, db, vite, apiOrigin, errors }) => {
   assert.equal(await page.evaluate(() => document.activeElement?.id), 'storage-chunk_size_mib');
 
   await setInput('#storage-chunk_size_mib', '16');
-  await setInput('#storage-parallel_parts', '7');
+  await setInput('#storage-parallel_parts', '33');
   await click('.mp-wizard-footer .adm-primary');
   await wait('#storage-parallel_parts-error');
   assert.equal(await page.evaluate(() => document.activeElement?.id), 'storage-parallel_parts');
@@ -302,7 +302,7 @@ await withTestDrive(async ({ page, db, vite, apiOrigin, errors }) => {
   await wait('[data-review-upload]');
   assert.equal(
     await page.$eval('[data-review-field="parallel_parts"]', (e) => e.innerText),
-    '3（默认）',
+    '10（默认）',
   );
   await click('.mp-wizard-footer .adm-primary');
   await wait('[data-policy-id="pol-local"]');

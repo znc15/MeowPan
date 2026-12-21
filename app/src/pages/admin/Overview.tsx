@@ -31,6 +31,7 @@ import { admin, bytes, when } from './data';
 import { policyLabel } from './storageLabels';
 import { Badge, ErrorBar } from './ui';
 import './overview.css';
+import { isNonChineseLocale } from '../../lib/appearance';
 
 const QUEUE_WAIT_ALERT_SECONDS = 300;
 const CARD_PAGE_SIZE = 4;
@@ -74,7 +75,7 @@ function latestValidTime(...values: (string | null | undefined)[]) {
 }
 
 function formatDuration(seconds: number, locale: Locale) {
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const total = Math.max(0, Math.floor(seconds));
   if (total < 60) return total.toLocaleString(locale) + (en ? ' s' : ' 秒');
   const days = Math.floor(total / 86400);
@@ -129,19 +130,19 @@ function formatIssueDriver(locale: Locale, issue: OverviewProbeIssue) {
   if (issue.kind === 'offline_node') {
     if (issue.driver === 'aria2') return 'Aria2';
     if (issue.driver === 'qbittorrent') return 'qBittorrent';
-    return issue.driver || (locale === 'en-US' ? 'Download node' : '下载节点');
+    return issue.driver || (isNonChineseLocale(locale) ? 'Download node' : '下载节点');
   }
   return driverName(locale, issue.driver);
 }
 
 function formatIssueMessage(locale: Locale, message: string) {
-  if (locale !== 'en-US') return message;
+  if (!isNonChineseLocale(locale)) return message;
   return extraProbeMessagesEn[message] ?? probeMessage(locale, message);
 }
 
 function useNumbers() {
   const { locale } = useApp().state;
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const missing = messages[locale].noData;
   const count = (n?: number | null) => (n == null ? missing : n.toLocaleString(locale));
   const items = (n: number, word: string) => count(n) + ' ' + word + (n === 1 ? '' : 's');
@@ -671,18 +672,16 @@ export default function Overview() {
         </>
       );
     }
+    if (!slow) return <Spinner centered label={en ? 'Loading overview' : '加载总览'} />;
     return (
-      <>
-        {headerActions}
-        <Spinner label={en ? 'Loading overview' : '加载总览'} />
-        {slow && (
-          <div className="ov-slow-retry">
-            <button type="button" className="adm-secondary" onClick={reload}>
-              {en ? 'Retry' : '重试'}
-            </button>
-          </div>
-        )}
-      </>
+      <div className="mp-page-spinner">
+        <div className="flex flex-col items-center gap-3">
+          <Spinner label={en ? 'Loading overview' : '加载总览'} className="!min-h-12" />
+          <button type="button" className="adm-secondary" onClick={reload}>
+            {en ? 'Retry' : '重试'}
+          </button>
+        </div>
+      </div>
     );
   }
 

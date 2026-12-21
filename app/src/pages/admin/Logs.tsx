@@ -1,6 +1,7 @@
 import { Fragment, useRef, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import Pagination from '../../components/ui/Pagination';
+import Spinner from '../../components/ui/Spinner';
 import {
   ApiError,
   apiUrl,
@@ -15,7 +16,15 @@ import {
 import { messages } from '../../lib/i18n';
 import { formatError } from '../../lib/i18n/errors';
 import { useApp } from '../../lib/store';
-import { admin, useQuery, useResource, when, type Filters, type Query } from './data';
+import {
+  admin,
+  useKeepPrevious,
+  useQuery,
+  useResource,
+  when,
+  type Filters,
+  type Query,
+} from './data';
 import {
   Action,
   Badge,
@@ -31,6 +40,7 @@ import {
 import { Editor, Input } from './forms';
 import { Metrics } from './Overview';
 import './logs.css';
+import { isNonChineseLocale } from '../../lib/appearance';
 
 function levels(en: boolean) {
   return en
@@ -39,7 +49,7 @@ function levels(en: boolean) {
 }
 
 export default function Logs() {
-  const en = useApp().state.locale === 'en-US';
+  const en = isNonChineseLocale(useApp().state.locale);
   const [archived, showArchived] = useState(false);
   const [archiveVersion, setArchiveVersion] = useState(0);
   const archiveFilters = useQuery();
@@ -48,6 +58,22 @@ export default function Logs() {
   const filters = useQuery({ since: '1h' });
   const metrics = useResource(admin.getMetrics);
   const source = useResource(admin.listAuditLogs, filters.params);
+  const initialMetrics = useKeepPrevious(metrics.data);
+  const initialLogs = useKeepPrevious(source.data);
+  const metricsSettled = initialMetrics !== undefined || Boolean(metrics.error);
+  const logsSettled = initialLogs !== undefined || Boolean(source.error);
+  if (!archived && (!metricsSettled || !logsSettled)) return <Spinner centered />;
+  if (!archived && !initialMetrics && !initialLogs) {
+    return (
+      <ErrorBar
+        message={source.error || metrics.error}
+        retry={() => {
+          metrics.reload();
+          source.reload();
+        }}
+      />
+    );
+  }
   return (
     <>
       <div className="adm-actions audit-actions">
@@ -113,7 +139,9 @@ export default function Logs() {
       )}
       {archived && <ArchiveList key={archiveVersion} filters={archiveFilters} />}
       <div className={archived ? 'hidden' : 'contents'}>
-        <Resource source={metrics}>{(m) => <Metrics metrics={m} />}</Resource>
+        <Resource source={metrics} keepPrevious>
+          {(m) => <Metrics metrics={m} />}
+        </Resource>
         <div className="adm-panel audit-events">
           <div className="adm-tools" key={resetKey}>
             <Select
@@ -151,7 +179,7 @@ export default function Logs() {
               {en ? 'Reset' : '重置'}
             </button>
           </div>
-          <Resource source={source}>
+          <Resource source={source} keepPrevious>
             {(first) => (
               <Events
                 key={first.request_id}
@@ -177,8 +205,13 @@ type Archive = {
 const list = (params: AdminQuery) => requestData<AdminPage<Archive>>(archives + query(params));
 function ArchiveList({ filters }: { filters: Filters }) {
   const { locale } = useApp().state;
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const source = useResource(list, filters.params);
+  const initialArchives = useKeepPrevious(source.data);
+  if (!initialArchives) {
+    if (source.error) return <ErrorBar message={source.error} retry={source.reload} />;
+    return <Spinner centered />;
+  }
   return (
     <div className="adm-panel audit-archives">
       <Results source={source} filters={filters}>
@@ -237,7 +270,7 @@ function Events({
   reload: () => void;
 }) {
   const { locale } = useApp().state;
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const labels = levels(en);
   const [pages, setPages] = useState([first.data]);
   const seen = useRef<Set<string> | null>(null);

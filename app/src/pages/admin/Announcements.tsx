@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Bell, Pin, Plus } from 'lucide-react';
 import Pagination from '../../components/ui/Pagination';
 import Picker from '../../components/ui/Select';
+import Spinner from '../../components/ui/Spinner';
 import {
   ApiError,
   query,
@@ -13,10 +14,11 @@ import {
 import { formatDateTime } from '../../lib/i18n';
 import { formatError } from '../../lib/i18n/errors';
 import { useApp } from '../../lib/store';
-import { admin, useAction, useQuery, useResource, value } from './data';
+import { admin, useAction, useKeepPrevious, useQuery, useResource, value } from './data';
 import { Check, Field, Input } from './forms';
 import { Badge, Empty, ErrorBar, Modal, Reload, Resource, SearchBox, Select, Table } from './ui';
 import './announcements.css';
+import { isNonChineseLocale } from '../../lib/appearance';
 
 interface Announcement {
   id: string;
@@ -52,14 +54,16 @@ export default function Announcements() {
   const {
     state: { locale },
   } = useApp();
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const filters = useQuery({ limit: '10' });
   const filtered = Boolean(filters.params.q || filters.params.status);
   const source = useResource(load, filters.params);
   const groupSource = useResource(admin.listGroups);
+  const initialAnnouncements = useKeepPrevious(source.data);
+  const groupList = useKeepPrevious(groupSource.data);
   const [dialog, open] = useState<Dialog>();
   const tools = useRef<HTMLDivElement>(null);
-  const groups = Object.fromEntries((groupSource.data ?? []).map((g) => [g.id, g.name]));
+  const groups = Object.fromEntries((groupList ?? []).map((g) => [g.id, g.name]));
   const states = en
     ? {
         draft: 'Draft',
@@ -99,14 +103,25 @@ export default function Announcements() {
     if (created) filters.reset();
     reload();
   }
+  if (!groupList && groupSource.error) {
+    return (
+      <ErrorBar
+        message={groupSource.error}
+        retry={() => {
+          groupSource.reload();
+          if (source.error) reload();
+        }}
+      />
+    );
+  }
+  if (!initialAnnouncements && source.error) {
+    return <ErrorBar message={source.error} retry={reload} />;
+  }
+  if (!groupList || !initialAnnouncements) return <Spinner centered />;
   return (
     <>
       <div className="adm-actions ann-actions">
-        <button
-          className="adm-primary"
-          disabled={!groupSource.data}
-          onClick={() => open({ mode: 'create' })}
-        >
+        <button className="adm-primary" onClick={() => open({ mode: 'create' })}>
           <Plus size={17} />
           {en ? 'New announcement' : '新建公告'}
         </button>
@@ -132,147 +147,141 @@ export default function Announcements() {
             }}
           />
         </div>
-        <Resource source={groupSource} keepPrevious>
-          {() => (
-            <Resource source={source} keepPrevious key={JSON.stringify(filters.params)}>
-              {({ items, page, total, total_pages }) =>
-                items.length ? (
-                  <>
-                    <Table
-                      page={page}
-                      head={
-                        en
-                          ? ['Announcement', 'Status', 'Audience', 'Schedule', 'Readers', 'Actions']
-                          : ['公告', '状态', '接收范围', '有效期', '已读人数', '操作']
-                      }
-                    >
-                      {items.map((item) => (
-                        <tr key={item.id}>
-                          <td>
-                            <div className="ann-heading">
-                              {item.pinned && <Pin size={14} aria-label={en ? 'Pinned' : '置顶'} />}
-                              {item.popup && <Bell size={14} aria-label={en ? 'Popup' : '弹窗'} />}
-                              <strong>{item.title}</strong>
-                            </div>
-                            <small className="ann-preview">{item.content}</small>
-                          </td>
-                          <td>
-                            <Badge
-                              tone={
-                                item.state === 'active'
-                                  ? 'success'
-                                  : item.state === 'scheduled'
-                                    ? 'warn'
-                                    : 'info'
-                              }
-                            >
-                              {states[item.state]}
-                            </Badge>
-                          </td>
-                          <td className="ann-audience">{audience(item, groups, en)}</td>
-                          <td className="ann-window">
-                            {item.starts_at || item.ends_at ? (
-                              <>
-                                <span>
-                                  {item.starts_at
-                                    ? formatDateTime(locale, item.starts_at)
-                                    : en
-                                      ? 'On publication'
-                                      : '发布时生效'}
-                                </span>
-                                <small>
-                                  {item.ends_at
-                                    ? (en ? 'Until ' : '至 ') + formatDateTime(locale, item.ends_at)
-                                    : en
-                                      ? 'No end date'
-                                      : '长期有效'}
-                                </small>
-                              </>
-                            ) : (
-                              <>
-                                <span>{en ? 'No end date' : '长期有效'}</span>
-                                <small>
-                                  {(en ? 'Updated ' : '更新于 ') +
-                                    formatDateTime(locale, item.updated_at)}
-                                </small>
-                              </>
-                            )}
-                          </td>
-                          <td className="ann-reads">
+        <ErrorBar message={groupSource.error} retry={groupSource.reload} />
+        <Resource source={source} keepPrevious>
+          {({ items, page, total, total_pages }) =>
+            items.length ? (
+              <>
+                <Table
+                  page={page}
+                  head={
+                    en
+                      ? ['Announcement', 'Status', 'Audience', 'Schedule', 'Readers', 'Actions']
+                      : ['公告', '状态', '接收范围', '有效期', '已读人数', '操作']
+                  }
+                >
+                  {items.map((item) => (
+                    <tr key={item.id}>
+                      <td>
+                        <div className="ann-heading">
+                          {item.pinned && <Pin size={14} aria-label={en ? 'Pinned' : '置顶'} />}
+                          {item.popup && <Bell size={14} aria-label={en ? 'Popup' : '弹窗'} />}
+                          <strong>{item.title}</strong>
+                        </div>
+                        <small className="ann-preview">{item.content}</small>
+                      </td>
+                      <td>
+                        <Badge
+                          tone={
+                            item.state === 'active'
+                              ? 'success'
+                              : item.state === 'scheduled'
+                                ? 'warn'
+                                : 'info'
+                          }
+                        >
+                          {states[item.state]}
+                        </Badge>
+                      </td>
+                      <td className="ann-audience">{audience(item, groups, en)}</td>
+                      <td className="ann-window">
+                        {item.starts_at || item.ends_at ? (
+                          <>
                             <span>
-                              {item.read_count.toLocaleString(locale)}
-                              {en ? (item.read_count === 1 ? ' reader' : ' readers') : ' 人已读'}
+                              {item.starts_at
+                                ? formatDateTime(locale, item.starts_at)
+                                : en
+                                  ? 'On publication'
+                                  : '发布时生效'}
                             </span>
-                            <span>v{item.revision}</span>
-                          </td>
-                          <td>
-                            <div className="adm-row">
-                              <button
-                                className="adm-link"
-                                onClick={() => open({ mode: 'edit', item })}
-                              >
-                                {labels.edit}
-                              </button>
-                              {item.status === 'published' ? (
-                                <button
-                                  className="adm-link"
-                                  onClick={() => open({ mode: 'withdraw', item })}
-                                >
-                                  {labels.withdraw}
-                                </button>
-                              ) : (
-                                <button
-                                  className="adm-link"
-                                  onClick={() => open({ mode: 'publish', item })}
-                                >
-                                  {labels.publish}
-                                </button>
-                              )}
-                              <button
-                                className="adm-link danger"
-                                onClick={() => open({ mode: 'delete', item })}
-                              >
-                                {labels.delete}
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      ))}
-                    </Table>
-                    <div className="adm-pager mp-hairline-t">
-                      <span>
-                        {en
-                          ? total === 1
-                            ? '1 announcement'
-                            : `${total.toLocaleString(locale)} announcements`
-                          : `共 ${total} 条`}
-                      </span>
-                      <Pagination
-                        page={page}
-                        pages={total_pages}
-                        onChange={(n) => {
-                          filters.change('page', String(n));
-                          tools.current?.scrollIntoView({ block: 'nearest' });
-                        }}
-                      />
-                    </div>
-                  </>
-                ) : (
-                  <Empty
-                    label={
-                      filtered
-                        ? en
-                          ? 'No matching announcements'
-                          : '未找到符合条件的公告'
-                        : en
-                          ? 'No announcements'
-                          : '暂无公告'
-                    }
+                            <small>
+                              {item.ends_at
+                                ? (en ? 'Until ' : '至 ') + formatDateTime(locale, item.ends_at)
+                                : en
+                                  ? 'No end date'
+                                  : '长期有效'}
+                            </small>
+                          </>
+                        ) : (
+                          <>
+                            <span>{en ? 'No end date' : '长期有效'}</span>
+                            <small>
+                              {(en ? 'Updated ' : '更新于 ') +
+                                formatDateTime(locale, item.updated_at)}
+                            </small>
+                          </>
+                        )}
+                      </td>
+                      <td className="ann-reads">
+                        <span>
+                          {item.read_count.toLocaleString(locale)}
+                          {en ? (item.read_count === 1 ? ' reader' : ' readers') : ' 人已读'}
+                        </span>
+                        <span>v{item.revision}</span>
+                      </td>
+                      <td>
+                        <div className="adm-row">
+                          <button className="adm-link" onClick={() => open({ mode: 'edit', item })}>
+                            {labels.edit}
+                          </button>
+                          {item.status === 'published' ? (
+                            <button
+                              className="adm-link"
+                              onClick={() => open({ mode: 'withdraw', item })}
+                            >
+                              {labels.withdraw}
+                            </button>
+                          ) : (
+                            <button
+                              className="adm-link"
+                              onClick={() => open({ mode: 'publish', item })}
+                            >
+                              {labels.publish}
+                            </button>
+                          )}
+                          <button
+                            className="adm-link danger"
+                            onClick={() => open({ mode: 'delete', item })}
+                          >
+                            {labels.delete}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </Table>
+                <div className="adm-pager mp-hairline-t">
+                  <span>
+                    {en
+                      ? total === 1
+                        ? '1 announcement'
+                        : `${total.toLocaleString(locale)} announcements`
+                      : `共 ${total} 条`}
+                  </span>
+                  <Pagination
+                    page={page}
+                    pages={total_pages}
+                    onChange={(n) => {
+                      filters.change('page', String(n));
+                      tools.current?.scrollIntoView({ block: 'nearest' });
+                    }}
                   />
-                )
-              }
-            </Resource>
-          )}
+                </div>
+              </>
+            ) : (
+              <Empty
+                label={
+                  filtered
+                    ? en
+                      ? 'No matching announcements'
+                      : '未找到符合条件的公告'
+                    : en
+                      ? 'No announcements'
+                      : '暂无公告'
+                }
+              />
+            )
+          }
         </Resource>
       </div>
       {dialog && (
@@ -316,7 +325,7 @@ function AnnouncementDialog({
   const {
     state: { locale },
   } = useApp();
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const { run, error, busy } = useAction();
   const [targeted, target] = useState(Boolean(item?.group_ids.length));
   const [stale, setStale] = useState(false);

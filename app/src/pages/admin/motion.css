@@ -1,5 +1,5 @@
 .adm-shell {
-  --adm-motion: 200ms ease-out;
+  --adm-motion: 250ms ease-out;
 }
 .adm-shell > .adm-desktop {
   transition: width var(--adm-motion);
@@ -26,6 +26,7 @@
   transform: rotate(180deg);
 }
 .adm-sidebar a,
+.adm-back,
 .adm .mp-tabs button,
 .adm [role='group'] button[aria-pressed] {
   transition:
@@ -34,27 +35,68 @@
 }
 .adm :is(.md-switch, .md-checkbox),
 .adm :is(.md-switch, .md-checkbox)::after {
-  transition-duration: 200ms;
+  transition-duration: 250ms;
   transition-timing-function: ease-out;
 }
 .adm-results[inert] > * {
   transition: opacity var(--adm-motion) 200ms;
 }
 
-/* Only the section changes the scroll container's key. */
-.adm-scroll,
+/* Route changes keep the shell and page mounted: only the panel fades in place. */
 .adm-wizard {
-  animation: adm-swap var(--adm-motion);
+  animation: adm-settle var(--adm-motion);
 }
-@keyframes adm-swap {
+@keyframes adm-settle {
   from {
-    opacity: 0.72;
+    opacity: 0.86;
   }
 }
 
+/* Refreshed results stay visible; a hairline strip marks the background load. */
+.adm-results {
+  position: relative;
+}
+.adm-results[aria-busy='true']::before {
+  content: '';
+  position: absolute;
+  inset: -1px 0 auto;
+  height: 2px;
+  border-radius: 2px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    var(--md-primary) 42%,
+    var(--md-primary) 58%,
+    transparent
+  );
+  animation: adm-progress 1200ms ease-in-out infinite;
+}
+@keyframes adm-progress {
+  0% {
+    opacity: 0.2;
+    transform: scaleX(0.24);
+  }
+  50% {
+    opacity: 0.85;
+    transform: scaleX(0.72);
+  }
+  100% {
+    opacity: 0.2;
+    transform: scaleX(0.24);
+  }
+}
+.adm-results[inert] > * {
+  opacity: 0.62;
+}
+
+/* Account avatar: photo fills the existing 36px circle. */
+.adm-avatar > img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
 .adm-account-menu:popover-open,
-.adm-jump[open],
-.adm-jump[open]::backdrop,
 .adm-dialog[open],
 .adm-dialog[open]::backdrop,
 .adm-table td > .adm-detail,
@@ -62,7 +104,7 @@
 .adm-error,
 .adm .mp-options,
 body:has(.adm-shell) > .mp-options {
-  animation: adm-reveal 200ms ease-out;
+  animation: adm-reveal var(--adm-motion);
 }
 @keyframes adm-reveal {
   from {
@@ -90,5 +132,15 @@ body:has(.adm-shell) > .mp-options {
   }
   .adm-drawer[open]::backdrop {
     opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .adm-shell {
+    --adm-motion: 0ms;
+  }
+  .adm-wizard,
+  .adm-results[aria-busy='true']::before {
+    animation: none;
   }
 }

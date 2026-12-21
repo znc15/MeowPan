@@ -7,9 +7,10 @@ import { useResource, value } from './data';
 import { Area, Check, Choice, Editor, Input, PagedFields } from './forms';
 import { Badge, Resource } from './ui';
 import { loginStatus, linkedAccounts, keepSecret, settingsError } from './settingsFeedback';
+import { isNonChineseLocale } from '../../lib/appearance';
 
 const domainPath = '/api/v1/admin/settings/registration-domains';
-type DomainPolicy = {
+export type DomainPolicy = {
   allow: string[];
   deny: string[];
   smtp_host: string;
@@ -18,21 +19,30 @@ type DomainPolicy = {
   smtp_username: string;
   smtp_password_configured: boolean;
 };
-const domains = () => requestData<DomainPolicy>(domainPath);
+export const loadDomainPolicy = () => requestData<DomainPolicy>(domainPath);
 const entries = (s: string) => s.split(/[\s,，]+/).filter(Boolean);
-export function DomainSettings() {
-  const en = useApp().state.locale === 'en-US';
-  const policy = useResource(domains);
+export function DomainSettingsCard({
+  source,
+}: {
+  source: ReturnType<typeof useResource<DomainPolicy>>;
+}) {
+  const en = isNonChineseLocale(useApp().state.locale);
   return (
     <section className="adm-panel adm-box">
       <h2>{en ? 'Registration email domains' : '注册邮箱域名'}</h2>
-      <Resource source={policy}>{(p) => <DomainForm policy={p} reload={policy.reload} />}</Resource>
+      <Resource source={source} keepPrevious>
+        {(p) => <DomainForm policy={p} reload={source.reload} />}
+      </Resource>
     </section>
   );
 }
+export function DomainSettings() {
+  const policy = useResource(loadDomainPolicy);
+  return <DomainSettingsCard source={policy} />;
+}
 
 function DomainForm({ policy: p, reload }: { policy: DomainPolicy; reload: () => void }) {
-  const en = useApp().state.locale === 'en-US';
+  const en = isNonChineseLocale(useApp().state.locale);
   const [host, setHost] = useState(p.smtp_host);
   const [username, setUsername] = useState(p.smtp_username);
   const [hasPassword, setHasPassword] = useState(false);
@@ -147,7 +157,7 @@ export function IdentityInstances({
   groups: Groups;
   reload: () => void;
 }) {
-  const en = useApp().state.locale === 'en-US';
+  const en = isNonChineseLocale(useApp().state.locale);
   const labels = types(en);
   const [edit, setEdit] = useState<{ kind: Kind; initial?: Instance }>();
   const list = usePagination(items);
@@ -211,7 +221,7 @@ function InstanceEditor({
   done: () => void;
 }) {
   const { state, refreshBootstrap } = useApp();
-  const en = state.locale === 'en-US';
+  const en = isNonChineseLocale(state.locale);
   const label = types(en)[kind];
   const [displayName] = useState(p?.display_name ?? label);
   const qq = kind === 'qq',

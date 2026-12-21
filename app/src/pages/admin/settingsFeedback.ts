@@ -17,6 +17,7 @@ const fieldHints: Record<string, string> = {
   default_group_id: 'Select an existing user group.',
   default_policy_id: 'Select an enabled storage policy.',
   default_chunk_bytes: 'Enter a chunk size between 1 byte and 1 GiB.',
+  default_parallel_parts: 'Enter an integer from 1 to 32.',
   max_upload_bytes: 'Enter an upload limit of at least 1 byte.',
   offline_max_size_bytes: 'Enter a task limit of at least 1 byte.',
   aria2_rpc_url: 'Enter an HTTP or HTTPS RPC URL without credentials, a query or a fragment.',

@@ -4,12 +4,13 @@ import { money } from '../../lib/resources';
 import type { AdminShare } from '../../lib/api';
 import type { Locale } from '../../lib/i18n';
 import { useApp } from '../../lib/store';
-import { admin, changed, useQuery, useResource, value, when } from './data';
+import { admin, changed, useKeepPrevious, useQuery, useResource, value, when } from './data';
 import { Check, Editor, Input } from './forms';
 import { collectionLabel } from './shareTarget';
 import {
   Action,
   Badge,
+  ErrorBar,
   Modal,
   OwnerFilter,
   Reload,
@@ -21,6 +22,7 @@ import {
 } from './ui';
 import './shares.css';
 import './file-list.css';
+import { isNonChineseLocale } from '../../lib/appearance';
 
 const ShareAccess = lazy(() => import('../../features/ShareAccess'));
 
@@ -31,7 +33,7 @@ type ManagedShare = AdminShare & {
   rule_count: number;
 };
 function summary(s: ManagedShare, locale: Locale) {
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const code = s.has_password ? (en ? 'Code required' : '提取码') : '';
   if (s.upload_only) return [en ? 'File request' : '收集文件', code].filter(Boolean).join(' / ');
   if (s.is_collection) return [collectionLabel(s, en), code].filter(Boolean).join(' / ');
@@ -52,15 +54,20 @@ export default function Shares() {
     refreshShares,
     state: { locale },
   } = useApp();
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const status = en
     ? { active: 'Active', expired: 'Expired', revoked: 'Revoked' }
     : { active: '有效', expired: '已过期', revoked: '已撤销' };
   const pricing = en ? 'Access and pricing' : '权限与定价';
   const filters = useQuery();
   const source = useResource(admin.listShares, filters.params);
+  const initialShares = useKeepPrevious(source.data);
   const [id, edit] = useState('');
   const [access, configure] = useState<ManagedShare | null>(null);
+  if (!initialShares) {
+    if (source.error) return <ErrorBar message={source.error} retry={source.reload} />;
+    return <Spinner centered />;
+  }
   const done = () => {
     source.reload();
     void refreshShares();
@@ -206,7 +213,7 @@ function ShareEditor({ id, close, done }: { id: string; close: () => void; done:
   const {
     state: { locale },
   } = useApp();
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const load = useCallback(() => admin.getShare(id), [id]);
   const source = useResource(load);
   return (

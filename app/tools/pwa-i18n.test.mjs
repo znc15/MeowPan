@@ -103,6 +103,19 @@ test('installable shell and workspace locales', async (t) => {
           Object.assign(user.preferences, patch.preferences);
           data = user;
         } else data = { user, identities: [] };
+      } else if (path === '/api/v1/auth/me/stats') {
+        data = {
+          file_types: {},
+          policies: [],
+          share_count: 57,
+          trash_count: 128,
+          api_token_count: 0,
+          webdav_account_count: 0,
+        };
+      } else if (path === '/api/v1/auth/accounts') {
+        data = [];
+      } else if (path === '/api/v1/auth/sessions') {
+        data = [];
       } else if (path === '/api/v1/notifications/subscriptions') {
         data = {
           topics: { uploads: true, security: true, membership: true, tasks: true },
@@ -179,7 +192,8 @@ test('installable shell and workspace locales', async (t) => {
   await page.goto(origin);
   await page.waitForSelector('#home-hero-title');
   assert.match(await text('#home-hero-title'), /文件归你/);
-  await click('#home-page-overlay [data-set-locale="en-US"]');
+  await click('#home-page-overlay [data-lang-trigger]');
+  await click('.lang-menu [data-set-locale="en-US"]');
   await click('[data-stage-node="drive"]');
   assert.equal(await text('#stage-dst-title'), 'Cloud drives');
   assert.equal(await text('#home-hero-primary-label'), 'Sign in / Sign up');
@@ -194,9 +208,10 @@ test('installable shell and workspace locales', async (t) => {
     document.querySelector('#home-hero').innerText.includes('Install app'),
   );
   const shell = await cached();
-  assert.equal(shell.length, 2);
+  assert(shell.length >= 2);
   assert(shell.some((path) => /^\/assets\/index-[\w-]+\.js$/.test(path)));
   assert(shell.some((path) => /^\/assets\/index-[\w-]+\.css$/.test(path)));
+  assert(shell.every((path) => /^\/assets\/[\w-]+\.(?:js|css)$/.test(path)));
   assert(shell.every((path) => anonymousAssets.has(path)));
 
   failBootstrap = true;
@@ -219,7 +234,7 @@ test('installable shell and workspace locales', async (t) => {
   assert.equal(await page.$('#account-menu [data-nav="admin"]'), null);
   assert.deepEqual(
     await page.$$eval('#account-menu button', (items) => items.map((item) => item.id)),
-    ['acc-go-profile', 'acc-go-settings', 'acc-logout'],
+    ['acc-go-settings', 'acc-logout'],
   );
   assert.equal(
     await page.$(
@@ -228,6 +243,7 @@ test('installable shell and workspace locales', async (t) => {
     null,
   );
   await click('#account-menu [data-nav="settings"]');
+  await click('[data-settings-tab="files"]');
   await page.waitForSelector('#pref-default_view');
   await click('[data-settings-tab="policies"]');
   assert.equal(await text('#sidebar [data-nav="files"]'), 'My files');
@@ -240,16 +256,12 @@ test('installable shell and workspace locales', async (t) => {
   await page.waitForSelector('#main-content time');
   assert.match(await text('#main-content'), /资料库/);
   assert.match(await text('#main-content'), /Jan 2, 2026/);
-  await click('[data-settings-tab="account"]');
-  await click('#change-password-btn');
-  assert.match(await text('#main-content'), /Enter your current password/);
-  await page.type('#set-current-password', 'test-only');
-  await page.type('#set-new-password', 'test');
-  await click('#change-password-btn');
-  assert.match(await text('#main-content'), /Use at least 8 characters/);
-  await page.type('#set-new-password', '-only');
-  await page.type('#set-confirm-password', 'test-only');
-  await click('#change-password-btn');
+  await click('[data-settings-tab="security"]');
+  await page.waitForSelector('input[name="current"]');
+  await page.type('input[name="current"]', 'test-only');
+  await page.type('input[name="new"]', 'test-only');
+  await page.type('input[name="again"]', 'test-only');
+  await click('#main-content form button.mp-button');
   await page.waitForFunction(() =>
     document.querySelector('#main-content').innerText.includes('Check your current password'),
   );
@@ -285,7 +297,7 @@ test('installable shell and workspace locales', async (t) => {
   await page.waitForSelector('#account-menu [data-nav="admin"]', { visible: true });
   assert.deepEqual(
     await page.$$eval('#account-menu button', (items) => items.map((item) => item.id)),
-    ['acc-go-profile', 'acc-go-settings', 'acc-go-admin', 'acc-logout'],
+    ['acc-go-settings', 'acc-go-admin', 'acc-logout'],
   );
   assert.equal(
     await page.$(
@@ -326,7 +338,8 @@ test('installable shell and workspace locales', async (t) => {
   assert.equal(await page.$('#sidebar, #home-page-overlay, input'), null);
   await Promise.all([page.waitForNavigation(), click('#offline-shell main button')]);
   await page.waitForSelector('#offline-shell');
-  await click('#offline-shell [data-set-locale="zh-CN"]');
+  await click('#offline-shell [data-lang-trigger]');
+  await click('.lang-menu [data-set-locale="zh-CN"]');
   assert.match(await text('#offline-shell'), /重新连接/);
   const wasDark = await page.evaluate(() => document.documentElement.classList.contains('dark'));
   await click('#offline-theme-btn');

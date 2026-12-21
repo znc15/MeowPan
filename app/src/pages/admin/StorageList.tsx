@@ -1,14 +1,30 @@
-import { memo, useMemo, useState, type ComponentType } from 'react';
-import { Activity, FolderSync, Plus, RefreshCw, Search } from 'lucide-react';
+import { memo, useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  Activity,
+  FolderSync,
+  MoreHorizontal,
+  Plus,
+  Power,
+  RefreshCw,
+  Search,
+  Star,
+  Trash2,
+} from 'lucide-react';
 import type { AdminPolicy, ProbeResultDTO, StorageDriverDTO } from '../../lib/api';
 import type { Locale } from '../../lib/i18n';
 import { driverName, formatError, probeMessage } from '../../lib/i18n/errors';
 import { useApp } from '../../lib/store';
 import Pagination, { usePagination } from '../../components/ui/Pagination';
 import Select from '../../components/ui/Select';
+import { isEnglish } from './adminTheme';
 import { admin, bytes, when } from './data';
 import { englishDriverName, policyError, policyLabel, policyName } from './storageLabels';
-import { formatPolicyUploadSummary } from './storageOptions';
+import {
+  formatPolicyUploadSummary,
+  policyOptionTags,
+  policyQuotaWarnPercent,
+} from './storageOptions';
 import { Badge, Empty, ErrorBar, Modal } from './ui';
 import { usePolicyChecks } from './usePolicyChecks';
 import './storageList.css';
@@ -30,19 +46,25 @@ const Usage = memo(function Usage({
   status: ReturnType<typeof capacity>;
   locale: Locale;
 }) {
-  const en = locale === 'en-US';
+  const en = isEnglish(locale);
   const total = Number(p.quota_total_bytes);
   const used = Number(p.quota_used_bytes);
   const reserved = Number(p.quota_reserved_bytes);
   const scale = Math.max(total, used + reserved, 1);
+  const warnThreshold = policyQuotaWarnPercent(p);
+  const pct = total > 0 ? ((used + reserved) / total) * 100 : 0;
+  const isWarn =
+    status !== 'over' && status !== 'zero' && warnThreshold > 0 && pct >= warnThreshold;
+
   const label = {
     over: en ? 'Over quota' : '已超额',
     zero: en ? 'Zero quota' : '零容量',
     full: en ? 'Full' : '已满',
-    free: '',
+    free: isWarn ? `${Math.min(99, Math.round(pct))}%` : '',
   }[status];
+
   return (
-    <div className="storage-usage" data-capacity={status}>
+    <div className="storage-usage" data-capacity={status} data-warn={isWarn ? 'true' : undefined}>
       <div className="storage-line">
         <span title={p.quota_used_bytes + ' / ' + p.quota_total_bytes + ' B'}>
           {en ? 'Used' : '已用'} <strong>{bytes(p.quota_used_bytes, locale)}</strong> /{' '}
@@ -75,7 +97,7 @@ const LatestCheck = memo(function LatestCheck({
   error?: unknown;
   locale: Locale;
 }) {
-  const en = locale === 'en-US';
+  const en = isEnglish(locale);
   return (
     <div className="storage-check">
       {!!error && (
@@ -107,6 +129,139 @@ const LatestCheck = memo(function LatestCheck({
   );
 });
 
+type Change = 'enable' | 'disable' | 'default' | 'delete';
+
+function RowMenu({
+  policy,
+  busy,
+  en,
+  labels,
+  onSelect,
+}: {
+  policy: AdminPolicy;
+  busy: boolean;
+  en: boolean;
+  labels: Record<Change, string>;
+  onSelect: (kind: Change) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const updatePosition = () => {
+      const btn = triggerRef.current;
+      if (!btn) return;
+      const rect = btn.getBoundingClientRect();
+      const width = 160;
+      const height = menuRef.current?.offsetHeight || 136;
+      const pad = 10;
+      let left = rect.right - width;
+      if (left < pad) left = pad;
+      if (left + width > window.innerWidth - pad) left = window.innerWidth - width - pad;
+      let top = rect.bottom + 6;
+      if (top + height > window.innerHeight - pad) {
+        top = Math.max(pad, rect.top - height - 6);
+      }
+      setPos({ top: Math.round(top), left: Math.round(left) });
+    };
+    updatePosition();
+    const onOutside = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (triggerRef.current?.contains(target) || menuRef.current?.contains(target)) return;
+      setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
+    };
+    const onScroll = () => setOpen(false);
+    document.addEventListener('mousedown', onOutside);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('scroll', onScroll, true);
+    window.addEventListener('resize', updatePosition);
+    return () => {
+      document.removeEventListener('mousedown', onOutside);
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('resize', updatePosition);
+    };
+  }, [open]);
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        className="adm-icon storage-more-btn"
+        disabled={busy}
+        aria-label={en ? 'More actions' : '更多操作'}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        title={en ? 'More actions' : '更多操作'}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <MoreHorizontal size={16} />
+      </button>
+      {open &&
+        createPortal(
+          <div
+            ref={menuRef}
+            role="menu"
+            className="storage-more-menu"
+            style={{ top: pos.top, left: pos.left }}
+          >
+            <button
+              type="button"
+              role="menuitem"
+              disabled={busy}
+              onClick={() => {
+                setOpen(false);
+                onSelect(policy.enabled ? 'disable' : 'enable');
+              }}
+            >
+              <Power size={14} />
+              <span>{policy.enabled ? labels.disable : labels.enable}</span>
+            </button>
+            {policy.enabled && (
+              <button
+                type="button"
+                role="menuitem"
+                disabled={busy}
+                onClick={() => {
+                  setOpen(false);
+                  onSelect('default');
+                }}
+              >
+                <Star size={14} />
+                <span>{labels.default}</span>
+              </button>
+            )}
+            <div className="storage-more-divider mp-hairline-t" role="separator" />
+            <button
+              type="button"
+              role="menuitem"
+              className="danger"
+              disabled={busy}
+              onClick={() => {
+                setOpen(false);
+                onSelect('delete');
+              }}
+            >
+              <Trash2 size={14} />
+              <span>{labels.delete}</span>
+            </button>
+          </div>,
+          document.body,
+        )}
+    </>
+  );
+}
+
 interface Props {
   items: AdminPolicy[];
   drivers: StorageDriverDTO[];
@@ -116,8 +271,6 @@ interface Props {
   done: () => void;
   DriverMark: ComponentType<{ driver: string }>;
 }
-
-type Change = 'enable' | 'disable' | 'default' | 'delete';
 
 export default function StorageList({
   items,
@@ -132,7 +285,7 @@ export default function StorageList({
     state: { locale },
     toast,
   } = useApp();
-  const en = locale === 'en-US';
+  const en = isEnglish(locale);
   const { policies, run, progress, checked, errors, refreshError } = usePolicyChecks(items);
   const [saving, setSaving] = useState(false);
   const [failure, setError] = useState<unknown>();
@@ -179,6 +332,7 @@ export default function StorageList({
         driver: en ? driver : driverMeta?.name || driverName(locale, p.driver),
         label: en ? label : p.label,
         name: en ? name : p.name,
+        tags: policyOptionTags(p, locale),
         uploadSummary: formatPolicyUploadSummary(p, driverMeta, locale),
         text,
         state,
@@ -214,9 +368,9 @@ export default function StorageList({
   const isFiltered = needle || health || enabled || space;
   if (!visible) return null;
 
-  const labels = {
+  const labels: Record<Change, string> = {
     enable: en ? 'Enable' : '启用',
-    disable: en ? 'Disable' : '禁用',
+    disable: en ? 'Disable' : '停用',
     default: en ? 'Set as default' : '设为默认',
     delete: en ? 'Delete' : '删除',
   };
@@ -263,11 +417,16 @@ export default function StorageList({
   return (
     <>
       <div className="adm-actions storage-actions">
-        <button className="adm-primary" disabled={busy} onClick={() => edit(null)}>
+        <button type="button" className="adm-primary" disabled={busy} onClick={() => edit(null)}>
           <Plus size={17} />
           {en ? 'Add storage' : '添加存储'}
         </button>
-        <button className="adm-secondary" disabled={busy} onClick={() => migrate(policies)}>
+        <button
+          type="button"
+          className="adm-secondary"
+          disabled={busy}
+          onClick={() => migrate(policies)}
+        >
           <FolderSync size={17} />
           {en ? 'Migrate & import' : '迁移与导入'}
         </button>
@@ -327,6 +486,7 @@ export default function StorageList({
             }}
           />
           <button
+            type="button"
             className="adm-icon"
             disabled={busy}
             aria-label={refresh}
@@ -343,24 +503,25 @@ export default function StorageList({
               : `共 ${list.total} 项`}
           </span>
           {health === 'recent' ? (
-            <button className="adm-link" onClick={() => setHealth('')}>
+            <button type="button" className="adm-link" onClick={() => setHealth('')}>
               {en ? 'All connections' : '全部连接'}
             </button>
           ) : (
             isFiltered && (
-              <button className="adm-link" onClick={reset}>
+              <button type="button" className="adm-link" onClick={reset}>
                 {en ? 'Clear filters' : '清除筛选'}
               </button>
             )
           )}
           {health !== 'recent' && (
             <button
+              type="button"
               className="adm-secondary"
               id="storage-probe-all"
               disabled={busy || !targets.length}
               onClick={() => void run(targets)}
             >
-              <Activity size={16} />
+              <Activity size={15} />
               {en ? 'Check enabled' : '检测已启用策略'} ({targets.length})
             </button>
           )}
@@ -383,6 +544,7 @@ export default function StorageList({
                     <>
                       {health !== 'recent' && (
                         <button
+                          type="button"
                           className="adm-link"
                           id="storage-show-failed"
                           onClick={() => setHealth('recent')}
@@ -392,6 +554,7 @@ export default function StorageList({
                       )}
                       {retry.length > 0 && (
                         <button
+                          type="button"
                           className="adm-link"
                           id="storage-retry"
                           disabled={busy}
@@ -424,7 +587,7 @@ export default function StorageList({
               <span>{en ? 'Latest check' : '最近检测'}</span>
               <span>{en ? 'Actions' : '操作'}</span>
             </div>
-            {list.items.map(({ p, driver, label, name, uploadSummary, state, space }) => {
+            {list.items.map(({ p, driver, label, name, tags, uploadSummary, state, space }) => {
               const checking = progress?.active.includes(p.id);
               return (
                 <article
@@ -449,9 +612,14 @@ export default function StorageList({
                     </small>
                     <div className="storage-state">
                       {p.is_default && <Badge>{en ? 'Default' : '默认'}</Badge>}
-                      <span>
+                      <span className="storage-enabled-pill">
                         {p.enabled ? (en ? 'Enabled' : '已启用') : en ? 'Disabled' : '已停用'}
                       </span>
+                      {tags.map((tag) => (
+                        <span key={tag} className="storage-tag">
+                          {tag}
+                        </span>
+                      ))}
                     </div>
                   </div>
                   <div className="storage-details">
@@ -468,42 +636,32 @@ export default function StorageList({
                   <LatestCheck result={p.last_probe} error={errors.get(p.id)} locale={locale} />
                   <div className="storage-commands">
                     <button
-                      className="adm-link"
-                      data-probe-policy={p.id}
+                      type="button"
+                      className="adm-secondary storage-btn-compact"
                       disabled={busy}
-                      onClick={() => void run([p], true)}
+                      onClick={() => edit(p)}
                     >
-                      {checking ? (en ? 'Checking…' : '检测中…') : en ? 'Check' : '连接测试'}
-                    </button>
-                    <button className="adm-link" disabled={busy} onClick={() => edit(p)}>
                       {en ? 'Edit' : '编辑配置'}
                     </button>
+                    <button
+                      type="button"
+                      className="adm-secondary storage-btn-compact"
+                      data-probe-policy={p.id}
+                      disabled={busy}
+                      title={en ? 'Test connection' : '测试连接'}
+                      onClick={() => void run([p], true)}
+                    >
+                      <Activity size={13} />
+                      <span>{checking ? (en ? 'Testing…' : '检测中') : en ? 'Test' : '测试'}</span>
+                    </button>
                     {!p.is_default && (
-                      <>
-                        <button
-                          className="adm-link"
-                          disabled={busy}
-                          onClick={() => request(p.enabled ? 'disable' : 'enable', p)}
-                        >
-                          {p.enabled ? labels.disable : labels.enable}
-                        </button>
-                        {p.enabled && (
-                          <button
-                            className="adm-link"
-                            disabled={busy}
-                            onClick={() => request('default', p)}
-                          >
-                            {labels.default}
-                          </button>
-                        )}
-                        <button
-                          className="adm-link danger"
-                          disabled={busy}
-                          onClick={() => request('delete', p)}
-                        >
-                          {labels.delete}
-                        </button>
-                      </>
+                      <RowMenu
+                        policy={p}
+                        busy={busy}
+                        en={en}
+                        labels={labels}
+                        onSelect={(kind) => request(kind, p)}
+                      />
                     )}
                   </div>
                 </article>
@@ -546,17 +704,23 @@ export default function StorageList({
               : confirm.kind === 'disable'
                 ? en
                   ? `Disable “${confirmLabel}”? Uploads to this policy will stop.`
-                  : `禁用「${confirm.policy.label}」后将停止向该策略上传文件。`
+                  : `停用「${confirm.policy.label}」后将停止向该策略上传文件。`
                 : en
                   ? `Use “${confirmLabel}” as default? Built-in groups using the old default will also switch.`
                   : `切换到「${confirm.policy.label}」？跟随原默认策略的内置用户组也将更新。`}
           </p>
           <ErrorBar message={error} />
           <footer>
-            <button className="adm-secondary" disabled={saving} onClick={closeConfirm}>
+            <button
+              type="button"
+              className="adm-secondary"
+              disabled={saving}
+              onClick={closeConfirm}
+            >
               {en ? 'Cancel' : '取消'}
             </button>
             <button
+              type="button"
               className="adm-danger"
               disabled={saving}
               onClick={() => void change(confirm.kind, confirm.policy)}

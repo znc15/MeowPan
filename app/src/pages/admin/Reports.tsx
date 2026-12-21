@@ -1,14 +1,16 @@
 import { useState } from 'react';
+import Spinner from '../../components/ui/Spinner';
 import { query, requestData, type AdminPage, type AdminQuery } from '../../lib/api';
 import { formatDateTime } from '../../lib/i18n';
 import { reportLabels, type Appeal, type OwnerReport, type reasons } from '../../lib/reports';
 import { useApp } from '../../lib/store';
-import { useQuery, useResource, value } from './data';
-import { Modal, Badge, Reload, Results, SearchBox, Select, Table } from './ui';
+import { useKeepPrevious, useQuery, useResource, value } from './data';
+import { ErrorBar, Modal, Badge, Reload, Results, SearchBox, Select, Table } from './ui';
 import { Editor, Field } from './forms';
 import { collectionLabel, type CollectionInfo } from './shareTarget';
 import Picker from '../../components/ui/Select';
 import './report-appeals.css';
+import { isNonChineseLocale } from '../../lib/appearance';
 
 interface Report extends Omit<OwnerReport, 'status' | 'appeal'>, CollectionInfo {
   share_id: string;
@@ -36,7 +38,7 @@ export default function Reports() {
   const {
     state: { locale },
   } = useApp();
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const { statuses, appeals, targets, reasons, removed } = reportLabels(en);
   const search = new URLSearchParams(location.search);
   const filters = useQuery({
@@ -48,7 +50,12 @@ export default function Reports() {
           : '',
   });
   const source = useResource(load, filters.params);
+  const initialReports = useKeepPrevious(source.data);
   const [current, select] = useState<Report>();
+  if (!initialReports) {
+    if (source.error) return <ErrorBar message={source.error} retry={source.reload} />;
+    return <Spinner centered />;
+  }
   const showAppealTime = filters.params.status.startsWith('appeal:');
   const timeLabel = showAppealTime ? (en ? 'Appealed' : '申诉时间') : en ? 'Reported' : '举报时间';
   const filtered = Boolean(filters.params.status || filters.params.target || filters.params.q);
@@ -198,7 +205,7 @@ function Review({ item, close, reload }: { item: Report; close: () => void; relo
   const {
     state: { locale },
   } = useApp();
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const { statuses, appeals, targets, reasons, removed } = reportLabels(en);
   const [status, change] = useState('resolved');
   const { appeal } = item;

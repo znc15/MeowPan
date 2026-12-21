@@ -8,9 +8,20 @@ import { taskNames } from '../../lib/resources';
 import { transferInfo, transferNamesEn } from '../../lib/transferJob';
 import { useJobAction } from '../../lib/useJobAction';
 import Picker from '../../components/ui/Select';
+import Spinner from '../../components/ui/Spinner';
 import { Check, Editor, Input, Field, PagedFields } from './forms';
-import { admin, bytes, useQuery, useResource, value, when, type Filters } from './data';
-import { jobLabels } from './adminTheme';
+import Aria2Panel from './Aria2Panel';
+import {
+  admin,
+  bytes,
+  useKeepPrevious,
+  useQuery,
+  useResource,
+  value,
+  when,
+  type Filters,
+} from './data';
+import { isEnglish, jobLabels } from './adminTheme';
 import {
   Badge,
   Empty,
@@ -143,7 +154,7 @@ function NodeEditor({
   close: () => void;
   done: () => void;
 }) {
-  const en = useApp().state.locale === 'en-US';
+  const en = isEnglish(useApp().state.locale);
   const [engine, setEngine] = useState<Engine>(node?.engine ?? 'aria2');
   const [mode, setMode] = useState(node && !node.mount_path ? 'node' : 'drive');
   const [access, setAccess] = useState(node?.group_ids.length ? 'selected' : 'all');
@@ -412,15 +423,17 @@ function Health({ node, en }: { node: TaskNode; en: boolean }) {
 
 function Nodes({ visible }: { visible: boolean }) {
   const { locale } = useApp().state;
-  const en = locale === 'en-US';
+  const en = isEnglish(locale);
   const source = useResource(loadNodes);
   const groups = useResource(admin.listGroups);
+  const initialNodes = useKeepPrevious(source.data);
+  const groupList = useKeepPrevious(groups.data);
   const { reload } = source;
   const { probe, progress, errors, passed, clearError } = useNodeChecks(reload);
   const [edit, setEdit] = useState<TaskNode | null>();
   const [remove, setRemove] = useState<TaskNode>();
   const [failedOnly, setFailedOnly] = useState(false);
-  const groupNames = useMemo(() => new Map(groups.data?.map((g) => [g.id, g.name])), [groups.data]);
+  const groupNames = useMemo(() => new Map(groupList?.map((g) => [g.id, g.name])), [groupList]);
   const busy = !!progress;
   const idle = visible && !busy && edit === undefined && !remove && !!source.data;
   useVisibleRefresh(reload, idle, 60_000);
@@ -429,6 +442,28 @@ function Nodes({ visible }: { visible: boolean }) {
     if (!wasVisible.current && visible && !busy) reload();
     wasVisible.current = visible;
   }, [visible, busy, reload]);
+  const nodesSettled = initialNodes !== undefined || Boolean(source.error);
+  const groupsSettled = groupList !== undefined || Boolean(groups.error);
+  if (!nodesSettled || !groupsSettled) {
+    return (
+      <div className={visible ? 'flex flex-1 flex-col' : undefined} hidden={!visible}>
+        <Spinner centered />
+      </div>
+    );
+  }
+  if (!initialNodes && source.error) {
+    return (
+      <div hidden={!visible}>
+        <ErrorBar
+          message={source.error}
+          retry={() => {
+            reload();
+            if (groups.error) groups.reload();
+          }}
+        />
+      </div>
+    );
+  }
   return (
     <div className="adm-panel task-nodes" hidden={!visible}>
       <ErrorBar message={groups.error} retry={groups.reload} />
@@ -443,7 +478,7 @@ function Nodes({ visible }: { visible: boolean }) {
                 <button
                   type="button"
                   className="adm-primary"
-                  disabled={busy || !groups.data}
+                  disabled={busy || !groupList}
                   onClick={() => setEdit(null)}
                 >
                   <Plus size={17} />
@@ -535,7 +570,7 @@ function Nodes({ visible }: { visible: boolean }) {
                       .map(
                         (id) =>
                           groupNames.get(id) ??
-                          (groups.data ? (en ? 'Deleted group' : '已删除组') : id),
+                          (groupList ? (en ? 'Deleted group' : '已删除组') : id),
                       )
                       .join(en ? ', ' : '、');
                     return (
@@ -603,7 +638,7 @@ function Nodes({ visible }: { visible: boolean }) {
                             <button
                               type="button"
                               className="adm-link"
-                              disabled={busy || !groups.data}
+                              disabled={busy || !groupList}
                               onClick={() => setEdit(n)}
                             >
                               {en ? 'Edit' : '编辑'}
@@ -631,10 +666,10 @@ function Nodes({ visible }: { visible: boolean }) {
           );
         }}
       </Resource>
-      {edit !== undefined && groups.data && (
+      {edit !== undefined && groupList && (
         <NodeEditor
           node={edit}
-          groups={groups.data}
+          groups={groupList}
           close={() => setEdit(undefined)}
           done={() => {
             clearError(edit?.id);
@@ -663,36 +698,55 @@ function Nodes({ visible }: { visible: boolean }) {
   );
 }
 
+type TasksTab = 'jobs' | 'nodes' | 'aria2';
+
 export default function Tasks() {
-  const en = useApp().state.locale === 'en-US';
-  const [nodes, show] = useState(false);
-  const [visited, setVisited] = useState(false);
+  const en = isEnglish(useApp().state.locale);
+  const [tab, show] = useState<TasksTab>('jobs');
+  const [visited, setVisited] = useState<Partial<Record<TasksTab, boolean>>>({ jobs: true });
   const filters = useQuery();
+  const open = (key: TasksTab) => {
+    setVisited((seen) => (seen[key] ? seen : { ...seen, [key]: true }));
+    show(key);
+  };
   return (
     <div className="adm-tasks">
       <div className="adm-row" role="group" aria-label={en ? 'Task management' : '任务管理'}>
-        <button
-          type="button"
-          aria-pressed={!nodes}
-          className={nodes ? 'adm-secondary' : 'adm-primary'}
-          onClick={() => show(false)}
-        >
-          {en ? 'Tasks' : '任务列表'}
-        </button>
-        <button
-          type="button"
-          aria-pressed={nodes}
-          className={nodes ? 'adm-primary' : 'adm-secondary'}
-          onClick={() => {
-            setVisited(true);
-            show(true);
-          }}
-        >
-          {en ? 'Download nodes' : '下载节点'}
-        </button>
+        {(
+          [
+            ['jobs', en ? 'Tasks' : '任务列表'],
+            ['nodes', en ? 'Download nodes' : '下载节点'],
+            ['aria2', en ? 'Aria2 manager' : 'Aria2 管理'],
+          ] as [TasksTab, string][]
+        ).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            aria-pressed={tab === key}
+            className={tab === key ? 'adm-primary' : 'adm-secondary'}
+            onClick={() => open(key)}
+          >
+            {label}
+          </button>
+        ))}
       </div>
-      {!nodes && <JobList filters={filters} />}
-      {visited && <Nodes visible={nodes} />}
+      {visited.jobs && (
+        <div
+          hidden={tab !== 'jobs'}
+          className={tab === 'jobs' ? 'flex flex-1 flex-col' : undefined}
+        >
+          <JobList filters={filters} active={tab === 'jobs'} />
+        </div>
+      )}
+      {visited.nodes && <Nodes visible={tab === 'nodes'} />}
+      {visited.aria2 && (
+        <div
+          hidden={tab !== 'aria2'}
+          className={tab === 'aria2' ? 'flex flex-1 flex-col' : undefined}
+        >
+          <Aria2Panel active={tab === 'aria2'} />
+        </div>
+      )}
     </div>
   );
 }
@@ -744,7 +798,7 @@ type JobView = {
 };
 
 function JobProgress({ job, locale, transfer }: JobView) {
-  const en = locale === 'en-US';
+  const en = isEnglish(locale);
   const { status, stage, result } = job;
   const progress = transfer?.progress ?? job.progress;
   const downloaded = typeof result?.downloaded_bytes === 'string' ? result.downloaded_bytes : '';
@@ -801,7 +855,7 @@ function JobProgress({ job, locale, transfer }: JobView) {
 }
 
 function JobDetails({ job, locale, transfer }: JobView) {
-  const en = locale === 'en-US';
+  const en = isEnglish(locale);
   const { result, kind, error_code, error_message } = job;
   const executor =
     result?.executor_id === 'local' && en
@@ -940,21 +994,27 @@ function KindFilter({
 
 type JobAction = 'retry' | 'pause' | 'cancel';
 
-function JobList({ filters }: { filters: Filters }) {
+function JobList({ filters, active }: { filters: Filters; active: boolean }) {
   const {
     state: { locale, user },
     toast,
     jobFeed,
   } = useApp();
-  const en = locale === 'en-US';
+  const en = isEnglish(locale);
   const types = en ? englishKinds : kinds;
   const jobAction = useJobAction();
   const source = useResource(admin.listJobs, filters.params);
+  const initialJobs = useKeepPrevious(source.data);
   const { data, reload } = source;
   const [cancel, setCancel] = useState<AdminJob>();
   const [busy, setBusy] = useState('');
-  const active = data?.items.some((j) => j.status === 'queued' || j.status === 'running');
-  useVisibleRefresh(reload, !!active && !busy && !cancel, 10_000);
+  const running = data?.items.some((j) => j.status === 'queued' || j.status === 'running');
+  useVisibleRefresh(reload, active && !!running && !busy && !cancel, 10_000);
+
+  if (!initialJobs) {
+    if (source.error) return <ErrorBar message={source.error} retry={reload} />;
+    return <Spinner centered />;
+  }
 
   async function act(job: AdminJob, action: JobAction) {
     setBusy(job.id);

@@ -1,9 +1,11 @@
 import { useState } from 'react';
+import Spinner from '../../components/ui/Spinner';
 import type { PurgeResult } from '../../lib/api';
 import { useApp } from '../../lib/store';
-import { admin, bytes, useQuery, useResource, when } from './data';
-import { Action, OwnerFilter, Reload, Results, SearchBox, Table } from './ui';
+import { admin, bytes, useKeepPrevious, useQuery, useResource, when } from './data';
+import { Action, ErrorBar, OwnerFilter, Reload, Results, SearchBox, Table } from './ui';
 import './file-list.css';
+import { isNonChineseLocale } from '../../lib/appearance';
 
 export default function Trash() {
   const {
@@ -12,13 +14,18 @@ export default function Trash() {
     refreshUser,
     state: { locale },
   } = useApp();
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const head = en
     ? ['Name / Original path', 'Owner', 'Space used', 'Deleted', 'Expires', 'Actions']
     : ['名称 / 原路径', '所有者', '占用空间', '删除时间', '到期时间', '操作'];
   const filters = useQuery();
   const source = useResource(admin.listTrash, filters.params);
+  const initialTrash = useKeepPrevious(source.data);
   const [result, setResult] = useState<PurgeResult>();
+  if (!initialTrash) {
+    if (source.error) return <ErrorBar message={source.error} retry={source.reload} />;
+    return <Spinner centered />;
+  }
   const done = () => {
     source.reload();
     void refreshFiles();

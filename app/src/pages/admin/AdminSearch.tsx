@@ -1,15 +1,24 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowRight, Search, X } from 'lucide-react';
+import { ArrowRight, CornerDownLeft, Search, X } from 'lucide-react';
 import { useApp } from '../../lib/store';
-import { groups, modules, route, type Section } from './adminTheme';
+import {
+  groupName,
+  groups,
+  isEnglish,
+  moduleName,
+  modules,
+  route,
+  type Section,
+} from './adminTheme';
 import './adminSearch.css';
 
 const keywords: Partial<Record<Section, string>> = {
-  settings: 'oauth oidc logto qq smtp email sign-in registration uploads 登录 邮箱 域名 注册 上传',
-  groups: 'permissions quota 权限 配额',
+  settings:
+    'oauth oidc logto qq smtp email sign-in registration uploads seo branding logo favicon 登录 邮箱 域名 注册 上传 站点 图标',
+  groups: 'permissions quota 权限 配额 用户组',
   billing: 'orders payments refunds points 订单 退款 支付 积分',
-  storages: 'policies s3 oss webdav migration 策略 迁移 导入',
-  tasks: 'aria2 queue offline downloads nodes 节点 离线 队列',
+  storages: 'policies s3 oss webdav migration 策略 迁移 导入 存储',
+  tasks: 'aria2 queue offline downloads nodes 节点 离线 队列 下载',
 };
 const routes = groups.flatMap((group) =>
   group.items.map((key) => ({
@@ -21,7 +30,7 @@ const routes = groups.flatMap((group) =>
 
 export default function AdminSearch() {
   const { state, goAdmin } = useApp();
-  const en = state.locale === 'en-US';
+  const en = isEnglish(state.locale);
   const dialog = useRef<HTMLDialogElement>(null);
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
@@ -71,9 +80,9 @@ export default function AdminSearch() {
         aria-haspopup="dialog"
         onClick={() => dialog.current?.showModal()}
       >
-        <Search size={17} />
+        <Search size={16} aria-hidden="true" />
         <span>{label}</span>
-        <kbd>{mac ? '⌘ K' : 'Ctrl K'}</kbd>
+        <kbd>{mac ? '⌘K' : 'Ctrl K'}</kbd>
       </button>
       <dialog
         ref={dialog}
@@ -87,15 +96,15 @@ export default function AdminSearch() {
           if (e.target === e.currentTarget) dialog.current?.close();
         }}
       >
-        <div>
+        <div className="adm-jump-box">
           <div className="adm-jump-query">
-            <Search size={18} />
+            <Search size={17} aria-hidden="true" />
             <input
               autoFocus
               type="text"
               role="combobox"
               aria-label={label}
-              placeholder={label}
+              placeholder={en ? 'Search settings, users, storage' : '搜索设置、用户、存储'}
               aria-expanded="true"
               aria-controls="adm-sections"
               aria-activedescendant={selected ? 'adm-result-' + selected : undefined}
@@ -121,37 +130,65 @@ export default function AdminSearch() {
             />
             <button
               type="button"
-              className="adm-icon"
+              className="adm-jump-close"
               aria-label={en ? 'Close' : '关闭'}
               onClick={() => dialog.current?.close()}
             >
-              <X size={18} />
+              <X size={15} />
             </button>
           </div>
           <div id="adm-sections" role="listbox" aria-label={en ? 'Admin pages' : '后台页面'}>
-            {matches.map(({ key, group }) => {
+            {matches.map(({ key, group }, index) => {
               const item = modules[key];
+              const Icon = item.icon;
+              const previous = matches[index - 1];
+              const heading = previous?.group.name !== group.name;
               return (
-                <button
-                  key={key}
-                  type="button"
-                  id={'adm-result-' + key}
-                  role="option"
-                  aria-selected={key === selected}
-                  tabIndex={-1}
-                  onClick={() => jump(key)}
-                >
-                  <item.icon size={18} />
-                  <span>{en ? item.en : item.name}</span>
-                  <small>{en ? group.en : group.name}</small>
-                  <ArrowRight size={16} />
-                </button>
+                <div key={key} className="adm-jump-group">
+                  {heading && (
+                    <div className="adm-jump-label" aria-hidden="true">
+                      {groupName(group, state.locale) || (en ? 'Start' : '起始')}
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    id={'adm-result-' + key}
+                    role="option"
+                    aria-selected={key === selected}
+                    tabIndex={-1}
+                    onPointerMove={() => setActive(index)}
+                    onClick={() => jump(key)}
+                  >
+                    <span className="adm-jump-icon" aria-hidden="true">
+                      <Icon size={16} />
+                    </span>
+                    <span>{moduleName(key, state.locale)}</span>
+                    <ArrowRight size={15} aria-hidden="true" />
+                  </button>
+                </div>
               );
             })}
           </div>
           {!matches.length && (
-            <div role="status">{en ? 'No matching pages' : '未找到匹配页面'}</div>
+            <p className="adm-jump-empty">{en ? 'No matching pages' : '未找到匹配页面'}</p>
           )}
+          <div className="adm-jump-legend" aria-hidden="true">
+            <span>
+              <kbd>↑</kbd>
+              <kbd>↓</kbd>
+              {en ? 'Move' : '移动'}
+            </span>
+            <span>
+              <kbd>
+                <CornerDownLeft size={11} />
+              </kbd>
+              {en ? 'Open' : '打开'}
+            </span>
+            <span>
+              <kbd>Esc</kbd>
+              {en ? 'Close' : '关闭'}
+            </span>
+          </div>
         </div>
       </dialog>
     </>

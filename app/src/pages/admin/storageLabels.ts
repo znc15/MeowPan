@@ -1,21 +1,42 @@
 import { ApiError, type AdminGroup, type DriverField, type StorageDriverDTO } from '../../lib/api';
 import type { Locale } from '../../lib/i18n';
 import { driverName, formatError } from '../../lib/i18n/errors';
+import { isEnglish } from './adminTheme';
 
 const fieldLabelsZh: Record<string, string> = {
   name: '策略内部名称',
   label: '显示名称',
   quota_total_bytes: '容量上限',
   max_file_size_bytes: '单文件上限',
+  min_file_size_bytes: '最小文件大小',
   prefix: '路径前缀',
+  dir_name_rule: '目录命名规则',
+  file_name_rule: '文件命名规则',
+  auto_rename: '同名自动重命名',
+  ext_filter_mode: '扩展名过滤模式',
+  ext_filter_list: '扩展名列表',
   allowed_mime_types: '允许的 MIME 类型',
   mime: '允许的 MIME 类型',
   chunk_size_mib: '分片大小（MiB）',
-  parallel_parts: '并行分片数',
+  parallel_parts: '上传并发线程数',
   session_ttl_hours: '会话有效期（小时）',
   upload_mode: '上传方式',
+  verify_checksum: '上传校验文件哈希',
+  custom_domain: '自定义 CDN 域名',
+  download_proxy: '服务端代理下载',
+  force_download: '强制附件下载',
+  is_private: '私有存储空间',
+  download_url_ttl_sec: '下载签名有效期（秒）',
+  enable_direct_link: '允许生成直链',
+  thumb_enabled: '启用缩略图',
+  thumb_max_size: '缩略图最大尺寸',
+  thumb_quality: '缩略图质量',
+  extract_media_meta: '提取媒体元数据',
+  quota_warn_percent: '容量告警阈值',
+  delete_remote_on_purge: '清理时删除远端对象',
   group_ids: '默认用户组',
   enabled: '启用状态',
+  is_default: '默认策略',
 };
 
 const fieldLabelsEn: Record<string, string> = {
@@ -23,35 +44,69 @@ const fieldLabelsEn: Record<string, string> = {
   label: 'Display name',
   quota_total_bytes: 'Capacity limit',
   max_file_size_bytes: 'Max file size',
+  min_file_size_bytes: 'Min file size',
   prefix: 'Path prefix',
+  dir_name_rule: 'Directory naming rule',
+  file_name_rule: 'File naming rule',
+  auto_rename: 'Auto-rename conflicts',
+  ext_filter_mode: 'Extension filter mode',
+  ext_filter_list: 'Extension list',
   allowed_mime_types: 'Allowed MIME types',
   mime: 'Allowed MIME types',
   chunk_size_mib: 'Chunk size (MiB)',
-  parallel_parts: 'Parallel parts',
+  parallel_parts: 'Parallel upload threads',
   session_ttl_hours: 'Upload session TTL (hours)',
   upload_mode: 'Upload mode',
+  verify_checksum: 'Verify upload checksum',
+  custom_domain: 'Custom CDN domain',
+  download_proxy: 'Proxy download via server',
+  force_download: 'Force attachment download',
+  is_private: 'Private bucket',
+  download_url_ttl_sec: 'Download URL TTL (sec)',
+  enable_direct_link: 'Allow direct links',
+  thumb_enabled: 'Enable thumbnails',
+  thumb_max_size: 'Max thumbnail dimension',
+  thumb_quality: 'Thumbnail JPEG quality',
+  extract_media_meta: 'Extract media metadata',
+  quota_warn_percent: 'Quota warning threshold',
+  delete_remote_on_purge: 'Delete remote object on purge',
   group_ids: 'Default groups',
   enabled: 'Status',
+  is_default: 'Default policy',
 };
 
 export function policyFieldLabel(key: string, locale: Locale, driverFields: DriverField[] = []) {
   const clean = key.startsWith('options.') ? key.slice(8) : key;
   const matched = driverFields.find((f) => f.key === clean);
   if (matched) return matched.label;
-  return (locale === 'en-US' ? fieldLabelsEn[clean] : fieldLabelsZh[clean]) ?? clean;
+  return (isEnglish(locale) ? fieldLabelsEn[clean] : fieldLabelsZh[clean]) ?? clean;
 }
 
 export function localizePolicyFieldError(key: string, message: string, locale: Locale) {
-  if (locale !== 'en-US') return message;
+  if (!isEnglish(locale)) return message;
   const clean = key.startsWith('options.') ? key.slice(8) : key;
   if (clean === 'chunk_size_mib') {
     if (message.includes('5'))
       return 'S3-compatible storage requires a chunk size of at least 5 MiB.';
     return 'Enter an integer from 1 to 1024 MiB.';
   }
-  if (clean === 'parallel_parts') return 'Enter an integer from 1 to 6.';
+  if (clean === 'parallel_parts') return 'Enter an integer from 1 to 32.';
   if (clean === 'session_ttl_hours') return 'Enter an integer from 1 to 168 hours.';
   if (clean === 'upload_mode') return 'Choose Auto or Server proxy.';
+  if (clean === 'dir_name_rule')
+    return 'Use at most 180 characters without ".." or control characters.';
+  if (clean === 'file_name_rule')
+    return 'Use at most 180 characters without slashes, ".." or control characters.';
+  if (clean === 'ext_filter_mode') return 'Choose Allow, Deny or Unlimited.';
+  if (clean === 'ext_filter_list')
+    return 'Enter up to 128 valid extensions (letters, digits and dots only).';
+  if (clean === 'min_file_size_bytes') return 'Enter a valid minimum file size in bytes.';
+  if (clean === 'custom_domain')
+    return 'Enter an HTTP(S) domain without credentials, query or fragment.';
+  if (clean === 'download_url_ttl_sec') return 'Enter an integer from 60 to 86400 seconds.';
+  if (clean === 'thumb_max_size') return 'Enter an integer from 64 to 2048 px.';
+  if (clean === 'thumb_quality') return 'Enter an integer from 40 to 95.';
+  if (clean === 'quota_warn_percent') return 'Enter an integer from 0 to 100.';
   if (clean === 'allowed_mime_types' || clean === 'mime') {
     return 'Enter valid MIME types, such as image/* or text/plain.';
   }
@@ -69,7 +124,7 @@ export function localizePolicyFieldError(key: string, message: string, locale: L
 }
 
 export function policyError(locale: Locale, error: unknown) {
-  if (locale === 'en-US' && error instanceof ApiError) {
+  if (isEnglish(locale) && error instanceof ApiError) {
     switch (error.message) {
       case '策略仍有关联对象或上传任务，无法切换驱动':
         return 'Move stored objects and finish active uploads before changing drivers.';
@@ -89,9 +144,7 @@ export function policyError(locale: Locale, error: unknown) {
     const fields = error.fieldErrors ?? {};
     for (const [k, v] of Object.entries(fields)) {
       const clean = k.startsWith('options.') ? k.slice(8) : k;
-      if (
-        ['chunk_size_mib', 'parallel_parts', 'session_ttl_hours', 'upload_mode'].includes(clean)
-      ) {
+      if (fieldLabelsEn[clean]) {
         return localizePolicyFieldError(clean, v, locale);
       }
     }

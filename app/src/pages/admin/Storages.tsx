@@ -1,5 +1,15 @@
-import { Fragment, lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
-import { HardDrive, Globe, Server, Eye, EyeOff, Check as Tick } from 'lucide-react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Activity,
+  ArrowLeft,
+  ArrowLeftRight,
+  Check as Tick,
+  Eye,
+  EyeOff,
+  Globe,
+  HardDrive,
+  Server,
+} from 'lucide-react';
 import {
   api,
   ApiError,
@@ -14,36 +24,31 @@ import {
 import { useApp } from '../../lib/store';
 import { probeMessage } from '../../lib/i18n/errors';
 import Spinner from '../../components/ui/Spinner';
-import { admin, when, useResource, bytes } from './data';
-import StorageList from './StorageList';
-import StorageSettingsStep from './StorageSettingsStep';
 import Select from '../../components/ui/Select';
 import { CopyValue } from '../../components/ui/Common';
 import { storageCallback, draftKey, type StorageReturn } from '../../lib/storageCallback';
+import { isEnglish } from './adminTheme';
+import { admin, when, useResource } from './data';
+import StorageList from './StorageList';
+import StorageSettingsStep, { ToggleRow } from './StorageSettingsStep';
 import { Badge, ErrorBar, Resource } from './ui';
 import {
   englishDriver,
-  groupName,
   localizePolicyFieldError,
   policyError,
   policyFieldLabel,
   policyLabel,
-  policyName,
 } from './storageLabels';
 import {
+  PARALLEL_DEFAULT,
   buildUploadOptionsPayload,
-  describeEffectiveChunk,
-  describeEffectiveParallel,
-  describeEffectiveTTL,
-  describeEffectiveUploadMode,
   initialPolicyDraft,
-  mapPolicyFieldErrorKey,
+  mapPolicyFieldToTab,
   parseBytesInput,
   parseMimeList,
   serializeDraftForOAuth,
-  supportsDirectUpload,
-  supportsMultipart,
   validatePolicyDraft,
+  type PolicyEditorTab,
   type PolicySettingsDraft,
   type UploadOptionsDraft,
 } from './storageOptions';
@@ -82,7 +87,7 @@ export default function Storages() {
     void refreshBootstrap();
   };
   return (
-    <Resource source={source} keepPrevious>
+    <Resource source={source} keepPrevious centered>
       {([list, drivers, groups]) => (
         <>
           <StorageList
@@ -95,7 +100,7 @@ export default function Storages() {
             DriverMark={DriverMark}
           />
           {batches ? (
-            <Suspense fallback={<Spinner />}>
+            <Suspense fallback={<Spinner centered />}>
               <PolicyBatches
                 policies={batches}
                 close={() => {
@@ -105,7 +110,7 @@ export default function Storages() {
               />
             </Suspense>
           ) : editing !== undefined ? (
-            <Wizard
+            <PolicyEditor
               drivers={drivers}
               groups={groups}
               policy={editing ?? list.find((p) => p.id === callback?.policyId)}
@@ -128,7 +133,7 @@ export default function Storages() {
 
 function ConnectionStatus({ result }: { result: ProbeResultDTO }) {
   const { locale } = useApp().state;
-  const en = locale === 'en-US';
+  const en = isEnglish(locale);
   const label = result.healthy
     ? en
       ? 'Connected'
@@ -170,12 +175,6 @@ const top = ['endpoint', 'bucket', 'region', 'secret_ref'] as const;
 type Values = Record<string, string | boolean>;
 const secret = (f: DriverField) => f.secret || f.type === 'password' || f.key === 'secret_ref';
 
-function reviewValue(field: DriverField, value: string | boolean, en: boolean) {
-  if (secret(field)) return en ? 'Provided' : '已填写';
-  if (typeof value === 'boolean') return value ? (en ? 'On' : '开启') : en ? 'Off' : '关闭';
-  return optionLabel(field, value, en);
-}
-
 function validEndpoint(raw: string) {
   try {
     const u = new URL(raw);
@@ -201,7 +200,7 @@ function initialValues(d?: StorageDriverDTO, p?: AdminPolicy) {
   return vals;
 }
 
-function findStep1Issue(
+function findConnectionIssue(
   d: StorageDriverDTO | undefined,
   available: DriverField[],
   fields: Values,
@@ -370,19 +369,6 @@ function DriverInput({
   const required = f.required && !(editing && isSecret);
   const label = f.label + (required ? ' *' : '');
   const errId = 'storage-' + f.key + '-error';
-  if (f.type === 'boolean')
-    return (
-      <label className="adm-check" data-field={f.key}>
-        <input
-          id={'storage-' + f.key}
-          type="checkbox"
-          className="md-switch"
-          checked={!!current}
-          onChange={(e) => change(e.target.checked)}
-        />
-        {f.label}
-      </label>
-    );
   if (f.type === 'select')
     return (
       <div className={'adm-field' + (error ? ' invalid' : '')} data-field={f.key}>
@@ -404,7 +390,7 @@ function DriverInput({
   return (
     <div className={'adm-field' + (error ? ' invalid' : '')} data-field={f.key}>
       <label htmlFor={'storage-' + f.key}>{label}</label>
-      <div className="flex items-center gap-1">
+      <div className="storage-input-wrap">
         <input
           id={'storage-' + f.key}
           type={isSecret ? (visible ? 'text' : 'password') : f.type}
@@ -424,12 +410,12 @@ function DriverInput({
         {isSecret && (
           <button
             type="button"
-            className="adm-icon"
+            className="adm-icon storage-eye-btn"
             aria-label={(en ? (visible ? 'Hide ' : 'Show ') : visible ? '隐藏' : '显示') + f.label}
             aria-pressed={visible}
             onClick={() => reveal(!visible)}
           >
-            {visible ? <EyeOff size={17} /> : <Eye size={17} />}
+            {visible ? <EyeOff size={16} /> : <Eye size={16} />}
           </button>
         )}
       </div>
@@ -444,7 +430,15 @@ function DriverInput({
   );
 }
 
-function Wizard({
+const TAB_ORDER: readonly PolicyEditorTab[] = [
+  'connection',
+  'upload',
+  'download',
+  'media',
+  'access',
+];
+
+function PolicyEditor({
   drivers,
   groups,
   policy,
@@ -463,25 +457,42 @@ function Wizard({
     toast,
     state: { locale },
   } = useApp();
-  const en = locale === 'en-US';
+  const en = isEnglish(locale);
   const formRef = useRef<HTMLFormElement>(null);
   const pendingFocus = useRef<string | null>(null);
   const [focusTick, setFocusTick] = useState(0);
+
   const categories = {
     local_node: en ? 'Local and remote nodes' : '本机与从机节点',
     object_storage: en ? 'Object storage' : '对象存储',
     cloud_drive: en ? 'Cloud drives and protocols' : '云盘与协议',
   };
-  const steps = en
-    ? ['Storage', 'Connect', 'Storage & upload', 'Review']
-    : ['选择存储方式', '连接与授权', '存储与上传', '确认配置'];
-  const submit = policy ? (en ? 'Save changes' : '确认保存') : en ? 'Create policy' : '确认创建';
+
+  const tabItems: Array<{ id: PolicyEditorTab; label: string }> = en
+    ? [
+        { id: 'connection', label: 'Basics & connection' },
+        { id: 'upload', label: 'Path & upload' },
+        { id: 'download', label: 'Download & CDN' },
+        { id: 'media', label: 'Thumbnails & maintenance' },
+        { id: 'access', label: 'Status & groups' },
+      ]
+    : [
+        { id: 'connection', label: '基础与连接' },
+        { id: 'upload', label: '路径与上传' },
+        { id: 'download', label: '下载与外链' },
+        { id: 'media', label: '缩略图与维护' },
+        { id: 'access', label: '启停与用户组' },
+      ];
+
   const catalog = useMemo(
     () => (en ? drivers.map((x) => englishDriver(x)) : drivers),
     [drivers, en],
   );
   const [driver, setDriver] = useState(callback?.driver ?? policy?.driver ?? '');
   const d = catalog.find((x) => x.driver === driver);
+  const [stage, setStage] = useState<'pick' | 'edit'>(() => (d ? 'edit' : 'pick'));
+  const [activeTab, setActiveTab] = useState<PolicyEditorTab>('connection');
+
   const [auth, authorize] = useState(callback);
   const [fieldsByDriver, setFieldsByDriver] = useState<Record<string, Values>>(() => {
     const initialDriver = callback?.driver ?? policy?.driver ?? '';
@@ -503,6 +514,7 @@ function Wizard({
     initialPolicyDraft(policy, callback?.settings),
   );
   const [siteChunkBytes, setSiteChunkBytes] = useState<string>();
+  const [siteParallelParts, setSiteParallelParts] = useState<number>(PARALLEL_DEFAULT);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [busy, wait] = useState(false);
   const [error, fail] = useState<unknown>(callback?.error);
@@ -518,29 +530,27 @@ function Wizard({
         .map((f) => (auth?.ticket && f.key === 'client_id' ? { ...f, required: false } : f)) ?? [],
     [d, auth?.ticket],
   );
-  const step1Issue = findStep1Issue(d, available, fields, editing, linked, en);
-
-  const [{ step, direction }, go] = useState(() => {
-    if (!d) return { step: 0, direction: '' };
-    if (callback) return { step: 1, direction: '' };
-    const initialIssue = findStep1Issue(
-      d,
-      d.fields.filter((f) => f.key !== 'prefix'),
-      fields,
-      policy?.driver === d.driver,
-      false,
-      en,
-    );
-    if (policy && !initialIssue.message) return { step: 2, direction: '' };
-    return { step: 1, direction: '' };
-  });
+  const driverFieldKeys = useMemo(() => new Set(available.map((f) => f.key)), [available]);
+  const nonBoolDriverFields = useMemo(
+    () => available.filter((f) => f.type !== 'boolean'),
+    [available],
+  );
+  const boolDriverFields = useMemo(
+    () => available.filter((f) => f.type === 'boolean'),
+    [available],
+  );
+  const connectionIssue = findConnectionIssue(d, available, fields, editing, linked, en);
 
   useEffect(() => {
     let active = true;
     void admin
       .getSettings()
       .then((s) => {
-        if (active) setSiteChunkBytes(s.default_chunk_bytes);
+        if (!active) return;
+        setSiteChunkBytes(s.default_chunk_bytes);
+        if (typeof s.default_parallel_parts === 'number' && s.default_parallel_parts >= 1) {
+          setSiteParallelParts(s.default_parallel_parts);
+        }
       })
       .catch(() => {});
     return () => {
@@ -564,7 +574,7 @@ function Wizard({
       target.scrollIntoView({ block: 'center' });
       target.focus();
     }
-  }, [step, focusTick, busy]);
+  }, [stage, activeTab, focusTick, busy]);
 
   function scheduleFocus(field?: string) {
     if (!field) return;
@@ -626,57 +636,6 @@ function Wizard({
           )
         : [];
     return [formatApiErrorMessage(error), ...issues].join(' / ');
-  }
-
-  function goToStep(n: number) {
-    fail('');
-    setFieldErrors({});
-    go({ step: n, direction: n > step ? 'forward' : 'back' });
-    document.querySelector('.adm-scroll')?.scrollTo(0, 0);
-  }
-
-  function validateStep1OrFocus(): boolean {
-    if (!step1Issue.message) return true;
-    if (step1Issue.field) {
-      setFieldErrors({ [step1Issue.field]: step1Issue.message });
-      fail('');
-    } else {
-      fail(step1Issue.message);
-    }
-    if (step !== 1) go({ step: 1, direction: 1 > step ? 'forward' : 'back' });
-    scheduleFocus(step1Issue.field);
-    return false;
-  }
-
-  function validateStep2OrFocus(): boolean {
-    const check = validatePolicyDraft(draft, d, locale);
-    const keys = Object.keys(check.errors);
-    if (!keys.length) return true;
-    setFieldErrors(check.errors);
-    fail('');
-    if (step !== 2) go({ step: 2, direction: 2 > step ? 'forward' : 'back' });
-    scheduleFocus(keys[0]);
-    return false;
-  }
-
-  function jumpToStep(target: number) {
-    if (busy || target === step) return;
-    if (target === 0) {
-      goToStep(0);
-      return;
-    }
-    if (!d) return;
-    if (target === 1) {
-      goToStep(1);
-      return;
-    }
-    if (!validateStep1OrFocus()) return;
-    if (target === 2) {
-      goToStep(2);
-      return;
-    }
-    if (!validateStep2OrFocus()) return;
-    goToStep(3);
   }
 
   function pick(x: StorageDriverDTO) {
@@ -745,30 +704,26 @@ function Wizard({
       await action();
     } catch (e) {
       if (e instanceof ApiError && e.fieldErrors && Object.keys(e.fieldErrors).length > 0) {
-        const driverKeys = new Set(available.map((f) => f.key));
-        const step1Errs: Record<string, string> = {};
-        const step2Errs: Record<string, string> = {};
+        const mappedErrors: Record<string, string> = {};
+        const byTab = new Map<PolicyEditorTab, string[]>();
         const unmapped: string[] = [];
         for (const [rawKey, rawMsg] of Object.entries(e.fieldErrors)) {
           const msg = localizePolicyFieldError(rawKey, rawMsg, locale);
-          const mapped = mapPolicyFieldErrorKey(rawKey, driverKeys);
-          if (mapped?.step === 2) step2Errs[mapped.field] = msg;
-          else if (mapped?.step === 1) step1Errs[mapped.field] = msg;
-          else unmapped.push(en ? msg : policyFieldLabel(rawKey, locale, available) + '：' + msg);
+          const mapped = mapPolicyFieldToTab(rawKey, driverFieldKeys);
+          if (mapped) {
+            mappedErrors[mapped.field] = msg;
+            const bucket = byTab.get(mapped.tab) ?? [];
+            bucket.push(mapped.field);
+            byTab.set(mapped.tab, bucket);
+          } else {
+            unmapped.push(en ? msg : policyFieldLabel(rawKey, locale, available) + '：' + msg);
+          }
         }
-        const step2Keys = Object.keys(step2Errs);
-        const step1Keys = Object.keys(step1Errs);
-        if (step2Keys.length > 0) {
-          setFieldErrors(step2Errs);
-          if (step !== 2) go({ step: 2, direction: 'back' });
-          scheduleFocus(step2Keys[0]);
-          if (unmapped.length > 0) fail(unmapped.join(' / '));
-          return;
-        }
-        if (step1Keys.length > 0) {
-          setFieldErrors(step1Errs);
-          if (step !== 1) go({ step: 1, direction: 'back' });
-          scheduleFocus(step1Keys[0]);
+        const firstTab = TAB_ORDER.find((t) => byTab.has(t));
+        if (firstTab) {
+          setFieldErrors(mappedErrors);
+          setActiveTab(firstTab);
+          scheduleFocus(byTab.get(firstTab)?.[0]);
           if (unmapped.length > 0) fail(unmapped.join(' / '));
           return;
         }
@@ -787,6 +742,7 @@ function Wizard({
     if (urlInvalid) {
       const msg = en ? 'Check the endpoint URL.' : '请先检查端点地址';
       setFieldErrors({ [urlInvalid.key]: msg });
+      setActiveTab('connection');
       scheduleFocus(urlInvalid.key);
       return;
     }
@@ -794,6 +750,7 @@ function Wizard({
     if (!client_id) {
       const msg = en ? 'Enter the client ID.' : '请填写 Client ID';
       setFieldErrors({ client_id: msg });
+      setActiveTab('connection');
       scheduleFocus('client_id');
       return;
     }
@@ -828,7 +785,17 @@ function Wizard({
 
   function test() {
     display(undefined);
-    if (!validateStep1OrFocus()) return;
+    if (connectionIssue.message) {
+      if (connectionIssue.field) {
+        setFieldErrors({ [connectionIssue.field]: connectionIssue.message });
+        fail('');
+      } else {
+        fail(connectionIssue.message);
+      }
+      setActiveTab('connection');
+      scheduleFocus(connectionIssue.field);
+      return;
+    }
     void run(async () => {
       const payload = body();
       payload.name ||= driver;
@@ -838,8 +805,35 @@ function Wizard({
   }
 
   function save() {
-    if (!validateStep1OrFocus()) return;
-    if (!validateStep2OrFocus()) return;
+    const allErrors: Record<string, string> = {};
+    if (connectionIssue.message) {
+      if (connectionIssue.field) allErrors[connectionIssue.field] = connectionIssue.message;
+      else fail(connectionIssue.message);
+    }
+    const draftCheck = validatePolicyDraft(draft, d, locale);
+    Object.assign(allErrors, draftCheck.errors);
+
+    const errorKeys = Object.keys(allErrors);
+    if (errorKeys.length > 0 || (connectionIssue.message && !connectionIssue.field)) {
+      setFieldErrors(allErrors);
+      if (errorKeys.length > 0) {
+        fail('');
+        for (const tab of TAB_ORDER) {
+          const match = errorKeys.find(
+            (key) => mapPolicyFieldToTab(key, driverFieldKeys)?.tab === tab,
+          );
+          if (match) {
+            setActiveTab(tab);
+            scheduleFocus(match);
+            break;
+          }
+        }
+      } else {
+        setActiveTab('connection');
+      }
+      return;
+    }
+
     void run(async () => {
       if (policy) await admin.updatePolicy(policy.id, body());
       else await admin.createPolicy(body());
@@ -857,194 +851,352 @@ function Wizard({
     });
   }
 
+  const tabHasError = useMemo(() => {
+    const flags = new Set<PolicyEditorTab>();
+    for (const key of Object.keys(fieldErrors)) {
+      const mapped = mapPolicyFieldToTab(key, driverFieldKeys);
+      if (mapped) flags.add(mapped.tab);
+    }
+    return flags;
+  }, [fieldErrors, driverFieldKeys]);
+
   if (callback?.policyId && !policy)
     return (
-      <div>
+      <div className="adm-box adm-panel">
         <ErrorBar
           message={
             en ? 'The original policy no longer exists.' : '原存储策略已不存在，请返回列表。'
           }
         />
-        <button className="adm-secondary" onClick={() => close(false)}>
-          {en ? 'Back to list' : '返回列表'}
-        </button>
+        <div>
+          <button type="button" className="adm-secondary" onClick={() => close(false)}>
+            {en ? 'Back to list' : '返回列表'}
+          </button>
+        </div>
       </div>
     );
 
-  const reviewQuotaBytes =
-    parseBytesInput(draft.quotaValue, draft.quotaUnit, locale).bytes ??
-    policy?.quota_total_bytes ??
-    '0';
-  const reviewMaxFileBytes =
-    parseBytesInput(draft.maxFileValue, draft.maxFileUnit, locale).bytes ??
-    policy?.max_file_size_bytes ??
-    '0';
-  const reviewMime = parseMimeList(draft.mime);
-  const canJumpTo = (index: number) => {
-    if (busy) return false;
-    if (index === 0) return true;
-    if (!d) return false;
-    if (index === 1) return true;
-    return !step1Issue.message || editing;
-  };
+  // Stage 1 (Add new policy): Pick storage driver
+  if (stage === 'pick' || !d) {
+    return (
+      <section className="adm-box adm-panel adm-wizard">
+        <div className="storage-editor-head mp-split">
+          <h2>{en ? 'Add storage / Choose driver' : '添加存储 / 选择存储驱动'}</h2>
+          <button
+            type="button"
+            className="adm-secondary storage-btn-compact"
+            onClick={() => close(probed)}
+            disabled={busy}
+          >
+            <ArrowLeft size={14} />
+            {en ? 'Back to list' : '返回列表'}
+          </button>
+        </div>
+        <div className="mp-stack">
+          {Object.entries(categories).map(([k, label]) => (
+            <section key={k}>
+              <h3 className="mb-3">{label}</h3>
+              <div className="mp-grid" data-category={k}>
+                {catalog
+                  .filter((x) => x.category === k)
+                  .map((x) => (
+                    <DriverCard
+                      key={x.driver}
+                      en={en}
+                      driver={x}
+                      selected={driver === x.driver}
+                      pick={() => pick(x)}
+                    />
+                  ))}
+              </div>
+            </section>
+          ))}
+        </div>
+        <footer className="mp-hairline-t mp-wizard-footer storage-editor-footer">
+          <strong className="mr-auto" aria-live="polite">
+            {d?.name ?? ''}
+          </strong>
+          <button
+            type="button"
+            className="adm-primary"
+            disabled={busy || !d}
+            onClick={() => {
+              if (!d) return;
+              setStage('edit');
+              setActiveTab('connection');
+              document.querySelector('.adm-scroll')?.scrollTo(0, 0);
+            }}
+          >
+            {en ? 'Configure driver' : '下一步配置'}
+          </button>
+        </footer>
+      </section>
+    );
+  }
 
+  const badges = [
+    d.capabilities?.multipart && (en ? 'Multipart' : '分片'),
+    d.capabilities?.range && 'Range',
+    d.capabilities?.presign && (en ? 'Direct upload' : '直传'),
+    d.oauth_supported && 'OAuth',
+  ].filter(Boolean);
+
+  // Stage 2 (Edit existing OR configured new policy): 5-Tab Workspace
   return (
     <section className="adm-box adm-panel adm-wizard">
-      <div className="mp-split">
-        <h2>
-          {policy
-            ? (en ? 'Edit storage / ' : '编辑存储 / ') + policyLabel(policy.id, policy.label, en)
-            : en
-              ? 'Add storage'
-              : '添加存储'}
-        </h2>
-        <button type="button" className="adm-link" onClick={() => close(probed)} disabled={busy}>
-          {en ? 'Back to list' : '返回列表'}
-        </button>
+      <div className="storage-editor-head mp-split">
+        <div className="storage-editor-title">
+          <DriverMark driver={d.driver} />
+          <div className="min-w-0">
+            <h2>
+              {policy
+                ? (en ? 'Edit storage / ' : '编辑存储 / ') +
+                  policyLabel(policy.id, policy.label, en)
+                : (en ? 'Add storage / ' : '添加存储 / ') + d.name}
+            </h2>
+            <div className="storage-editor-badges">
+              <span className="mp-pill md-container">{d.name}</span>
+              {badges.map((b) => (
+                <span key={String(b)} className="mp-pill md-container">
+                  {b}
+                </span>
+              ))}
+            </div>
+          </div>
+        </div>
+        <div className="adm-row">
+          {!policy && (
+            <button
+              type="button"
+              className="adm-secondary storage-btn-compact"
+              disabled={busy}
+              onClick={() => {
+                setStage('pick');
+                document.querySelector('.adm-scroll')?.scrollTo(0, 0);
+              }}
+            >
+              <ArrowLeftRight size={14} />
+              {en ? 'Change driver' : '更换驱动'}
+            </button>
+          )}
+          <button
+            type="button"
+            className="adm-secondary storage-btn-compact"
+            onClick={() => close(probed)}
+            disabled={busy}
+          >
+            <ArrowLeft size={14} />
+            {en ? 'Back to list' : '返回列表'}
+          </button>
+        </div>
       </div>
-      <ol className="mp-steps">
-        {steps.map((s, i) => {
-          const reachable = canJumpTo(i);
+
+      {/* Horizontal 5-Tab Segmented Bar */}
+      <div
+        className="storage-tabs"
+        role="tablist"
+        aria-label={en ? 'Policy settings sections' : '存储策略配置分区'}
+      >
+        {tabItems.map((item) => {
+          const selected = activeTab === item.id;
+          const hasErr = tabHasError.has(item.id);
           return (
-            <li key={i} aria-current={step === i ? 'step' : undefined} data-done={i < step}>
-              <button
-                type="button"
-                className="adm-step-btn"
-                data-step={i}
-                disabled={!reachable}
-                onClick={() => jumpToStep(i)}
-              >
-                <b>{i < step ? <Tick size={16} /> : i + 1}</b>
-                <span>{s}</span>
-              </button>
-            </li>
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              data-storage-tab={item.id}
+              disabled={busy}
+              onClick={() => {
+                setActiveTab(item.id);
+                fail('');
+              }}
+            >
+              <span>{item.label}</span>
+              {hasErr && <i className="storage-tab-err" aria-hidden="true" />}
+            </button>
           );
         })}
-      </ol>
+      </div>
+
       <form
         ref={formRef}
         noValidate
         onSubmit={(e) => {
           e.preventDefault();
-          if (busy) return;
-          if (step === 0) {
-            if (d) goToStep(1);
-            return;
-          }
-          if (step === 1) {
-            if (validateStep1OrFocus()) goToStep(2);
-            return;
-          }
-          if (step === 2) {
-            if (validateStep2OrFocus()) goToStep(3);
-            return;
-          }
-          save();
+          if (!busy) save();
         }}
       >
-        <fieldset disabled={busy} className="mp-stack" key={step} data-direction={direction}>
-          {step === 0 &&
-            Object.entries(categories).map(([k, label]) => (
-              <section key={k}>
-                <h3 className="mb-3">{label}</h3>
-                <div className="mp-grid" data-category={k}>
-                  {catalog
-                    .filter((x) => x.category === k)
-                    .map((x) => (
-                      <DriverCard
-                        key={x.driver}
-                        en={en}
-                        driver={x}
-                        selected={driver === x.driver}
-                        pick={() => pick(x)}
-                      />
-                    ))}
+        <fieldset disabled={busy} className="mp-stack">
+          {activeTab === 'connection' && (
+            <div className="storage-settings">
+              <section className="storage-section" aria-labelledby="storage-sec-identity">
+                <div className="storage-section-head">
+                  <h3 id="storage-sec-identity">{en ? 'Policy identity' : '基本信息'}</h3>
                 </div>
-              </section>
-            ))}
-          {step === 1 && d && (
-            <>
-              <div className="mp-split">
-                <h2 className="adm-row">
-                  <DriverMark driver={d.driver} />
-                  {d.name}
-                </h2>
-                <small>{d.setup_guide}</small>
-              </div>
-              {d.oci_hint && (
-                <details className="adm-notice mp-status-info">
-                  <summary className="cursor-pointer">
-                    {en ? 'Oracle Cloud (OCI) setup' : '甲骨文 OCI 配置提示'}
-                  </summary>
-                  {d.oci_hint}
-                </details>
-              )}
-              {d.oauth_supported && (
-                <div className="mp-panel">
-                  <small>{en ? 'OAuth callback URL' : 'OAuth 回调地址'}</small>
-                  <CopyValue
-                    text={window.location.origin + '/oauth/admin/storage/' + driver + '/callback'}
-                  />
-                  <div className="adm-row">
-                    <button type="button" className="adm-primary" onClick={connect}>
-                      {editing || linked
-                        ? en
-                          ? 'Reauthorize'
-                          : '重新授权'
-                        : en
-                          ? 'Authorize via OAuth'
-                          : '前往 OAuth 授权获取令牌'}
-                    </button>
-                    {linked && (
-                      <Badge tone="success">{en ? 'OAuth authorized' : '已完成 OAuth 授权'}</Badge>
+                <div className="adm-form storage-form-grid">
+                  <div
+                    className={'adm-field' + (fieldErrors.name ? ' invalid' : '')}
+                    data-field="name"
+                  >
+                    <label htmlFor="storage-name">
+                      {(en ? 'Internal policy name' : '策略内部名称') + ' *'}
+                    </label>
+                    <input
+                      id="storage-name"
+                      name="name"
+                      value={draft.name}
+                      aria-invalid={!!fieldErrors.name}
+                      aria-describedby={fieldErrors.name ? 'storage-name-error' : undefined}
+                      onChange={(e) => {
+                        updateDraft({ name: e.target.value });
+                        clearFieldError('name');
+                      }}
+                    />
+                    {fieldErrors.name && (
+                      <span id="storage-name-error" className="adm-invalid" role="alert">
+                        {fieldErrors.name}
+                      </span>
+                    )}
+                  </div>
+
+                  <div
+                    className={'adm-field' + (fieldErrors.label ? ' invalid' : '')}
+                    data-field="label"
+                  >
+                    <label htmlFor="storage-label">
+                      {(en ? 'Display name' : '显示名称') + ' *'}
+                    </label>
+                    <input
+                      id="storage-label"
+                      name="label"
+                      value={draft.label}
+                      aria-invalid={!!fieldErrors.label}
+                      aria-describedby={fieldErrors.label ? 'storage-label-error' : undefined}
+                      onChange={(e) => {
+                        updateDraft({ label: e.target.value });
+                        clearFieldError('label');
+                      }}
+                    />
+                    {fieldErrors.label && (
+                      <span id="storage-label-error" className="adm-invalid" role="alert">
+                        {fieldErrors.label}
+                      </span>
                     )}
                   </div>
                 </div>
-              )}
-              <div className="adm-form storage-form-grid">
-                {available.map((f) => (
-                  <DriverInput
-                    key={f.key}
-                    field={f}
-                    en={en}
-                    editing={editing}
-                    current={fields[f.key]}
-                    error={fieldErrors[f.key]}
-                    change={(v) => updateField(f.key, v)}
-                  />
-                ))}
-              </div>
-              <div className="adm-row">
-                <button
-                  type="button"
-                  className="adm-secondary"
-                  onClick={test}
-                  disabled={!!step1Issue.message}
-                >
-                  {en ? 'Test connection' : '测试连接'}
-                </button>
-                {policy && (
+              </section>
+
+              <section
+                className="storage-section mp-hairline-t"
+                aria-labelledby="storage-sec-connect"
+              >
+                <div className="storage-section-head mp-split">
+                  <h3 id="storage-sec-connect">{en ? 'Driver connection' : '驱动连接'}</h3>
+                  {d.setup_guide && <small>{d.setup_guide}</small>}
+                </div>
+
+                {d.oci_hint && (
+                  <details className="adm-notice mp-status-info">
+                    <summary className="cursor-pointer">
+                      {en ? 'Oracle Cloud (OCI) setup' : '甲骨文 OCI 配置提示'}
+                    </summary>
+                    {d.oci_hint}
+                  </details>
+                )}
+
+                {d.oauth_supported && (
+                  <div className="mp-panel storage-oauth-box">
+                    <small>{en ? 'OAuth callback URL' : 'OAuth 回调地址'}</small>
+                    <CopyValue
+                      text={window.location.origin + '/oauth/admin/storage/' + driver + '/callback'}
+                    />
+                    <div className="adm-row">
+                      <button type="button" className="adm-primary" onClick={connect}>
+                        {editing || linked
+                          ? en
+                            ? 'Reauthorize'
+                            : '重新授权'
+                          : en
+                            ? 'Authorize via OAuth'
+                            : '前往 OAuth 授权获取令牌'}
+                      </button>
+                      {linked && (
+                        <Badge tone="success">
+                          {en ? 'OAuth authorized' : '已完成 OAuth 授权'}
+                        </Badge>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {nonBoolDriverFields.length > 0 && (
+                  <div className="adm-form storage-form-grid">
+                    {nonBoolDriverFields.map((f) => (
+                      <DriverInput
+                        key={f.key}
+                        field={f}
+                        en={en}
+                        editing={editing}
+                        current={fields[f.key]}
+                        error={fieldErrors[f.key]}
+                        change={(v) => updateField(f.key, v)}
+                      />
+                    ))}
+                  </div>
+                )}
+
+                {boolDriverFields.length > 0 && (
+                  <div className="storage-toggle-list">
+                    {boolDriverFields.map((f) => (
+                      <ToggleRow
+                        key={f.key}
+                        id={'storage-' + f.key}
+                        field={f.key}
+                        label={f.label}
+                        checked={!!fields[f.key]}
+                        onChange={(checked) => updateField(f.key, checked)}
+                      />
+                    ))}
+                  </div>
+                )}
+
+                <div className="storage-probe-bar">
                   <button
                     type="button"
-                    className="adm-link"
-                    onClick={() => {
-                      display(undefined);
-                      void run(async () => {
-                        display(await admin.probePolicy(policy.id));
-                        setProbed(true);
-                      });
-                    }}
+                    className="adm-secondary storage-btn-compact"
+                    onClick={test}
+                    disabled={!!connectionIssue.message || busy}
                   >
-                    {en ? 'Test saved settings' : '测试已保存配置'}
+                    <Activity size={14} />
+                    {en ? 'Test connection' : '测试连接'}
                   </button>
-                )}
-                {step1Issue.message && <small>{step1Issue.message}</small>}
-                {result && <ConnectionStatus result={result} />}
-              </div>
-            </>
+                  {policy && (
+                    <button
+                      type="button"
+                      className="adm-secondary storage-btn-compact"
+                      disabled={busy}
+                      onClick={() => {
+                        display(undefined);
+                        void run(async () => {
+                          display(await admin.probePolicy(policy.id));
+                          setProbed(true);
+                        });
+                      }}
+                    >
+                      {en ? 'Test saved settings' : '测试已保存配置'}
+                    </button>
+                  )}
+                  {result && <ConnectionStatus result={result} />}
+                </div>
+              </section>
+            </div>
           )}
-          {step === 2 && d && (
+
+          {activeTab !== 'connection' && (
             <StorageSettingsStep
+              tab={activeTab}
               driver={d}
               policy={policy}
               groups={groups}
@@ -1052,7 +1204,7 @@ function Wizard({
               errors={fieldErrors}
               locale={locale}
               siteChunkBytes={siteChunkBytes}
-              DriverMark={DriverMark}
+              siteParallelParts={siteParallelParts}
               onChange={updateDraft}
               onUploadChange={updateUpload}
               onResetUpload={() => {
@@ -1074,118 +1226,46 @@ function Wizard({
               onClearError={clearFieldError}
             />
           )}
-          {step === 3 && d && (
-            <div className="storage-review">
-              <section className="storage-review-group" aria-labelledby="storage-rev-conn">
-                <h3 id="storage-rev-conn">{en ? 'Storage & connection' : '存储与连接'}</h3>
-                <dl className="adm-detail">
-                  <dt>{en ? 'Storage type' : '存储方式'}</dt>
-                  <dd>{d.name}</dd>
-                  {available.map((f) => {
-                    const v = fields[f.key];
-                    if (v == null || v === '') return null;
-                    return (
-                      <Fragment key={f.key}>
-                        <dt>{f.label}</dt>
-                        <dd>{reviewValue(f, v, en)}</dd>
-                      </Fragment>
-                    );
-                  })}
-                  {linked && (
-                    <>
-                      <dt>{en ? 'Authorization' : '授权状态'}</dt>
-                      <dd>{en ? 'OAuth authorized' : '已完成 OAuth 授权'}</dd>
-                    </>
-                  )}
-                </dl>
-              </section>
-
-              <section className="storage-review-group" aria-labelledby="storage-rev-policy">
-                <h3 id="storage-rev-policy">{en ? 'Policy & limits' : '基础信息与容量'}</h3>
-                <dl className="adm-detail">
-                  <dt>{en ? 'Policy name' : '策略名称'}</dt>
-                  <dd>
-                    {policyName(policy?.id, draft.name.trim(), en)} /{' '}
-                    {policyLabel(policy?.id, draft.label.trim(), en)}
-                  </dd>
-                  <dt>{en ? 'Capacity limit' : '容量上限'}</dt>
-                  <dd title={reviewQuotaBytes + ' B'}>{bytes(reviewQuotaBytes, locale)}</dd>
-                  <dt>{en ? 'Max file size' : '单文件上限'}</dt>
-                  <dd title={reviewMaxFileBytes + ' B'}>{bytes(reviewMaxFileBytes, locale)}</dd>
-                  <dt>{en ? 'Path prefix' : '路径前缀'}</dt>
-                  <dd>{draft.prefix.trim() || '/'}</dd>
-                  <dt>{en ? 'MIME types' : 'MIME 类型'}</dt>
-                  <dd>{reviewMime.join(', ') || (en ? 'Any' : '不限')}</dd>
-                  <dt>{en ? 'Status' : '状态'}</dt>
-                  <dd>
-                    {draft.enabled ? (en ? 'Enabled' : '启用') : en ? 'Disabled' : '停用'}
-                    {draft.enabled && draft.is_default && (en ? ' / Default' : ' / 默认策略')}
-                  </dd>
-                  <dt>{en ? 'Groups' : '用户组'}</dt>
-                  <dd>
-                    {groups
-                      .filter(
-                        (g) =>
-                          (draft.enabled && draft.group_ids.includes(g.id)) ||
-                          policy?.id === g.default_policy_id,
-                      )
-                      .map((g) => groupName(g, en))
-                      .join(en ? ', ' : '、') || (en ? 'Unassigned' : '未分配')}
-                  </dd>
-                </dl>
-              </section>
-
-              <section className="storage-review-group" aria-labelledby="storage-rev-upload">
-                <h3 id="storage-rev-upload">{en ? 'Effective upload settings' : '有效上传设置'}</h3>
-                <dl className="adm-detail" data-review-upload>
-                  {supportsMultipart(d) && (
-                    <>
-                      <dt>{en ? 'Chunk size' : '分片大小'}</dt>
-                      <dd data-review-field="chunk_size_mib">
-                        {describeEffectiveChunk(draft.upload, d, siteChunkBytes, locale)}
-                      </dd>
-                      <dt>{en ? 'Parallel parts' : '并行分片数'}</dt>
-                      <dd data-review-field="parallel_parts">
-                        {describeEffectiveParallel(draft.upload, locale)}
-                      </dd>
-                    </>
-                  )}
-                  <dt>{en ? 'Upload session TTL' : '会话有效期'}</dt>
-                  <dd data-review-field="session_ttl_hours">
-                    {describeEffectiveTTL(draft.upload, locale)}
-                  </dd>
-                  {supportsDirectUpload(d) && (
-                    <>
-                      <dt>{en ? 'Upload mode' : '上传方式'}</dt>
-                      <dd data-review-field="upload_mode">
-                        {describeEffectiveUploadMode(draft.upload, locale)}
-                      </dd>
-                    </>
-                  )}
-                </dl>
-              </section>
-            </div>
-          )}
         </fieldset>
+
+        {activeTab !== 'connection' && result && (
+          <div className="storage-footer-probe">
+            <ConnectionStatus result={result} />
+          </div>
+        )}
+
         <ErrorBar message={errorMessage()} />
-        <footer className="mp-hairline-t mp-wizard-footer">
-          {step === 0 && (
-            <strong className="mr-auto" aria-live="polite">
-              {d?.name}
-            </strong>
-          )}
-          {step > 0 && (
-            <button
-              type="button"
-              className="adm-secondary"
-              disabled={busy}
-              onClick={() => goToStep(step - 1)}
-            >
-              {en ? 'Back' : '上一步'}
-            </button>
-          )}
-          <button className="adm-primary" disabled={busy || !d}>
-            {busy ? (en ? 'Working…' : '处理中…') : step === 3 ? submit : en ? 'Next' : '下一步'}
+
+        <footer className="mp-hairline-t mp-wizard-footer storage-editor-footer">
+          <button
+            type="button"
+            className="adm-secondary mr-auto"
+            disabled={busy}
+            onClick={() => close(probed)}
+          >
+            {en ? 'Back to list' : '返回列表'}
+          </button>
+          <button
+            type="button"
+            className="adm-secondary"
+            disabled={busy || !!connectionIssue.message}
+            onClick={test}
+          >
+            <Activity size={15} />
+            {en ? 'Test connection' : '测试连接'}
+          </button>
+          <button type="submit" className="adm-primary" disabled={busy}>
+            {busy
+              ? en
+                ? 'Working…'
+                : '处理中…'
+              : policy
+                ? en
+                  ? 'Save settings'
+                  : '保存配置'
+                : en
+                  ? 'Create policy'
+                  : '创建策略'}
           </button>
         </footer>
       </form>

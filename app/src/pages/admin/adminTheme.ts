@@ -13,6 +13,8 @@ import {
   Flag,
   Megaphone,
 } from 'lucide-react';
+import { isNonChineseLocale } from '../../lib/appearance';
+import type { Locale } from '../../lib/i18n';
 
 export const modules = {
   overview: { name: '控制台概览', en: 'Overview', icon: LayoutDashboard },
@@ -38,6 +40,28 @@ export const groups: { name: string; en: string; items: Section[] }[] = [
   { name: '运维与审计', en: 'Operations', items: ['tasks', 'logs'] },
 ];
 export const route = (key: Section) => (key === 'overview' ? '/admin' : '/admin/' + key);
+
+/** Both Chinese locales read the zh label; every other locale reads the English one. */
+export function usesChinese(locale: Locale) {
+  return !isNonChineseLocale(locale);
+}
+
+/**
+ * Admin copy is authored in Chinese and English only.
+ * Every locale other than a Chinese one reads the English branch.
+ */
+export function isEnglish(locale: Locale) {
+  return isNonChineseLocale(locale);
+}
+
+export function moduleName(key: Section, locale: Locale) {
+  return usesChinese(locale) ? modules[key].name : modules[key].en;
+}
+
+export function groupName(group: (typeof groups)[number], locale: Locale) {
+  return usesChinese(locale) ? group.name : group.en;
+}
+
 export const jobLabels = {
   queued: '排队中',
   running: '运行中',

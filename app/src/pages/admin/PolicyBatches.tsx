@@ -9,6 +9,7 @@ import { bytes, when, value, useResource, useAction, useQuery } from './data';
 import { Input, Field, Choice } from './forms';
 import { ErrorBar, Resource, Table, Badge, Modal, OwnerPicker, PagedTable } from './ui';
 import { policyLabel } from './storageLabels';
+import { isNonChineseLocale } from '../../lib/appearance';
 
 const englishStatus: typeof statusLabels = {
   preview: 'Awaiting confirmation',
@@ -76,7 +77,7 @@ export default function PolicyBatches({
   const action = useAction();
   const { state, goAdmin } = useApp();
   const { locale } = state;
-  const en = locale === 'en-US';
+  const en = isNonChineseLocale(locale);
   const status = en ? englishStatus : statusLabels;
   const kinds = { move: en ? 'Migration' : '迁移', import: en ? 'Import' : '导入' };
   const destination = en ? 'Destination storage' : '目标存储';
