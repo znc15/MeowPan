@@ -233,6 +233,100 @@ export interface Aria2TaskDTO {
   info_hash?: string;
 }
 
+export interface QBittorrentStatusCounts {
+  all: number;
+  downloading: number;
+  seeding: number;
+  completed: number;
+  paused: number;
+  errored: number;
+}
+
+export interface QBittorrentStatusDTO {
+  node_id: string;
+  node_name: string;
+  endpoint: string;
+  connected: boolean;
+  version?: string;
+  api_version?: string;
+  connection_status?: 'connected' | 'firewalled' | 'disconnected' | string;
+  dht_nodes?: number;
+  download_speed_bps: string;
+  upload_speed_bps: string;
+  session_downloaded_bytes: string;
+  session_uploaded_bytes: string;
+  download_limit_bps?: string;
+  upload_limit_bps?: string;
+  counts?: QBittorrentStatusCounts;
+  error?: string;
+}
+
+export interface QBittorrentTaskDTO {
+  hash: string;
+  name: string;
+  state: 'downloading' | 'seeding' | 'completed' | 'paused' | 'errored' | string;
+  progress: number;
+  size: string;
+  completed: string;
+  downloaded?: string;
+  uploaded?: string;
+  download_speed_bps: string;
+  upload_speed_bps: string;
+  num_seeds: number;
+  num_complete: number;
+  num_leechs: number;
+  num_incomplete?: number;
+  ratio: number;
+  eta: number;
+  save_path?: string;
+  category?: string;
+  tags?: string;
+  added_on?: number;
+  completion_on?: number;
+}
+
+export interface QBittorrentTaskListDTO {
+  items: QBittorrentTaskDTO[];
+  counts: QBittorrentStatusCounts;
+}
+
+export interface QBittorrentAddTaskBody {
+  uri?: string;
+  torrent?: string;
+  savepath?: string;
+  category?: string;
+  tags?: string;
+  paused?: boolean;
+  dl_limit?: number;
+  up_limit?: number;
+}
+
+export type QBittorrentTaskAction = 'pause' | 'resume' | 'recheck' | 'reannounce' | 'remove';
+
+export interface QBittorrentPreferencesDTO {
+  save_path?: string;
+  listen_port?: number;
+  bittorrent_protocol?: number;
+  encryption?: number;
+  dht?: boolean;
+  pex?: boolean;
+  lsd?: boolean;
+  dl_limit?: number;
+  up_limit?: number;
+  max_connec?: number;
+  max_connec_per_torrent?: number;
+  max_uploads?: number;
+  max_active_downloads?: number;
+  max_active_uploads?: number;
+  max_active_torrents?: number;
+  max_ratio_enabled?: boolean;
+  max_ratio?: number;
+  max_seeding_time_enabled?: boolean;
+  max_seeding_time?: number;
+  add_trackers_enabled?: boolean;
+  add_trackers?: string;
+}
+
 export interface UploadConflict {
   changed?: boolean;
   target_id: string;

@@ -15,11 +15,11 @@ import './adminSearch.css';
 const keywords: Partial<Record<Section, string>> = {
   oauth: 'oauth oidc sso logto qq miaomc passport rainbow 聚合登录 第三方登录 自定义',
   settings:
-    'smtp email registration uploads seo branding logo favicon 邮箱 域名 注册 上传 站点 图标',
+    'smtp email registration uploads seo branding logo favicon captcha turnstile geetest recaptcha hcaptcha 邮箱 域名 注册 上传 站点 图标 验证码 人机验证',
   groups: 'permissions quota 权限 配额 用户组',
   billing: 'orders payments refunds points 订单 退款 支付 积分',
   storages: 'policies s3 oss webdav migration 策略 迁移 导入 存储',
-  tasks: 'aria2 queue offline downloads nodes 节点 离线 队列 下载',
+  tasks: 'aria2 qbittorrent queue offline downloads nodes 节点 离线 队列 下载',
 };
 const routes = groups.flatMap((group) =>
   group.items.map((key) => ({

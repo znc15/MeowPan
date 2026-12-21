@@ -1,5 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { ApiError, api } from '../lib/api';
+import { ApiError, api, type CaptchaSubmission, type PublicCaptchaConfig } from '../lib/api';
+import {
+  CaptchaWidget,
+  isCaptchaRequired,
+  type CaptchaWidgetHandle,
+} from '../components/ui/CaptchaWidget';
 import { Icon } from '../components/ui/Icon';
 import { authErrorText, localizedFieldErrors, type AuthCopy } from './AuthText';
 
@@ -55,14 +60,23 @@ export function AuthResetRequest({
   copy,
   initialEmail,
   smtpEnabled = true,
+  captcha,
+  theme = 'light',
+  locale,
   onBack,
 }: {
   copy: AuthCopy;
   initialEmail: string;
   smtpEnabled?: boolean;
+  captcha?: PublicCaptchaConfig;
+  theme?: 'light' | 'dark';
+  locale?: string;
   onBack: () => void;
 }) {
   const en = copy.locale !== 'zh-CN';
+  const activeLocale = locale ?? copy.locale;
+  const captchaRequired = isCaptchaRequired(captcha, 'password_reset');
+  const isV3 = captcha?.provider === 'recaptcha_v3';
   const [email, setEmail] = useState(initialEmail);
   const [sent, setSent] = useState(false);
   const [done, setDone] = useState(false);
@@ -71,6 +85,11 @@ export function AuthResetRequest({
   const [cooldown, setCooldown] = useState(0);
   const [busy, setBusy] = useState(false);
   const [fieldError, setFieldError] = useState<string | null>(null);
+  const [captchaValue, setCaptchaValue] = useState<CaptchaSubmission | null>(null);
+  const [captchaError, setCaptchaError] = useState<string | null>(null);
+  const [resendCaptchaValue, setResendCaptchaValue] = useState<CaptchaSubmission | null>(null);
+  const [showResendCaptcha, setShowResendCaptcha] = useState(false);
+  const [resendCaptchaError, setResendCaptchaError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const [code, setCode] = useState('');
@@ -84,6 +103,8 @@ export function AuthResetRequest({
   const codeRef = useRef<HTMLInputElement>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
   const confirmRef = useRef<HTMLInputElement>(null);
+  const captchaRef = useRef<CaptchaWidgetHandle>(null);
+  const resendCaptchaRef = useRef<CaptchaWidgetHandle>(null);
 
   useEffect(() => {
     if (cooldown <= 0) return;
@@ -161,20 +182,44 @@ export function AuthResetRequest({
       emailRef.current?.focus();
       return;
     }
+    if (captchaRequired && !isV3 && !captchaValue) {
+      setCaptchaError(copy.fieldErrors.captchaRequired);
+      setError(null);
+      return;
+    }
     setBusy(true);
     setError(null);
     setFieldError(null);
+    setCaptchaError(null);
     try {
-      await api.auth.requestPasswordReset(trimmed);
+      let captchaSub: CaptchaSubmission | undefined;
+      if (captchaRequired) {
+        const resolved = isV3 ? await captchaRef.current?.execute() : captchaValue;
+        if (!resolved) {
+          setCaptchaError(copy.fieldErrors.captchaRequired);
+          return;
+        }
+        captchaSub = resolved;
+      }
+      await api.auth.requestPasswordReset(trimmed, captchaSub);
       setEmail(trimmed);
       setLastEmail(trimmed);
       setResent(false);
       setCooldown(60);
+      setCaptchaValue(null);
+      setShowResendCaptcha(false);
+      setResendCaptchaValue(null);
+      setResendCaptchaError(null);
       setSent(true);
       requestAnimationFrame(() => codeRef.current?.focus());
     } catch (err) {
+      if (captchaRequired) {
+        captchaRef.current?.reset();
+        setCaptchaValue(null);
+      }
       const fields = localizedFieldErrors(err, copy);
-      if (fields.email) setFieldError(fields.email);
+      if (fields.captcha) setCaptchaError(fields.captcha);
+      else if (fields.email) setFieldError(fields.email);
       else setError(authErrorText(err, copy));
     } finally {
       setBusy(false);
@@ -185,16 +230,43 @@ export function AuthResetRequest({
     if (busy || cooldown > 0) return;
     const target = (lastEmail || email).trim();
     if (!target) return;
+    if (captchaRequired && !isV3 && !resendCaptchaValue) {
+      setShowResendCaptcha(true);
+      setResendCaptchaError(copy.fieldErrors.captchaRequired);
+      return;
+    }
     setBusy(true);
     setError(null);
+    setResendCaptchaError(null);
     setResent(false);
     try {
-      await api.auth.requestPasswordReset(target);
+      let captchaSub: CaptchaSubmission | undefined;
+      if (captchaRequired) {
+        const resolved = isV3 ? await resendCaptchaRef.current?.execute() : resendCaptchaValue;
+        if (!resolved) {
+          setResendCaptchaError(copy.fieldErrors.captchaRequired);
+          return;
+        }
+        captchaSub = resolved;
+      }
+      await api.auth.requestPasswordReset(target, captchaSub);
       setLastEmail(target);
       setResent(true);
       setCooldown(60);
+      setShowResendCaptcha(false);
+      setResendCaptchaValue(null);
     } catch (err) {
-      setError(authErrorText(err, copy));
+      if (captchaRequired) {
+        resendCaptchaRef.current?.reset();
+        setResendCaptchaValue(null);
+      }
+      const fields = localizedFieldErrors(err, copy);
+      if (fields.captcha) {
+        if (!isV3) setShowResendCaptcha(true);
+        setResendCaptchaError(fields.captcha);
+      } else {
+        setError(authErrorText(err, copy));
+      }
     } finally {
       setBusy(false);
     }
@@ -372,6 +444,23 @@ export function AuthResetRequest({
               <p role="alert" className="mt-1.5 text-[12px] font-medium" style={errorTextStyle}>
                 {codeFieldErrors.code}
               </p>
+            ) : null}
+            {captchaRequired && (isV3 || showResendCaptcha) ? (
+              <div className="mt-3">
+                <CaptchaWidget
+                  ref={resendCaptchaRef}
+                  id="auth-reset-resend-captcha"
+                  config={captcha}
+                  scene="password_reset"
+                  theme={theme}
+                  locale={activeLocale}
+                  onChange={(val) => {
+                    setResendCaptchaValue(val);
+                    setResendCaptchaError(null);
+                  }}
+                  error={resendCaptchaError ?? undefined}
+                />
+              </div>
             ) : null}
           </div>
 
@@ -552,6 +641,21 @@ export function AuthResetRequest({
             </p>
           ) : null}
         </div>
+        {captchaRequired ? (
+          <CaptchaWidget
+            ref={captchaRef}
+            id="auth-reset-captcha"
+            config={captcha}
+            scene="password_reset"
+            theme={theme}
+            locale={activeLocale}
+            onChange={(val) => {
+              setCaptchaValue(val);
+              setCaptchaError(null);
+            }}
+            error={captchaError ?? undefined}
+          />
+        ) : null}
         <button
           id="auth-reset-submit"
           type="submit"

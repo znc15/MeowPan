@@ -102,3 +102,54 @@
     flex-basis: 100%;
   }
 }
+
+/* Admin CAPTCHA settings card */
+.captcha-settings-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.captcha-settings-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.captcha-settings-title > h2 {
+  margin: 0;
+}
+.captcha-settings-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  flex: none;
+  border-radius: var(--md-radius-inner);
+  background: var(--rx-blue-3);
+  color: var(--rx-blue-11);
+  border: 0.5px solid var(--rx-blue-6);
+}
+.captcha-disabled-badge {
+  color: var(--md-on-surface-variant);
+  background: var(--md-surface-container);
+  border: 0.5px solid var(--md-outline-variant);
+}
+.captcha-scenes-block {
+  display: grid;
+  gap: 12px;
+  padding-top: 16px;
+}
+.captcha-scenes-label {
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--muted);
+}
+.captcha-scenes-grid {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 24px;
+}

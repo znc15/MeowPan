@@ -73,6 +73,8 @@ export type AuthCopy = {
     verificationInvalid: string;
     confirmRequired: string;
     confirmMismatch: string;
+    captchaRequired: string;
+    captchaFailed: string;
   };
   remember: string;
   submit: {
@@ -217,6 +219,8 @@ const zh: AuthCopy = {
     verificationInvalid: '验证码错误或已过期',
     confirmRequired: '请再次输入新密码',
     confirmMismatch: '两次输入的密码不一致',
+    captchaRequired: '请先完成人机验证',
+    captchaFailed: '人机验证未通过，请重试',
   },
   remember: '7 天内保持登录',
   submit: {
@@ -369,6 +373,8 @@ const en: AuthCopy = {
     verificationInvalid: 'The verification code is invalid or expired.',
     confirmRequired: 'Re-enter the new password.',
     confirmMismatch: 'Passwords do not match.',
+    captchaRequired: 'Complete the verification check first.',
+    captchaFailed: 'Verification failed. Try again.',
   },
   remember: 'Keep me signed in for 7 days',
   submit: {
@@ -513,6 +519,8 @@ const zhTW: AuthCopy = {
     verificationInvalid: '驗證碼錯誤或已過期',
     confirmRequired: '請再次輸入新密碼',
     confirmMismatch: '兩次輸入的密碼不一致',
+    captchaRequired: '請先完成人機驗證',
+    captchaFailed: '人機驗證未通過，請重試',
   },
   remember: '7 天內保持登入',
   submit: {
@@ -666,6 +674,8 @@ const ja: AuthCopy = {
     verificationInvalid: '確認コードが正しくないか、有効期限が切れています。',
     confirmRequired: '新しいパスワードをもう一度入力してください。',
     confirmMismatch: 'パスワードが一致しません。',
+    captchaRequired: '先に人間認証を完了してください。',
+    captchaFailed: '人間認証に失敗しました。もう一度お試しください。',
   },
   remember: '7 日間サインインを保持',
   submit: {
@@ -821,6 +831,8 @@ const fr: AuthCopy = {
     verificationInvalid: 'Le code de vérification est invalide ou a expiré.',
     confirmRequired: 'Saisissez à nouveau le nouveau mot de passe.',
     confirmMismatch: 'Les mots de passe ne correspondent pas.',
+    captchaRequired: 'Veuillez terminer la vérification de sécurité.',
+    captchaFailed: 'La vérification a échoué. Réessayez.',
   },
   remember: 'Rester connecté pendant 7 jours',
   submit: {
@@ -980,6 +992,8 @@ const de: AuthCopy = {
     verificationInvalid: 'Der Bestätigungscode ist ungültig oder abgelaufen.',
     confirmRequired: 'Bitte das neue Passwort erneut eingeben.',
     confirmMismatch: 'Die Passwörter stimmen nicht überein.',
+    captchaRequired: 'Bitte schließen Sie zuerst die Sicherheitsprüfung ab.',
+    captchaFailed: 'Die Prüfung ist fehlgeschlagen. Bitte erneut versuchen.',
   },
   remember: '7 Tage angemeldet bleiben',
   submit: {
@@ -1131,6 +1145,8 @@ const ko: AuthCopy = {
     verificationInvalid: '인증 코드가 올바르지 않거나 만료되었습니다.',
     confirmRequired: '새 비밀번호를 다시 입력하세요.',
     confirmMismatch: '비밀번호가 일치하지 않습니다.',
+    captchaRequired: '먼저 보안 확인을 완료하세요.',
+    captchaFailed: '보안 확인에 실패했습니다. 다시 시도하세요.',
   },
   remember: '7일 동안 로그인 유지',
   submit: {
@@ -1288,6 +1304,8 @@ const es: AuthCopy = {
     verificationInvalid: 'El código de verificación no es válido o ha caducado.',
     confirmRequired: 'Vuelve a introducir la contraseña nueva.',
     confirmMismatch: 'Las contraseñas no coinciden.',
+    captchaRequired: 'Completa primero la verificación de seguridad.',
+    captchaFailed: 'La verificación falló. Vuelve a intentarlo.',
   },
   remember: 'Mantener la sesión durante 7 días',
   submit: {
@@ -1413,6 +1431,12 @@ export function localizedFieldErrors(err: unknown, copy: AuthCopy): Record<strin
           : copy.fieldErrors.passwordMin;
     } else if (key === 'verification_code') {
       out[key] = copy.fieldErrors.verificationInvalid;
+    } else if (key === 'captcha') {
+      out[key] = /请先完成/.test(message)
+        ? copy.fieldErrors.captchaRequired
+        : cjkLocale
+          ? message
+          : copy.fieldErrors.captchaFailed;
     } else if (!cjkLocale && cjk.test(message)) {
       out[key] = copy.errors.generic;
     } else {

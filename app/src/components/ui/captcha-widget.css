@@ -1,0 +1,112 @@
+.mp-captcha-wrap {
+  min-width: 0;
+}
+
+.mp-captcha-stage {
+  position: relative;
+  min-height: 66px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px;
+  border-radius: 12px;
+  border: 0.5px solid var(--md-outline-variant);
+  background: var(--md-surface-container-low);
+  overflow-x: auto;
+  transition:
+    border-color 220ms ease-out,
+    background-color 220ms ease-out;
+}
+
+.mp-captcha-stage[data-invalid='true'] {
+  border-color: var(--rx-red-8);
+}
+
+.mp-captcha-mount {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-width: 0;
+}
+
+.mp-captcha-skeleton {
+  position: absolute;
+  inset: 6px;
+  display: flex;
+  align-items: center;
+  pointer-events: none;
+}
+
+.mp-captcha-failed {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--rx-red-11);
+}
+
+.mp-captcha-retry {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 0.5px solid var(--rx-red-6);
+  background: var(--rx-red-3);
+  color: var(--rx-red-11);
+  font-size: 12px;
+  font-weight: 550;
+  flex: none;
+  transition: background-color 200ms ease-out;
+}
+
+.mp-captcha-retry:hover {
+  background: var(--rx-red-6);
+}
+
+.mp-captcha-v3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 0.5px solid var(--md-outline-variant);
+  background: var(--md-surface-container-low);
+  color: var(--md-on-surface-variant);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.mp-captcha-v3[data-invalid='true'] {
+  border-color: var(--rx-red-8);
+  background: var(--rx-red-2);
+  color: var(--rx-red-11);
+}
+
+.mp-captcha-v3 svg {
+  flex: none;
+  color: var(--rx-green-11);
+}
+
+.mp-captcha-v3[data-invalid='true'] svg {
+  color: var(--rx-red-11);
+}
+
+.mp-captcha-error {
+  margin-top: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--rx-red-11);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mp-captcha-stage,
+  .mp-captcha-retry {
+    transition: none;
+  }
+}

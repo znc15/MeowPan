@@ -42,6 +42,10 @@ const fieldHints: Record<string, string> = {
   issuer: 'Check the HTTPS issuer URL and OIDC discovery settings.',
   redirect_uri: 'Set MEOWPAN_BASE_URL to the HTTPS site address.',
   mapping: 'Check the email verification claim, tenant IDs and group mappings.',
+  provider: 'Unsupported CAPTCHA provider.',
+  site_key: 'Enter a valid Site Key / Captcha ID.',
+  secret: 'Enter a valid Secret Key / Captcha Key.',
+  recaptcha_min_score: 'Minimum score must be between 0.1 and 0.9.',
 };
 
 export function settingsError(en: boolean) {

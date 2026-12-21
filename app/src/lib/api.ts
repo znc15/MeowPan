@@ -4,6 +4,11 @@ import type {
   Aria2StatusDTO,
   Aria2TaskDTO,
   GroupOptions,
+  QBittorrentAddTaskBody,
+  QBittorrentPreferencesDTO,
+  QBittorrentStatusDTO,
+  QBittorrentTaskAction,
+  QBittorrentTaskListDTO,
   SiteBranding,
   UploadProgress,
 } from './types';
@@ -887,12 +892,53 @@ export interface AdminMetricsDTO {
   updated_at: string;
 }
 
+export type CaptchaProvider =
+  'none' | 'turnstile' | 'geetest' | 'recaptcha' | 'recaptcha_v3' | 'hcaptcha';
+
+export type CaptchaScene = 'login' | 'register' | 'password_reset';
+
+export interface CaptchaScenes {
+  login: boolean;
+  register: boolean;
+  password_reset: boolean;
+}
+
+export interface PublicCaptchaConfig {
+  provider: CaptchaProvider;
+  site_key?: string;
+  scenes: CaptchaScenes;
+  recaptcha_cn?: boolean;
+}
+
+export interface AdminCaptchaConfig extends PublicCaptchaConfig {
+  secret_configured: boolean;
+  recaptcha_min_score?: number;
+}
+
+export interface AdminCaptchaUpdateBody {
+  provider: CaptchaProvider;
+  site_key?: string;
+  secret?: string;
+  scenes: CaptchaScenes;
+  recaptcha_cn?: boolean;
+  recaptcha_min_score?: number;
+}
+
+export interface CaptchaSubmission {
+  token?: string;
+  lot_number?: string;
+  captcha_output?: string;
+  pass_token?: string;
+  gen_time?: string;
+}
+
 export interface BootstrapDTO {
   site_subtitle: string;
   site_announcement: string;
   brand: string;
   branding?: SiteBranding;
   features: FeatureFlags;
+  captcha?: PublicCaptchaConfig;
   oauth_providers: OAuthProviderDTO[];
   authenticated: boolean;
   needs_setup?: boolean;
@@ -900,6 +946,8 @@ export interface BootstrapDTO {
   csrf_token?: string;
   policies?: PolicyDTO[];
 }
+
+export type BootstrapResponse = BootstrapDTO;
 
 export interface AdminPage<T> {
   items: T[];
@@ -1541,6 +1589,7 @@ export const api = {
       name: string;
       password: string;
       verification_code?: string;
+      captcha?: CaptchaSubmission;
     }) {
       const data = await requestData<{ user: UserDTO; csrf_token: string }>(
         '/api/v1/auth/register',
@@ -1552,14 +1601,14 @@ export const api = {
       setCsrfToken(data.csrf_token);
       return data;
     },
-    sendRegistrationCode(email: string) {
+    sendRegistrationCode(email: string, captcha?: CaptchaSubmission) {
       return requestData<{
         required?: boolean;
         sent?: boolean;
         expires_in_seconds?: number;
       }>('/api/v1/auth/registration-code', {
         method: 'POST',
-        body: { email },
+        body: captcha ? { email, captcha } : { email },
       });
     },
     verifyRegistrationCode(email: string, code: string) {
@@ -1568,10 +1617,10 @@ export const api = {
         body: { email, code },
       });
     },
-    requestPasswordReset(email: string) {
+    requestPasswordReset(email: string, captcha?: CaptchaSubmission) {
       return requestRaw<void>('/api/v1/auth/password-reset/request', {
         method: 'POST',
-        body: { email },
+        body: captcha ? { email, captcha } : { email },
       });
     },
     confirmPasswordReset(body: {
@@ -1603,6 +1652,7 @@ export const api = {
       password: string;
       remember_me?: boolean;
       totp_code?: string;
+      captcha?: CaptchaSubmission;
     }) {
       const data = await requestData<{ user: UserDTO; csrf_token: string }>('/api/v1/auth/login', {
         method: 'POST',
@@ -2517,6 +2567,41 @@ export const api = {
     getSettings: () => requestData<SiteSettings>(adminBase + '/settings'),
     updateSettings: (body: Partial<SiteSettings> & { aria2_rpc_secret?: string }) =>
       requestData<SiteSettings>(adminBase + '/settings', { method: 'PATCH', body }),
+    getCaptcha: () => requestData<AdminCaptchaConfig>(adminBase + '/settings/captcha'),
+    updateCaptcha: (body: AdminCaptchaUpdateBody) =>
+      requestData<AdminCaptchaConfig>(adminBase + '/settings/captcha', { method: 'PUT', body }),
+    qbStatus: (nodeId: string) =>
+      requestData<QBittorrentStatusDTO>(
+        `${adminBase}/qbittorrent/${encodeURIComponent(nodeId)}/status`,
+      ),
+    qbTasks: (
+      nodeId: string,
+      filter: 'all' | 'downloading' | 'seeding' | 'completed' | 'paused' | 'errored' = 'all',
+    ) =>
+      requestData<QBittorrentTaskListDTO>(
+        `${adminBase}/qbittorrent/${encodeURIComponent(nodeId)}/tasks${query({ filter })}`,
+      ),
+    qbAddTask: (nodeId: string, body: QBittorrentAddTaskBody) =>
+      post<{ ok: boolean }>(`${adminBase}/qbittorrent/${encodeURIComponent(nodeId)}/tasks`, body),
+    qbControlTask: (
+      nodeId: string,
+      hash: string,
+      action: QBittorrentTaskAction,
+      body?: { delete_files?: boolean },
+    ) =>
+      post<{ hash: string; action: string; ok: boolean }>(
+        `${adminBase}/qbittorrent/${encodeURIComponent(nodeId)}/tasks/${encodeURIComponent(hash)}/${action}`,
+        body,
+      ),
+    qbPreferences: (nodeId: string) =>
+      requestData<QBittorrentPreferencesDTO>(
+        `${adminBase}/qbittorrent/${encodeURIComponent(nodeId)}/preferences`,
+      ),
+    qbUpdatePreferences: (nodeId: string, prefs: Partial<QBittorrentPreferencesDTO>) =>
+      patch<QBittorrentPreferencesDTO>(
+        `${adminBase}/qbittorrent/${encodeURIComponent(nodeId)}/preferences`,
+        prefs,
+      ),
     uploadSiteAsset: (
       slot: 'logo_light' | 'logo_dark' | 'favicon' | 'icon_192' | 'icon_512',
       file: File,

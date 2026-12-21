@@ -144,10 +144,6 @@
   display: none;
 }
 
-.task-passed {
-  color: var(--rx-green-11);
-}
-
 .adm-tasks .adm-check {
   min-width: 0;
   overflow-wrap: anywhere;

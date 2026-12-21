@@ -8,6 +8,7 @@ import { admin, changed, useKeepPrevious, useResource, value } from './data';
 import { Area, Check, Choice, Editor, Input, Size } from './forms';
 import { ErrorBar, Resource } from './ui';
 import { DomainSettingsCard, loadDomainPolicy } from './IdentitySettings';
+import { CaptchaSettingsCard } from './CaptchaSettings';
 import { keepSecret, settingsError } from './settingsFeedback';
 import { isEnglish } from './adminTheme';
 import './settings.css';
@@ -473,26 +474,30 @@ function RegistrationSettings({ source }: { source: SettingsSource }) {
   const en = isEnglish(state.locale);
   const options = useResource(loadOptions);
   const domainPolicy = useResource(loadDomainPolicy);
+  const captchaSource = useResource(admin.getCaptcha);
   const settingsData = useKeepPrevious(source.data);
   const optionsData = useKeepPrevious(options.data);
   const domainData = useKeepPrevious(domainPolicy.data);
+  const captchaData = useKeepPrevious(captchaSource.data);
 
   const settingsSettled = settingsData !== undefined || Boolean(source.error);
   const optionsSettled = optionsData !== undefined || Boolean(options.error);
   const domainSettled = domainData !== undefined || Boolean(domainPolicy.error);
+  const captchaSettled = captchaData !== undefined || Boolean(captchaSource.error);
 
-  if (!settingsSettled || !optionsSettled || !domainSettled) {
+  if (!settingsSettled || !optionsSettled || !domainSettled || !captchaSettled) {
     return <FormSectionSkeleton sections={2} fieldsPerSection={4} />;
   }
 
-  if (!settingsData && !optionsData && !domainData) {
+  if (!settingsData && !optionsData && !domainData && !captchaData) {
     return (
       <ErrorBar
-        message={source.error || options.error || domainPolicy.error}
+        message={source.error || options.error || domainPolicy.error || captchaSource.error}
         retry={() => {
           source.reload();
           options.reload();
           domainPolicy.reload();
+          captchaSource.reload();
         }}
       />
     );
@@ -505,6 +510,7 @@ function RegistrationSettings({ source }: { source: SettingsSource }) {
       ) : (
         <ErrorBar message={options.error} retry={options.reload} />
       )}
+      <CaptchaSettingsCard source={captchaSource} />
       <DomainSettingsCard source={domainPolicy} />
       <section className="adm-panel adm-box oauth-shortcut-card">
         <div className="oauth-shortcut-title">

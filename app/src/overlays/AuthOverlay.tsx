@@ -9,7 +9,12 @@ import {
   rainbowChannelsOf,
   type ProviderIconInfo,
 } from '../components/ui/OAuthProviderMark';
-import { ApiError, api, requestData, type UserDTO } from '../lib/api';
+import { ApiError, api, requestData, type CaptchaSubmission, type UserDTO } from '../lib/api';
+import {
+  CaptchaWidget,
+  isCaptchaRequired,
+  type CaptchaWidgetHandle,
+} from '../components/ui/CaptchaWidget';
 import { isNonChineseLocale, pickLocale } from '../lib/appearance';
 import { useApp, loginRedirect } from '../lib/store';
 import { enabledLogins, accountChanged } from '../lib/accountSession';
@@ -79,6 +84,13 @@ export default function AuthOverlay({
   const registrationEnabled = !adding && (state.features.registration_enabled || needsSetup);
   const passwordResetEnabled =
     state.features.password_reset_enabled === true || state.features.smtp_configured === true;
+  const requireEmailVerification =
+    state.requireEmailVerification || state.features.email_verification_required === true;
+  const loginCaptchaRequired = isCaptchaRequired(state.captcha, 'login');
+  const regCaptchaRequired = !needsSetup && isCaptchaRequired(state.captcha, 'register');
+  const captchaIsV3 = state.captcha?.provider === 'recaptcha_v3';
+  const regCaptchaInStep1 = regCaptchaRequired && requireEmailVerification;
+  const regCaptchaInStep3 = regCaptchaRequired && !requireEmailVerification;
   const isLogin = !needsSetup && (state.authMode === 'login' || !registrationEnabled);
   const [recovery, setRecovery] = useState<'request' | null>(() => {
     if (adding || needsSetup || !isLogin || resetToken) return null;
@@ -115,6 +127,10 @@ export default function AuthOverlay({
   const [verificationCode, setVerificationCode] = useState('');
   const [resendCooldown, setResendCooldown] = useState(0);
   const [registeredUser, setRegisteredUser] = useState<UserDTO | null>(null);
+  const [loginCaptcha, setLoginCaptcha] = useState<CaptchaSubmission | null>(null);
+  const [regCaptcha, setRegCaptcha] = useState<CaptchaSubmission | null>(null);
+  const [regResendCaptcha, setRegResendCaptcha] = useState<CaptchaSubmission | null>(null);
+  const [showRegResendCaptcha, setShowRegResendCaptcha] = useState(false);
 
   const nameRef = useRef<HTMLInputElement>(null);
   const emailRef = useRef<HTMLInputElement>(null);
@@ -122,6 +138,9 @@ export default function AuthOverlay({
   const confirmPwdRef = useRef<HTMLInputElement>(null);
   const regCodeRef = useRef<HTMLInputElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
+  const loginCaptchaRef = useRef<CaptchaWidgetHandle>(null);
+  const regCaptchaRef = useRef<CaptchaWidgetHandle>(null);
+  const regResendCaptchaRef = useRef<CaptchaWidgetHandle>(null);
 
   useEffect(() => {
     if (resendCooldown <= 0) return;
@@ -275,6 +294,10 @@ export default function AuthOverlay({
     setVerificationCode('');
     setResendCooldown(0);
     setRegisteredUser(null);
+    setLoginCaptcha(null);
+    setRegCaptcha(null);
+    setRegResendCaptcha(null);
+    setShowRegResendCaptcha(false);
   };
 
   const clearFieldError = (key: string) => {
@@ -288,16 +311,45 @@ export default function AuthOverlay({
 
   const handleResendRegCode = async () => {
     if (submitting || resendCooldown > 0) return;
+    if (regCaptchaRequired && !captchaIsV3 && !regResendCaptcha) {
+      setShowRegResendCaptcha(true);
+      setFieldErrors((prev) => ({ ...prev, captcha: copy.fieldErrors.captchaRequired }));
+      return;
+    }
     setSubmitting(true);
     setFormError(null);
+    clearFieldError('captcha');
     try {
-      const res = await api.auth.sendRegistrationCode(email.trim());
+      let captchaSub: CaptchaSubmission | undefined;
+      if (regCaptchaRequired) {
+        const resolved = captchaIsV3
+          ? await regResendCaptchaRef.current?.execute()
+          : regResendCaptcha;
+        if (!resolved) {
+          setFieldErrors((prev) => ({ ...prev, captcha: copy.fieldErrors.captchaRequired }));
+          return;
+        }
+        captchaSub = resolved;
+      }
+      const res = await api.auth.sendRegistrationCode(email.trim(), captchaSub);
       setCodeRequired(res.required !== false);
       setVerificationCode('');
       setResendCooldown(60);
+      setShowRegResendCaptcha(false);
+      setRegResendCaptcha(null);
       requestAnimationFrame(() => regCodeRef.current?.focus());
     } catch (err) {
-      setFormError(authErrorText(err, copy));
+      if (regCaptchaRequired) {
+        regResendCaptchaRef.current?.reset();
+        setRegResendCaptcha(null);
+      }
+      const fields = localizedFieldErrors(err, copy);
+      if (fields.captcha) {
+        if (!captchaIsV3) setShowRegResendCaptcha(true);
+        setFieldErrors((prev) => ({ ...prev, captcha: fields.captcha }));
+      } else {
+        setFormError(authErrorText(err, copy));
+      }
     } finally {
       setSubmitting(false);
     }
@@ -314,14 +366,17 @@ export default function AuthOverlay({
     else if (trimmedName.length > 120) errors.name = copy.fieldErrors.nameTooLong;
     if (!trimmedEmail) errors.email = copy.fieldErrors.emailRequired;
     else if (!isValidEmail(trimmedEmail)) errors.email = copy.fieldErrors.emailInvalid;
+    if (regCaptchaInStep1 && !captchaIsV3 && !regCaptcha) {
+      errors.captcha = copy.fieldErrors.captchaRequired;
+    }
     setFieldErrors(errors);
     if (Object.keys(errors).length > 0) {
       if (errors.name) nameRef.current?.focus();
-      else emailRef.current?.focus();
+      else if (errors.email) emailRef.current?.focus();
       return;
     }
 
-    if (needsSetup) {
+    if (needsSetup || (!requireEmailVerification && regCaptchaRequired)) {
       setCodeRequired(false);
       setRegStep(2);
       return;
@@ -329,9 +384,21 @@ export default function AuthOverlay({
 
     setSubmitting(true);
     try {
-      const res = await api.auth.sendRegistrationCode(trimmedEmail);
+      let captchaSub: CaptchaSubmission | undefined;
+      if (regCaptchaInStep1) {
+        const resolved = captchaIsV3 ? await regCaptchaRef.current?.execute() : regCaptcha;
+        if (!resolved) {
+          setFieldErrors({ captcha: copy.fieldErrors.captchaRequired });
+          return;
+        }
+        captchaSub = resolved;
+      }
+      const res = await api.auth.sendRegistrationCode(trimmedEmail, captchaSub);
       const required = res.required === true || (res.required === undefined && res.sent === true);
       setCodeRequired(required);
+      setRegCaptcha(null);
+      setShowRegResendCaptcha(false);
+      setRegResendCaptcha(null);
       if (required) {
         setResendCooldown(60);
         setVerificationCode('');
@@ -339,6 +406,10 @@ export default function AuthOverlay({
       setRegStep(2);
       if (required) requestAnimationFrame(() => regCodeRef.current?.focus());
     } catch (err) {
+      if (regCaptchaInStep1) {
+        regCaptchaRef.current?.reset();
+        setRegCaptcha(null);
+      }
       const fields = localizedFieldErrors(err, copy);
       if (Object.keys(fields).length > 0) {
         setFieldErrors(fields);
@@ -396,32 +467,55 @@ export default function AuthOverlay({
     else if (Array.from(password).length < 8) errors.password = copy.fieldErrors.passwordMin;
     if (!confirmPassword) errors.confirm = copy.fieldErrors.confirmRequired;
     else if (confirmPassword !== password) errors.confirm = copy.fieldErrors.confirmMismatch;
+    if (regCaptchaInStep3 && !codeRequired && !captchaIsV3 && !regCaptcha) {
+      errors.captcha = copy.fieldErrors.captchaRequired;
+    }
     setFieldErrors(errors);
     if (Object.keys(errors).length > 0) {
       if (errors.password) passwordRef.current?.focus();
-      else confirmPwdRef.current?.focus();
+      else if (errors.confirm) confirmPwdRef.current?.focus();
       return;
     }
 
     setSubmitting(true);
     try {
+      let captchaSub: CaptchaSubmission | undefined;
+      if (regCaptchaInStep3 && !codeRequired) {
+        const resolved = captchaIsV3 ? await regCaptchaRef.current?.execute() : regCaptcha;
+        if (!resolved) {
+          setFieldErrors({ captcha: copy.fieldErrors.captchaRequired });
+          return;
+        }
+        captchaSub = resolved;
+      }
       const wasSetup = needsSetup;
       const { user } = await api.auth.register({
         name: name.trim(),
         email: email.trim(),
         password,
         verification_code: codeRequired ? verificationCode.trim() : undefined,
+        ...(captchaSub ? { captcha: captchaSub } : {}),
       });
+      setRegCaptcha(null);
       setRegisteredUser(user);
       setRegStep('done');
       await refreshBootstrap();
       toast(wasSetup ? copy.toasts.setupDone : copy.toasts.registerDone, 'success');
       window.setTimeout(() => finishLogin(user), 650);
     } catch (err) {
+      if (regCaptchaInStep3 && !codeRequired) {
+        regCaptchaRef.current?.reset();
+        setRegCaptcha(null);
+      }
       if (err instanceof ApiError && err.code === 'EMAIL_VERIFICATION_REQUIRED') {
         setCodeRequired(true);
-        setRegStep(2);
-        await handleResendRegCode();
+        if (regCaptchaRequired) {
+          setRegStep(1);
+          setFormError(authErrorText(err, copy));
+        } else {
+          setRegStep(2);
+          await handleResendRegCode();
+        }
         return;
       }
       const fields = localizedFieldErrors(err, copy);
@@ -446,10 +540,24 @@ export default function AuthOverlay({
   const handleLoginSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (submitting || oauthLoading) return;
+    if (loginCaptchaRequired && !captchaIsV3 && !loginCaptcha) {
+      setFieldErrors({ captcha: copy.fieldErrors.captchaRequired });
+      setFormError(null);
+      return;
+    }
     setSubmitting(true);
     setFormError(null);
     setFieldErrors({});
     try {
+      let captchaSub: CaptchaSubmission | undefined;
+      if (loginCaptchaRequired) {
+        const resolved = captchaIsV3 ? await loginCaptchaRef.current?.execute() : loginCaptcha;
+        if (!resolved) {
+          setFieldErrors({ captcha: copy.fieldErrors.captchaRequired });
+          return;
+        }
+        captchaSub = resolved;
+      }
       if (adding) {
         await requestData('/api/v1/auth/accounts/login', {
           method: 'POST',
@@ -458,6 +566,7 @@ export default function AuthOverlay({
             password,
             remember_me: rememberMe,
             totp_code: mfa ? code : undefined,
+            ...(captchaSub ? { captcha: captchaSub } : {}),
           },
         });
         accountChanged();
@@ -468,11 +577,17 @@ export default function AuthOverlay({
         password,
         remember_me: rememberMe,
         totp_code: mfa ? code : undefined,
+        ...(captchaSub ? { captcha: captchaSub } : {}),
       });
+      setLoginCaptcha(null);
       await refreshBootstrap();
       finishLogin(user);
       toast(copy.toasts.loginDone, 'success');
     } catch (err) {
+      if (loginCaptchaRequired) {
+        loginCaptchaRef.current?.reset();
+        setLoginCaptcha(null);
+      }
       if (err instanceof ApiError && err.status === 401 && err.code === 'MFA_REQUIRED') {
         setMfa(true);
         setCode('');
@@ -733,6 +848,9 @@ export default function AuthOverlay({
                   copy={copy}
                   initialEmail={email}
                   smtpEnabled={passwordResetEnabled}
+                  captcha={state.captcha}
+                  theme={state.theme}
+                  locale={state.locale}
                   onBack={exitRecovery}
                 />
               ) : (
@@ -974,6 +1092,22 @@ export default function AuthOverlay({
                           </>
                         )}
 
+                        {loginCaptchaRequired ? (
+                          <CaptchaWidget
+                            ref={loginCaptchaRef}
+                            id="auth-login-captcha"
+                            config={state.captcha}
+                            scene="login"
+                            theme={state.theme}
+                            locale={state.locale}
+                            onChange={(val) => {
+                              setLoginCaptcha(val);
+                              clearFieldError('captcha');
+                            }}
+                            error={fieldErrors.captcha}
+                          />
+                        ) : null}
+
                         <button
                           id="auth-submit-btn"
                           type="submit"
@@ -1169,6 +1303,22 @@ export default function AuthOverlay({
                             ) : null}
                           </div>
 
+                          {regCaptchaInStep1 ? (
+                            <CaptchaWidget
+                              ref={regCaptchaRef}
+                              id="auth-reg-captcha-step1"
+                              config={state.captcha}
+                              scene="register"
+                              theme={state.theme}
+                              locale={state.locale}
+                              onChange={(val) => {
+                                setRegCaptcha(val);
+                                clearFieldError('captcha');
+                              }}
+                              error={fieldErrors.captcha}
+                            />
+                          ) : null}
+
                           <button
                             id="auth-reg-next-1"
                             type="submit"
@@ -1259,6 +1409,23 @@ export default function AuthOverlay({
                                 >
                                   {fieldErrors.verification_code}
                                 </p>
+                              ) : null}
+                              {regCaptchaRequired && (captchaIsV3 || showRegResendCaptcha) ? (
+                                <div className="mt-3">
+                                  <CaptchaWidget
+                                    ref={regResendCaptchaRef}
+                                    id="auth-reg-resend-captcha"
+                                    config={state.captcha}
+                                    scene="register"
+                                    theme={state.theme}
+                                    locale={state.locale}
+                                    onChange={(val) => {
+                                      setRegResendCaptcha(val);
+                                      clearFieldError('captcha');
+                                    }}
+                                    error={fieldErrors.captcha}
+                                  />
+                                </div>
                               ) : null}
                             </div>
                           ) : (
@@ -1429,6 +1596,22 @@ export default function AuthOverlay({
                               </p>
                             ) : null}
                           </div>
+
+                          {regCaptchaInStep3 && !codeRequired ? (
+                            <CaptchaWidget
+                              ref={regCaptchaRef}
+                              id="auth-reg-captcha-step3"
+                              config={state.captcha}
+                              scene="register"
+                              theme={state.theme}
+                              locale={state.locale}
+                              onChange={(val) => {
+                                setRegCaptcha(val);
+                                clearFieldError('captcha');
+                              }}
+                              error={fieldErrors.captcha}
+                            />
+                          ) : null}
 
                           <button
                             id="auth-submit-btn"

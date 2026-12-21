@@ -11,6 +11,7 @@ import Picker from '../../components/ui/Select';
 import { TableSkeleton, type TableSkeletonColumn } from '../../components/ui/Skeleton';
 import { Check, Editor, Input, Field, PagedFields } from './forms';
 import Aria2Panel from './Aria2Panel';
+import QBittorrentPanel from './QBittorrentPanel';
 import {
   admin,
   bytes,
@@ -359,14 +360,17 @@ function NodeEditor({
 type ProbeProgress = { total: number; done: number; active: string[] };
 
 function useNodeChecks(reload: () => void) {
+  const {
+    state: { locale },
+    toast,
+  } = useApp();
+  const en = isEnglish(locale);
   const [progress, setProgress] = useState<ProbeProgress>();
   const [errors, setErrors] = useState(() => new Map<string, unknown>());
-  const [passed, setPassed] = useState(0);
   const controller = useRef<AbortController>(null);
   useEffect(() => () => controller.current?.abort(), []);
 
   function clearError(id?: string) {
-    setPassed(0);
     if (!id) return;
     setErrors((prev) => {
       if (!prev.has(id)) return prev;
@@ -383,7 +387,6 @@ function useNodeChecks(reload: () => void) {
     const queue = nodes.values();
     const total = nodes.length;
     const nextErrors = new Map(errors);
-    setPassed(0);
     setProgress({ total, done: 0, active: [] });
     async function worker() {
       for (const { id } of queue) {
@@ -405,12 +408,38 @@ function useNodeChecks(reload: () => void) {
     if (signal.aborted) return;
     controller.current = null;
     setErrors(nextErrors);
-    if (nodes.every((n) => !nextErrors.has(n.id))) setPassed(total);
     setProgress(undefined);
+    let failedCount = 0;
+    for (const node of nodes) {
+      if (nextErrors.has(node.id)) failedCount++;
+    }
+    const okCount = total - failedCount;
+    if (failedCount === 0) {
+      if (total === 1) {
+        toast(
+          en ? `Node "${nodes[0].name}" is healthy` : `节点「${nodes[0].name}」检测通过`,
+          'success',
+        );
+      } else {
+        toast(en ? `Checks passed (${okCount})` : `节点检测通过（${okCount}）`, 'success');
+      }
+    } else if (total === 1) {
+      toast(
+        en ? `Node "${nodes[0].name}" check failed` : `节点「${nodes[0].name}」检测失败`,
+        'error',
+      );
+    } else {
+      toast(
+        en
+          ? `Checks finished: ${okCount} passed, ${failedCount} failed`
+          : `检测完成：${okCount} 个通过，${failedCount} 个失败`,
+        'error',
+      );
+    }
     // Failed probes may also update health and checked_at.
     reload();
   }
-  return { probe, progress, errors, passed, clearError };
+  return { probe, progress, errors, clearError };
 }
 
 function Health({ node, en }: { node: TaskNode; en: boolean }) {
@@ -429,7 +458,7 @@ function Nodes({ visible }: { visible: boolean }) {
   const initialNodes = useKeepPrevious(source.data);
   const groupList = useKeepPrevious(groups.data);
   const { reload } = source;
-  const { probe, progress, errors, passed, clearError } = useNodeChecks(reload);
+  const { probe, progress, errors, clearError } = useNodeChecks(reload);
   const [edit, setEdit] = useState<TaskNode | null>();
   const [remove, setRemove] = useState<TaskNode>();
   const [failedOnly, setFailedOnly] = useState(false);
@@ -539,13 +568,7 @@ function Nodes({ visible }: { visible: boolean }) {
                         {en ? 'Retry failed' : '重试失败项'} ({failed.length})
                       </button>
                     </>
-                  ) : (
-                    passed > 0 && (
-                      <span className="task-passed">
-                        {en ? 'Checks passed' : '检测通过'} ({passed})
-                      </span>
-                    )
-                  )}
+                  ) : null}
                 </div>
                 <button
                   type="button"
@@ -717,7 +740,7 @@ function Nodes({ visible }: { visible: boolean }) {
   );
 }
 
-type TasksTab = 'jobs' | 'nodes' | 'aria2';
+type TasksTab = 'jobs' | 'nodes' | 'aria2' | 'qbittorrent';
 
 export default function Tasks() {
   const en = isEnglish(useApp().state.locale);
@@ -736,6 +759,7 @@ export default function Tasks() {
             ['jobs', en ? 'Tasks' : '任务列表'],
             ['nodes', en ? 'Download nodes' : '下载节点'],
             ['aria2', en ? 'Aria2 manager' : 'Aria2 管理'],
+            ['qbittorrent', en ? 'qBittorrent manager' : 'qBittorrent 管理'],
           ] as [TasksTab, string][]
         ).map(([key, label]) => (
           <button
@@ -764,6 +788,14 @@ export default function Tasks() {
           className={tab === 'aria2' ? 'flex flex-1 flex-col' : undefined}
         >
           <Aria2Panel active={tab === 'aria2'} />
+        </div>
+      )}
+      {visited.qbittorrent && (
+        <div
+          hidden={tab !== 'qbittorrent'}
+          className={tab === 'qbittorrent' ? 'flex flex-1 flex-col' : undefined}
+        >
+          <QBittorrentPanel active={tab === 'qbittorrent'} onManageNodes={() => open('nodes')} />
         </div>
       )}
     </div>

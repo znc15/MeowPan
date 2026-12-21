@@ -52,6 +52,7 @@ import {
   type NodeDTO,
   type OAuthProviderDTO,
   type PolicyDTO,
+  type PublicCaptchaConfig,
   type SessionDTO,
   type ShareDTO,
   type TrashItemDTO,
@@ -83,6 +84,8 @@ export interface AppState extends Appearance {
   authenticated: boolean;
   needsSetup: boolean;
   features: FeatureFlags;
+  captcha?: PublicCaptchaConfig;
+  requireEmailVerification: boolean;
   oauthProviders: OAuthProviderDTO[];
   policies: StoragePolicy[];
   identities: IdentityDTO[];
@@ -455,6 +458,8 @@ const initialState: AppState = {
     download_enabled: false,
     drive_enabled: false,
   },
+  captcha: undefined,
+  requireEmailVerification: false,
   oauthProviders: [],
   policies: [],
   identities: [],
@@ -1347,6 +1352,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
         return {
           ...prev,
           features: boot.features,
+          captcha: boot.captcha,
+          requireEmailVerification: Boolean(
+            boot.features.email_verification_required || boot.branding?.require_email_verification,
+          ),
           oauthProviders: boot.oauth_providers ?? [],
           brand: boot.brand,
           siteSubtitle: boot.site_subtitle,
@@ -1430,6 +1439,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
             siteAnnouncement: boot.site_announcement,
             branding: boot.branding,
             features: boot.features,
+            captcha: boot.captcha,
+            requireEmailVerification: Boolean(
+              boot.features.email_verification_required ||
+              boot.branding?.require_email_verification,
+            ),
             oauthProviders: boot.oauth_providers ?? [],
             policies: mappedPolicies,
             defaultPolicy: defPol?.value ?? prev.defaultPolicy,
@@ -1459,6 +1473,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
             siteAnnouncement: boot.site_announcement,
             branding: boot.branding,
             features: boot.features,
+            captcha: boot.captcha,
+            requireEmailVerification: Boolean(
+              boot.features.email_verification_required ||
+              boot.branding?.require_email_verification,
+            ),
             oauthProviders: boot.oauth_providers ?? [],
             policies: mappedPolicies,
             defaultPolicy: defPol?.value ?? prev.defaultPolicy,

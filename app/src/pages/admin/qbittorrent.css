@@ -1,0 +1,168 @@
+/* qBittorrent admin manager extensions atop shared aria2.css primitives. */
+
+.qb-metric-sub {
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.qb-tasks .adm-table table {
+  min-width: 860px;
+}
+
+.qb-name > strong {
+  display: block;
+  max-width: 30ch;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.qb-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.qb-hash {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.qb-tag {
+  display: inline-flex;
+  align-items: center;
+  min-height: 20px;
+  padding: 0 7px;
+  border-radius: max(4px, calc(var(--md-radius-ctrl-sm) - 1px));
+  border: 0.5px solid var(--md-outline-variant);
+  background: var(--md-surface-container-low);
+  color: var(--md-on-surface-variant);
+  font-size: 12px;
+  font-weight: 500;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.qb-tag-cat {
+  background: var(--rx-blue-3);
+  border-color: var(--rx-blue-6);
+  color: var(--rx-blue-11);
+}
+
+.qb-tasks-pager {
+  padding: 10px 16px 14px;
+}
+
+.qb-delete-body {
+  display: grid;
+  gap: 14px;
+}
+
+.qb-delete-target {
+  margin: 0;
+  font-size: 14px;
+  color: var(--md-on-surface);
+  overflow-wrap: anywhere;
+}
+
+.qb-delete-check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--md-radius-inner);
+  border: 0.5px solid var(--md-outline-variant);
+  background: var(--md-surface-container-low);
+  font-size: 13px;
+  cursor: pointer;
+  transition:
+    background-color 200ms ease-out,
+    border-color 200ms ease-out,
+    color 200ms ease-out;
+}
+
+.qb-delete-check[data-danger='true'] {
+  background: var(--rx-red-2);
+  border-color: var(--rx-red-6);
+  color: var(--rx-red-11);
+}
+
+.qb-delete-check input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+
+.qb-pref-section-title {
+  margin: 4px 0 0;
+  padding-top: 14px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--md-on-surface);
+}
+
+.qb-pref-switches {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 22px;
+}
+
+.qb-pref-pair {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+}
+
+.qb-pref-pair .adm-field {
+  min-width: 0;
+}
+
+.qb-tracker-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  padding: 0 8px;
+  font-size: 12px;
+  font-weight: 550;
+  border-radius: var(--md-radius-ctrl-sm);
+}
+
+.qb-empty-card {
+  background: var(--sheet);
+  border: 0.5px solid var(--md-outline-variant);
+  border-radius: var(--radius);
+}
+
+.qb-add-textarea {
+  width: 100%;
+  min-height: 86px;
+  height: auto;
+  padding: 10px 12px;
+  font-size: 13px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+@media (max-width: 560px) {
+  .qb-pref-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .qb-delete-check {
+    transition: none;
+  }
+}
